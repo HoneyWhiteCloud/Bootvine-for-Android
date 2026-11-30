@@ -1,0 +1,605 @@
+use std::time::Duration;
+
+use bootvine_screen::boot_model::boot_origin::BootOrigin;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AndroidEvent {
+    KernelSuReady {
+        at: Duration,
+        version: String,
+    },
+    InitStage {
+        at: Duration,
+        stage: String,
+    },
+    InitAction {
+        at: Duration,
+        action: String,
+    },
+    NativeServiceStarting {
+        at: Duration,
+        name: String,
+    },
+    NativeServiceStarted {
+        at: Duration,
+        name: String,
+        pid: u32,
+    },
+    NativeServiceExited {
+        at: Duration,
+        name: String,
+        pid: u32,
+        status: i32,
+        oneshot: bool,
+        took: Option<Duration>,
+    },
+    KsudExec {
+        at: Duration,
+        pid: u32,
+    },
+    PhoenixStage {
+        at: Duration,
+        stage: String,
+        pid: u32,
+    },
+    BootPhase {
+        at: Duration,
+        phase: u32,
+    },
+    SystemServiceStarting {
+        at: Duration,
+        class_name: String,
+        tid: u32,
+    },
+    SystemTimingBegin {
+        at: Duration,
+        tag: String,
+        tid: u32,
+    },
+    SystemTimingComplete {
+        at: Duration,
+        tag: String,
+        took: Duration,
+        tid: u32,
+    },
+    SystemFailure {
+        at: Duration,
+        unit: String,
+        reason: String,
+        log_line: String,
+    },
+    BoottimeProperty {
+        service: String,
+        started_at: Duration,
+    },
+    ModuleDiscovered {
+        id: String,
+        name: String,
+    },
+    BootCompleted {
+        at: Duration,
+    },
+}
+
+impl AndroidEvent {
+    #[must_use]
+    pub fn timestamp(&self) -> Option<Duration> {
+        match self {
+            Self::KernelSuReady { at, .. }
+            | Self::InitStage { at, .. }
+            | Self::InitAction { at, .. }
+            | Self::NativeServiceStarting { at, .. }
+            | Self::NativeServiceStarted { at, .. }
+            | Self::NativeServiceExited { at, .. }
+            | Self::KsudExec { at, .. }
+            | Self::PhoenixStage { at, .. }
+            | Self::BootPhase { at, .. }
+            | Self::SystemServiceStarting { at, .. }
+            | Self::SystemTimingBegin { at, .. }
+            | Self::SystemTimingComplete { at, .. }
+            | Self::SystemFailure { at, .. }
+            | Self::BootCompleted { at } => Some(*at),
+            Self::BoottimeProperty { started_at, .. } => Some(*started_at),
+            Self::ModuleDiscovered { .. } => None,
+        }
+    }
+}
+
+fn parse_decimal_seconds(raw: &str) -> Option<Duration> {
+    let trimmed = raw.trim();
+    let (secs_part, frac_part) = match trimmed.split_once('.') {
+        Some((s, f)) => (s, f),
+        None => (trimmed, "0"),
+    };
+    let secs: u64 = secs_part.parse().inspect_err(|_| ()).ok()?;
+    let mut nanos_digits = String::with_capacity(9);
+    for ch in frac_part.chars().take(9) {
+        if !ch.is_ascii_digit() {
+            return None;
+        }
+        nanos_digits.push(ch);
+    }
+    while nanos_digits.len() < 9 {
+        nanos_digits.push('0');
+    }
+    let nanos: u32 = nanos_digits.parse().inspect_err(|_| ()).ok()?;
+    Some(Duration::new(secs, nanos))
+}
+
+fn parse_decimal_millis(raw: &str) -> Option<Duration> {
+    let trimmed = raw.trim();
+    let (ms_part, frac_part) = match trimmed.split_once('.') {
+        Some((m, f)) => (m, f),
+        None => (trimmed, "0"),
+    };
+    let millis: u64 = ms_part.parse().inspect_err(|_| ()).ok()?;
+    let mut sub_ns_digits = String::with_capacity(6);
+    for ch in frac_part.chars().take(6) {
+        if !ch.is_ascii_digit() {
+            return None;
+        }
+        sub_ns_digits.push(ch);
+    }
+    while sub_ns_digits.len() < 6 {
+        sub_ns_digits.push('0');
+    }
+    let sub_nanos: u64 = sub_ns_digits.parse().inspect_err(|_| ()).ok()?;
+    let total_nanos = millis.checked_mul(1_000_000)?.checked_add(sub_ns_digits_val(sub_nanos))?;
+    Some(Duration::from_nanos(total_nanos))
+}
+
+const fn sub_ns_digits_val(value: u64) -> u64 {
+    value
+}
+
+#[must_use]
+pub fn parse_kmsg_or_dmesg_line(line: &str) -> Option<AndroidEvent> {
+    let (at, message) = split_kernel_timestamp(line)?;
+    let msg = message.trim();
+    if let Some(rest) = msg.strip_prefix("KernelSU: Initialized with driver version: ") {
+        let version = rest
+            .split(',')
+            .next()
+            .unwrap_or("unknown")
+            .trim()
+            .to_owned();
+        return Some(AndroidEvent::KernelSuReady { at, version });
+    }
+    if let Some(pid_str) =
+        msg.strip_prefix("KernelSU: hook_manager: escape to root for init executing ksud: ")
+    {
+        let pid = pid_str.trim().parse().inspect_err(|_| ()).ok()?;
+        return Some(AndroidEvent::KsudExec { at, pid });
+    }
+    let init_msg = msg.strip_prefix("init: ")?;
+    if let Some(rest) = init_msg.strip_prefix("init ")
+        && let Some(stage) = rest.strip_suffix(" stage started!")
+    {
+        return Some(AndroidEvent::InitStage {
+            at,
+            stage: stage.trim().to_owned(),
+        });
+    }
+    if let Some(rest) = init_msg.strip_prefix("processing action (")
+        && let Some((action, _)) = rest.split_once(')')
+    {
+        return Some(AndroidEvent::InitAction {
+            at,
+            action: action.trim().to_owned(),
+        });
+    }
+    if let Some(rest) = init_msg.strip_prefix("starting service '")
+        && let Some((name, _)) = rest.split_once('\'')
+    {
+        return Some(AndroidEvent::NativeServiceStarting {
+            at,
+            name: name.to_owned(),
+        });
+    }
+    if let Some(rest) = init_msg.strip_prefix("... started service '")
+        && let Some((name, after_name)) = rest.split_once("' has pid ")
+    {
+        let pid = after_name.trim().parse().inspect_err(|_| ()).ok()?;
+        return Some(AndroidEvent::NativeServiceStarted {
+            at,
+            name: name.to_owned(),
+            pid,
+        });
+    }
+    if let Some(rest) = init_msg.strip_prefix("Service '")
+        && let Some((name, after_name)) = rest.split_once("' (pid ")
+        && let Some((pid_str, exit_rest)) = after_name.split_once(") exited with status ")
+    {
+        let pid = pid_str.trim().parse().inspect_err(|_| ()).ok()?;
+        let mut tokens = exit_rest.split_whitespace();
+        let status: i32 = tokens.next()?.parse().inspect_err(|_| ()).ok()?;
+        let oneshot = exit_rest.contains("oneshot");
+        let took = exit_rest
+            .split_once("took ")
+            .and_then(|(_, after_took)| after_took.split_whitespace().next())
+            .and_then(parse_decimal_seconds);
+        return Some(AndroidEvent::NativeServiceExited {
+            at,
+            name: name.to_owned(),
+            pid,
+            status,
+            oneshot,
+            took,
+        });
+    }
+    None
+}
+
+fn split_kernel_timestamp(line: &str) -> Option<(Duration, &str)> {
+    let trimmed = line.trim_start();
+    if let Some((header, message)) = trimmed.split_once(';') {
+        let mut parts = header.split(',');
+        let _priority = parts.next()?;
+        let _seq = parts.next()?;
+        let usec_str = parts.next()?;
+        let usec: u64 = usec_str.parse().inspect_err(|_| ()).ok()?;
+        return Some((Duration::from_micros(usec), message));
+    }
+    let without_prio = if trimmed.starts_with('<') {
+        let (_, rest) = trimmed.split_once('>')?;
+        rest.trim_start()
+    } else {
+        trimmed
+    };
+    let inside = without_prio.strip_prefix('[')?;
+    let (sec_str, message) = inside.split_once(']')?;
+    let duration = parse_decimal_seconds(sec_str)?;
+    Some((duration, message))
+}
+
+#[must_use]
+pub fn parse_phoenix_line(line: &str) -> Option<AndroidEvent> {
+    let mut parts = line.splitn(3, ':');
+    let ms_str = parts.next()?.trim();
+    let proc_str = parts.next()?.trim();
+    let stage = parts.next()?.trim();
+    if stage.is_empty() {
+        return None;
+    }
+    let at = parse_decimal_millis(ms_str)?;
+    let pid_str = proc_str
+        .split_once('-')
+        .map_or(proc_str, |(pid_part, _)| pid_part.trim());
+    let pid = pid_str.parse().unwrap_or(0);
+    if stage == "STAGE_ANDROID_BOOT_COMPLETED" {
+        return Some(AndroidEvent::BootCompleted { at });
+    }
+    Some(AndroidEvent::PhoenixStage {
+        at,
+        stage: stage.to_owned(),
+        pid,
+    })
+}
+
+#[must_use]
+pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with("---------") {
+        return None;
+    }
+    let (header, message_raw) = trimmed.split_once(':')?;
+    let tokens: Vec<&str> = header.split_whitespace().collect();
+    if tokens.len() < 5 {
+        return None;
+    }
+    let at = parse_decimal_seconds(tokens[0])?;
+    let tag = *tokens.last()?;
+    let level = tokens[tokens.len().checked_sub(2)?];
+    let tid_str = tokens[tokens.len().checked_sub(3)?];
+    let tid: u32 = tid_str.parse().unwrap_or(0);
+    let message = message_raw.trim();
+    parse_logcat_payload(at, tid, level, tag, message)
+}
+
+#[must_use]
+pub fn parse_wallclock_logcat_lines(text: &str, system_server_anchor: Duration) -> Vec<AndroidEvent> {
+    let mut anchor_wall_ms: Option<u64> = None;
+    let mut events = Vec::new();
+    for line in text.lines() {
+        let Some((wall_ms, tid, level, tag, message)) = split_threadtime_logcat_line(line) else {
+            continue;
+        };
+        if anchor_wall_ms.is_none()
+            && (tag == "SystemServerTiming" || tag == "SystemServiceManager")
+        {
+            anchor_wall_ms = Some(wall_ms);
+        }
+        let Some(base_wall) = anchor_wall_ms else {
+            continue;
+        };
+        let Some(delta_ms) = wall_ms.checked_sub(base_wall) else {
+            continue;
+        };
+        if delta_ms > 60_000 {
+            continue;
+        }
+        let Some(at) = system_server_anchor.checked_add(Duration::from_millis(delta_ms)) else {
+            continue;
+        };
+        if let Some(event) = parse_logcat_payload(at, tid, level, tag, message) {
+            events.push(event);
+        }
+    }
+    events
+}
+
+fn split_threadtime_logcat_line(line: &str) -> Option<(u64, u32, &str, &str, &str)> {
+    let trimmed = line.trim_start();
+    let (header, message_raw) = trimmed.split_once(':')?;
+    if !header.contains('-') {
+        return None;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let _date = parts.next()?;
+    let time_str = parts.next()?;
+    let _pid_str = parts.next()?;
+    let tid_str = parts.next()?;
+    let level = parts.next()?;
+    let tag_with_colon = parts.next()?;
+    let tag = tag_with_colon.trim_end_matches(':');
+    let wall_ms = parse_hms_millis(time_str)?;
+    let tid: u32 = tid_str.parse().unwrap_or(0);
+    let (_, after_tag) = trimmed.split_once(tag)?;
+    let message = after_tag.trim_start().strip_prefix(':')?.trim();
+    let _ = message_raw;
+    Some((wall_ms, tid, level, tag, message))
+}
+
+fn parse_hms_millis(hms: &str) -> Option<u64> {
+    let (hms_part, ms_part) = hms.split_once('.')?;
+    let mut clock = hms_part.split(':');
+    let hours: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
+    let minutes: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
+    let seconds: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
+    let millis: u64 = ms_part.parse().inspect_err(|_| ()).ok()?;
+    let total_secs = hours
+        .checked_mul(3600)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
+    total_secs.checked_mul(1000)?.checked_add(millis)
+}
+
+fn parse_logcat_payload(
+    at: Duration,
+    tid: u32,
+    level: &str,
+    tag: &str,
+    message: &str,
+) -> Option<AndroidEvent> {
+    if tag == "SystemServiceManager" {
+        if let Some(rest) = message.strip_prefix("Starting phase ") {
+            let phase_token = rest.split_whitespace().next()?;
+            let phase: u32 = phase_token.parse().inspect_err(|_| ()).ok()?;
+            return Some(AndroidEvent::BootPhase { at, phase });
+        }
+        if let Some(class_name) = message.strip_prefix("Starting ") {
+            return Some(AndroidEvent::SystemServiceStarting {
+                at,
+                class_name: class_name.trim().to_owned(),
+                tid,
+            });
+        }
+        if let Some(rest) = message.strip_prefix("Failure starting ") {
+            return Some(AndroidEvent::SystemFailure {
+                at,
+                unit: rest.trim().to_owned(),
+                reason: "SystemServiceManager reported startup failure".to_owned(),
+                log_line: message.to_owned(),
+            });
+        }
+    }
+    if tag == "SystemServerTiming" || tag == "SystemServerTimingAsync" || tag == "ActivityManagerTiming" {
+        if let Some((step_name, ms_part)) = message.split_once(" took to complete: ")
+            && let Some(ms_str) = ms_part.strip_suffix("ms")
+            && let Some(ms) = ms_str.trim().parse::<u64>().inspect_err(|_| ()).ok()
+        {
+            return Some(AndroidEvent::SystemTimingComplete {
+                at,
+                tag: step_name.trim().to_owned(),
+                took: Duration::from_millis(ms),
+                tid,
+            });
+        }
+        if let Some(class_name) = message.strip_prefix("starting ") {
+            return Some(AndroidEvent::SystemServiceStarting {
+                at,
+                class_name: class_name.trim().to_owned(),
+                tid,
+            });
+        }
+        if tag == "SystemServerTiming"
+            && !message.starts_with("getUserSwitchability")
+            && !message.starts_with("TM.")
+            && !message.starts_with("hasUserRestriction")
+            && !message.starts_with("getInt-")
+            && !message.starts_with("isUserUnlocked")
+        {
+            return Some(AndroidEvent::SystemTimingBegin {
+                at,
+                tag: message.to_owned(),
+                tid,
+            });
+        }
+    }
+    if tag == "SystemServer" && (level == "E" || level == "F") && message.contains("Failure") {
+        return Some(AndroidEvent::SystemFailure {
+            at,
+            unit: "system_server.service".to_owned(),
+            reason: message.to_owned(),
+            log_line: message.to_owned(),
+        });
+    }
+    if tag == "wm_boot_animation_done" || (tag == "ActivityTaskManager" && message.contains("enableScreenAfterBoot")) {
+        return Some(AndroidEvent::BootCompleted { at });
+    }
+    None
+}
+
+#[must_use]
+pub fn parse_boottime_properties(props_text: &str, max_boot_window: Duration) -> Vec<AndroidEvent> {
+    props_text
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let (key_part, val_part) = trimmed.split_once("]: [")?;
+            let key = key_part.strip_prefix('[')?;
+            let val = val_part.strip_suffix(']')?;
+            let service = key.strip_prefix("ro.boottime.")?;
+            if service == "init" || service.starts_with("init.") {
+                return None;
+            }
+            let nanos: u64 = val.parse().inspect_err(|_| ()).ok()?;
+            let started_at = Duration::from_nanos(nanos);
+            (started_at <= max_boot_window).then(|| AndroidEvent::BoottimeProperty {
+                service: service.to_owned(),
+                started_at,
+            })
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn extract_boot_origin(props_text: &str, uname_release: &str) -> BootOrigin {
+    let mut model = None;
+    let mut display_id = None;
+    for line in props_text.lines() {
+        let Some((k, v)) = line.trim().split_once("]: [") else {
+            continue;
+        };
+        let key = k.strip_prefix('[').unwrap_or(k);
+        let value = v.strip_suffix(']').unwrap_or(v);
+        match key {
+            "ro.product.model" if !value.is_empty() => model = Some(value.to_owned()),
+            "ro.build.display.id" if !value.is_empty() => display_id = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    let host = model.map_or_else(
+        || "Android".to_owned(),
+        |code| {
+            if code == "CPH2653" {
+                "OnePlus 13 (CPH2653)".to_owned()
+            } else {
+                code
+            }
+        },
+    );
+    let system = display_id.map(|raw| {
+        if raw.starts_with("CPH2653_") {
+            format!("ColorOS {}", raw.trim_start_matches("CPH2653_"))
+        } else {
+            raw
+        }
+    });
+    let short_kernel = uname_release
+        .split('-')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("-");
+    let kernel = if short_kernel.is_empty() {
+        "Linux".to_owned()
+    } else {
+        format!("Linux {short_kernel}")
+    };
+    BootOrigin {
+        host,
+        system,
+        generation: None,
+        kernel,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dmesg_and_dev_kmsg_lines() {
+        let dmesg = "<6>[    4.527387] KernelSU: hook_manager: escape to root for init executing ksud: 1751";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(dmesg),
+            Some(AndroidEvent::KsudExec {
+                at: Duration::from_micros(4_527_387),
+                pid: 1751,
+            })
+        );
+
+        let kmsg = "14,210,591874410,-;init: Service 'artd' (pid 1741) exited with status 0 oneshot service took 58.152000 seconds in background";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(kmsg),
+            Some(AndroidEvent::NativeServiceExited {
+                at: Duration::from_micros(591_874_410),
+                name: "artd".to_owned(),
+                pid: 1741,
+                status: 0,
+                oneshot: true,
+                took: Some(Duration::from_millis(58_152)),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_oneplus_phoenix_stages() {
+        let line = "     10138.849405 : 3744-system_server   : STAGE_ANDROID_PMS_SCAN_START";
+        let parsed = parse_phoenix_line(line).expect("valid phoenix stage");
+        assert_eq!(
+            parsed,
+            AndroidEvent::PhoenixStage {
+                at: Duration::from_nanos(10_138_849_405),
+                stage: "STAGE_ANDROID_PMS_SCAN_START".to_owned(),
+                pid: 3744,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_monotonic_logcat_lines() {
+        let phase_line = "    10.104  1000  3744  3744 I SystemServiceManager: Starting phase 100";
+        assert_eq!(
+            parse_monotonic_logcat_line(phase_line),
+            Some(AndroidEvent::BootPhase {
+                at: Duration::from_millis(10_104),
+                phase: 100,
+            })
+        );
+
+        let timing_line =
+            "    10.131  1000  3744  3744 D SystemServerTiming: StartPackageManagerService";
+        assert_eq!(
+            parse_monotonic_logcat_line(timing_line),
+            Some(AndroidEvent::SystemTimingBegin {
+                at: Duration::from_millis(10_131),
+                tag: "StartPackageManagerService".to_owned(),
+                tid: 3744,
+            })
+        );
+
+        let done_line = "    18.113  1000  3744  4426 V ActivityManagerTiming: TotalBootTime took to complete: 8535ms";
+        assert_eq!(
+            parse_monotonic_logcat_line(done_line),
+            Some(AndroidEvent::SystemTimingComplete {
+                at: Duration::from_millis(18_113),
+                tag: "TotalBootTime".to_owned(),
+                took: Duration::from_millis(8535),
+                tid: 4426,
+            })
+        );
+    }
+
+    #[test]
+    fn extracts_oneplus_13_boot_origin() {
+        let props = "[ro.product.model]: [CPH2653]\n[ro.build.display.id]: [CPH2653_16.0.7.201(EX01)]\n";
+        let origin = extract_boot_origin(
+            props,
+            "6.6.144-android15-8-g93e223c276e7-abogki500782043-4k",
+        );
+        assert_eq!(origin.host, "OnePlus 13 (CPH2653)");
+        assert_eq!(origin.system.as_deref(), Some("ColorOS 16.0.7.201(EX01)"));
+        assert_eq!(origin.kernel, "Linux 6.6.144-android15");
+    }
+}

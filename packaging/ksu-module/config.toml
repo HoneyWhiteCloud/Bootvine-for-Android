@@ -1,0 +1,5 @@
+[timing]
+keep-finished-units-for = "1600ms"
+hide-runs-shorter-than = "250ms"
+keep-final-frame-for = "2s"
+wait-for-display-manager = "5s"
