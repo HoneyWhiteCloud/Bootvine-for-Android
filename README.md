@@ -1,5 +1,7 @@
 # Bootvine for Android
 
+**语言 / Language**: **简体中文** | [English](./README_EN.md)
+
 > 本项目由 Linux（systemd / OpenRC）端结构化开机依赖树可视化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）改写与移植而来，面向 **Android（GKI 2.0 / KernelSU / BakaSU / Magisk）** 环境重写了底层事件采集、依赖树合成与 `SurfaceFlinger` 原生画布渲染链路。
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 100% 复用了上游 `bootvine-screen` 终端渲染状态机，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑）`BLAST` 画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**。
