@@ -634,9 +634,23 @@ public final class SurfaceHost {
         Surface surface;
         if (useBlast) {
             Class<?> bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
-            Constructor<?> bbqCtor = bbqClass.getConstructor(
-                    String.class, SurfaceControl.class, int.class, int.class, int.class);
-            bbq = bbqCtor.newInstance("BootvineBBQ", sc, width, height, PixelFormat.RGBA_8888);
+            Constructor<?> bbqCtor;
+            try {
+                bbqCtor = bbqClass.getConstructor(
+                        String.class, SurfaceControl.class, int.class, int.class, int.class);
+            } catch (NoSuchMethodException missingCombinedConstructor) {
+                bbqCtor = null;
+            }
+            if (bbqCtor != null) {
+                bbq = bbqCtor.newInstance("BootvineBBQ", sc, width, height, PixelFormat.RGBA_8888);
+            } else {
+                Method update = bbqClass.getMethod(
+                        "update", SurfaceControl.class, int.class, int.class, int.class);
+                bbq = bbqClass.getConstructor(String.class, boolean.class)
+                        .newInstance("BootvineBBQ", true);
+                update.invoke(bbq, sc, width, height, PixelFormat.RGBA_8888);
+                System.err.println("[SurfaceHost] initialized BLAST with constructor and update");
+            }
             surface = (Surface) invokeMethod(bbq, "createSurface", new Class<?>[]{}, new Object[]{});
         } else {
             Constructor<Surface> legacyCtor = Surface.class.getConstructor(SurfaceControl.class);
