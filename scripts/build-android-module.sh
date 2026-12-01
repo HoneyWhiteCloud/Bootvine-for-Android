@@ -6,9 +6,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r')"
+VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
 if [ -z "$VERSION" ]; then
   VERSION="v0.2.3"
+fi
+VERSION_CODE="$(grep -E '^versionCode=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
+if ! printf '%s' "$VERSION_CODE" | grep -Eq '^[0-9]+$'; then
+  VERSION_CODE="230"
 fi
 
 if [[ "$REPO_ROOT" == /mnt/* ]]; then
@@ -209,3 +213,13 @@ package_single_abi "armeabi-v7a" "arm"   "armv7-linux-androideabi"
 package_single_abi "x86_64"      "x64"   "x86_64-linux-android"
 package_single_abi "x86"         "x86"   "i686-linux-android"
 package_universal
+
+cat > "$REPO_ROOT/update.json" <<EOF
+{
+  "version": "${VERSION}",
+  "versionCode": ${VERSION_CODE},
+  "zipUrl": "https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases/download/${VERSION}/bootvine-android-${VERSION}-universal.zip",
+  "changelog": "https://raw.githubusercontent.com/HoneyWhiteCloud/Bootvine-for-Android/main/CHANGELOG.md"
+}
+EOF
+cp "$REPO_ROOT/update.json" "$REPO_ROOT/dist/update.json"

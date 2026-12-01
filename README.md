@@ -68,8 +68,9 @@ flowchart LR
 | `bootvine-android/` | Android 核心守护进程与兼容性探针引擎（纯安全 Rust）：负责多源启动日志解析、多厂商探针合成、三档版本评估（`probe` / `probe-json`）、扩展配置解析及 `SurfaceHost` 调度 |
 | `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–17 顶层图层创建、多源原生分辨率实时追踪、背景透明度控制与退场平滑淡出 |
 | `bootvine-screen/` | 源自上游 `bootvine` 的无副作用状态机与 TUI 视图渲染核心（扩展了面板裁剪与直屏精简双列模式） |
-| `packaging/ksu-module/` | 免挂载通用刷入包模板：含多语言窄屏预检 `customize.sh`、MD3 动态取色 `webroot/`（`index.html` / `styles.css` / `i18n.js` / `app.js`）、`config.toml`、`post-fs-data.sh`、`action.sh` |
-| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译与模块 ZIP 打包脚本 |
+| `packaging/ksu-module/` | 免挂载通用刷入包模板：含多语言窄屏预检 `customize.sh`、MD3 动态取色 `webroot/`（`index.html` / `styles.css` / `i18n.js` / `app.js`）、`module.prop`（含 `updateJson`）、`config.toml`、`post-fs-data.sh`、`action.sh` |
+| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、模块 ZIP 打包及 `update.json` 自动同步脚本 |
+| `update.json` / `CHANGELOG.md` | KernelSU / BakaSU / SukiSU / APatch / Magisk 管理器在线检测更新清单与更新日志（配合 `.github/workflows/sync-update-json.yml` 在每次 GitHub Release 发布时自动同步） |
 
 ---
 
@@ -152,9 +153,10 @@ CONFIG_MODVERSIONS=y
 
 ## 刷入、WebUI 配置与诊断
 
-1. **刷入与音量键确认**：
+1. **刷入、音量键确认与在线检测更新**：
    - 在 KernelSU / BakaSU / SukiSU / APatch / Magisk 管理器中选择模块 ZIP；
-   - 查看屏幕输出的本机特性检测清单与运行版本评级，在 **30 秒内按【音量+】确认安装**（或按【音量-】退出）。
+   - 查看屏幕输出的本机特性检测清单与运行版本评级，在 **30 秒内按【音量+】确认安装**（或按【音量-】退出）；
+   - 模块内置 `updateJson` 在线更新源，后续在管理器模块页下拉刷新即可自动检测 GitHub 最新版本、预览更新日志并一键覆盖升级（自动保留已有 `config.toml` 配置）。
 2. **使用内置 MD3 WebUI 调整参数**：
    - 安装后在管理器模块卡片点击 **WebUI**，即可切换语言（简中 / 繁中 / 英文）、切换莫奈动态主题色、查看兼容性报告并可视化调整所有画布与探针参数；点击顶栏 **预览** 或模块卡片 **运行（Action）** 可随时免重启全屏回放。
 3. **配置文件参考（`/data/adb/modules/bootvine/config.toml`）**：

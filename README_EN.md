@@ -68,8 +68,9 @@ flowchart LR
 | `bootvine-android/` | Core Android daemon & compatibility probe engine (100% safe Rust): multi-source log parser, multi-vendor synthesizer, 3-tier evaluator (`probe` / `probe-json`), extended TOML config loader, and `SurfaceHost` supervisor |
 | `android-surface-host/` | Standalone `app_process` canvas host (`bootvine.SurfaceHost`): Android 10–17 top overlay creation, multi-layer native resolution tracking, backdrop opacity, and smooth alpha fade-out |
 | `bootvine-screen/` | Upstream pure state machine and TUI rendering core from `bootvine` (extended with panel visibility and portrait 2-column layout options) |
-| `packaging/ksu-module/` | Mountless flashable module template: locale-aware `customize.sh`, MD3 Monet `webroot/` (`index.html`, `styles.css`, `i18n.js`, `app.js`), `config.toml`, `post-fs-data.sh`, `action.sh` |
-| `scripts/` | Automated `javac`/`d8` build, zero-warning `clippy` gate, unit tests, multi-ABI (`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`) cross-compilation, and module ZIP packaging scripts |
+| `packaging/ksu-module/` | Mountless flashable module template: locale-aware `customize.sh`, MD3 Monet `webroot/` (`index.html`, `styles.css`, `i18n.js`, `app.js`), `module.prop` (with `updateJson`), `config.toml`, `post-fs-data.sh`, `action.sh` |
+| `scripts/` | Automated `javac`/`d8` build, zero-warning `clippy` gate, unit tests, multi-ABI (`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`) cross-compilation, module ZIP packaging, and `update.json` sync scripts |
+| `update.json` / `CHANGELOG.md` | Remote update manifest and Markdown changelog for in-app update checks in KernelSU / BakaSU / SukiSU / APatch / Magisk (auto-synced on GitHub Releases via `.github/workflows/sync-update-json.yml`) |
 
 ---
 
@@ -128,7 +129,7 @@ CONFIG_MODVERSIONS=y
 
 ## Installation & WebUI Configuration
 
-1. **Flashing**: Select the module ZIP in KernelSU / BakaSU / SukiSU / APatch / Magisk Manager, review the localized compatibility report and edition tier, and press **Volume + within 30 seconds** to confirm installation (**Volume -** cancels).
+1. **Flashing & In-App Updates**: Select the module ZIP in KernelSU / BakaSU / SukiSU / APatch / Magisk Manager, review the localized compatibility report and edition tier, and press **Volume + within 30 seconds** to confirm installation (**Volume -** cancels). Once installed, the manager automatically checks `updateJson` against GitHub for new releases, displays `CHANGELOG.md`, and preserves `config.toml` across upgrades.
 2. **MD3 WebUI**: Open **WebUI** from the module card to switch languages (`简体中文` / `繁體中文` / `English`), customize Material You dynamic colors, inspect probe compatibility, tune canvas/timing settings, view `/dev/bootvine.log`, or trigger an instant full-screen replay preview.
 
 ---

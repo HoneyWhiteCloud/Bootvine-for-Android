@@ -1,0 +1,159 @@
+name: Sync KernelSU update.json
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-update-json
+  cancel-in-progress: false
+
+jobs:
+  sync-update-json:
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync update.json and CHANGELOG.md from latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import io
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import urllib.request
+          import zipfile
+
+          repo = os.environ["REPO"]
+          try:
+              raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/releases/latest"],
+                  text=True,
+              )
+          except subprocess.CalledProcessError as exc:
+              print(f"No published stable release found yet ({exc}); skipping.")
+              sys.exit(0)
+
+          release = json.loads(raw)
+          tag_name = (release.get("tag_name") or "").strip()
+          assets = release.get("assets") or []
+          zip_assets = [
+              a for a in assets
+              if (a.get("name") or "").endswith(".zip") and a.get("browser_download_url")
+          ]
+          if not zip_assets:
+              print(f"Release {tag_name} has no .zip assets yet; skipping.")
+              sys.exit(0)
+
+          def asset_priority(asset: dict) -> int:
+              name = asset.get("name") or ""
+              if name.endswith("-universal.zip"):
+                  return 0
+              if name.endswith("-arm64-v8a.zip") or name.endswith("-arm64.zip"):
+                  return 1
+              return 2
+
+          chosen_asset = sorted(zip_assets, key=asset_priority)[0]
+          zip_url = chosen_asset["browser_download_url"]
+          print(f"Selected release asset: {chosen_asset['name']} -> {zip_url}")
+
+          prop_values: dict[str, str] = {}
+          prop_path = pathlib.Path("packaging/ksu-module/module.prop")
+          if prop_path.is_file():
+              for line in prop_path.read_text(encoding="utf-8").splitlines():
+                  if "=" in line and not line.lstrip().startswith("#"):
+                      k, v = line.split("=", 1)
+                      prop_values[k.strip()] = v.strip()
+
+          req = urllib.request.Request(zip_url, headers={"User-Agent": "bootvine-update-sync"})
+          with urllib.request.urlopen(req, timeout=60) as resp:
+              zip_bytes = resp.read()
+
+          with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+              if "module.prop" in zf.namelist():
+                  zip_prop = zf.read("module.prop").decode("utf-8", errors="replace")
+                  for line in zip_prop.splitlines():
+                      if "=" in line and not line.lstrip().startswith("#"):
+                          k, v = line.split("=", 1)
+                          prop_values[k.strip()] = v.strip()
+
+          version = prop_values.get("version") or tag_name
+          if version and not version.startswith("v") and tag_name.startswith("v"):
+              version = tag_name
+          version_code_str = prop_values.get("versionCode", "")
+          if not version_code_str.isdigit():
+              raise SystemExit(f"Invalid or missing integer versionCode: {version_code_str!r}")
+          version_code = int(version_code_str)
+
+          changelog_url = f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md"
+          update_payload = {
+              "version": version,
+              "versionCode": version_code,
+              "zipUrl": zip_url,
+              "changelog": changelog_url,
+          }
+          pathlib.Path("update.json").write_text(
+              json.dumps(update_payload, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          print(f"Wrote update.json: version={version}, versionCode={version_code}")
+
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          changelog_text = (
+              changelog_path.read_text(encoding="utf-8")
+              if changelog_path.is_file()
+              else "# Changelog / 更新日志\n\n"
+          )
+          heading_pattern = re.compile(rf"^##\s+\[?{re.escape(version)}\]?\b", re.MULTILINE)
+          body = (release.get("body") or "").replace("\r\n", "\n").strip()
+          if body and not heading_pattern.search(changelog_text):
+              lines = body.splitlines()
+              if lines and lines[0].startswith("# "):
+                  lines = lines[1:]
+              cleaned = "\n".join(lines).strip()
+              cleaned = re.split(
+                  r"\n---\s*\n+##\s*(?:📦\s*)?(?:刷入说明|Installation)",
+                  cleaned,
+                  maxsplit=1,
+              )[0].strip()
+              if cleaned:
+                  entry = f"## {version}\n\n{cleaned}\n\n---\n\n"
+                  header_match = re.match(r"^#\s+[^\n]+\n+", changelog_text)
+                  if header_match:
+                      idx = header_match.end()
+                      changelog_text = changelog_text[:idx] + entry + changelog_text[idx:]
+                  else:
+                      changelog_text = f"# Changelog / 更新日志\n\n{entry}{changelog_text}"
+                  changelog_path.write_text(changelog_text, encoding="utf-8", newline="\n")
+                  print(f"Prepended {version} release notes to CHANGELOG.md")
+          PY
+
+      - name: Commit and push updated manifest
+        run: |
+          if git diff --quiet -- update.json CHANGELOG.md; then
+            echo "update.json and CHANGELOG.md are already up to date."
+            exit 0
+          fi
+          VERSION="$(python3 -c 'import json; print(json.load(open("update.json"))["version"])')"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json CHANGELOG.md
+          git commit -m "chore(release): sync update.json for ${VERSION} [skip ci]"
+          git pull --rebase -X theirs origin main
+          git push origin HEAD:main
