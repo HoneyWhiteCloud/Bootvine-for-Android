@@ -739,6 +739,31 @@ public final class SurfaceHost {
         return Typeface.DEFAULT;
     }
 
+    private static boolean isDoubleWidthSymbol(String symbol) {
+        if (symbol == null || symbol.isEmpty()) {
+            return false;
+        }
+        int cp = symbol.codePointAt(0);
+        if (cp < 0x1100) {
+            return false;
+        }
+        return (cp <= 0x115F)
+                || cp == 0x2329
+                || cp == 0x232A
+                || (cp >= 0x2E80 && cp <= 0x303E)
+                || (cp >= 0x3040 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0xA4CF)
+                || (cp >= 0xA960 && cp <= 0xA97C)
+                || (cp >= 0xAC00 && cp <= 0xD7A3)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0xFE10 && cp <= 0xFE19)
+                || (cp >= 0xFE30 && cp <= 0xFE6F)
+                || (cp >= 0xFF01 && cp <= 0xFF60)
+                || (cp >= 0xFFE0 && cp <= 0xFFE6)
+                || (cp >= 0x1F300 && cp <= 0x1FAFF)
+                || (cp >= 0x20000 && cp <= 0x3FFFD);
+    }
+
     public static void main(String[] args) {
         OverlayResources overlay = null;
         Bitmap offscreen = null;
@@ -975,11 +1000,22 @@ public final class SurfaceHost {
                     int py = originY + row * cellH;
                     int rowBase = row * cols;
                     for (int col = 0; col < cols; col++) {
-                        int bgColor = gridBg[rowBase + col];
+                        int idx = rowBase + col;
+                        int bgColor = gridBg[idx];
                         if (bgColor != 0xFF000000) {
+                            int span = 1;
+                            if (col + 1 < cols
+                                    && isDoubleWidthSymbol(gridSym[idx])
+                                    && gridSym[idx + 1] == null
+                                    && gridBg[idx + 1] == 0xFF000000) {
+                                span = 2;
+                            }
                             int px = originX + col * cellW;
                             bgPaint.setColor(bgColor);
-                            offscreenCanvas.drawRect(px, py, px + cellW, py + cellH, bgPaint);
+                            offscreenCanvas.drawRect(px, py, px + cellW * span, py + cellH, bgPaint);
+                            if (span == 2) {
+                                col++;
+                            }
                         }
                     }
                 }
@@ -993,7 +1029,17 @@ public final class SurfaceHost {
                             int px = originX + col * cellW;
                             Paint textPaint = gridBold[idx] ? boldPaint : regularPaint;
                             textPaint.setColor(gridFg[idx]);
-                            offscreenCanvas.drawText(symbol, px, baselineY, textPaint);
+                            float drawX = px;
+                            if (col + 1 < cols
+                                    && gridSym[idx + 1] == null
+                                    && isDoubleWidthSymbol(symbol)) {
+                                float glyphWidth = textPaint.measureText(symbol);
+                                float slotWidth = cellW * 2.0f;
+                                if (glyphWidth > 0f && glyphWidth < slotWidth) {
+                                    drawX = px + (slotWidth - glyphWidth) * 0.5f;
+                                }
+                            }
+                            offscreenCanvas.drawText(symbol, drawX, baselineY, textPaint);
                         }
                     }
                 }
