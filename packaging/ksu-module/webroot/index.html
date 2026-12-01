@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Bootvine</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- MD3 Top App Bar -->
+  <header class="md-top-bar" id="topAppBar">
+    <div class="md-top-bar-inner">
+      <div class="app-brand">
+        <div class="app-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 3v12" />
+            <circle cx="18" cy="6" r="3" />
+            <circle cx="6" cy="18" r="3" />
+            <path d="M18 9a9 9 0 0 1-9 9" />
+          </svg>
+        </div>
+        <div class="app-title-wrap">
+          <div class="app-title-line">
+            <h1 class="app-title" data-i18n="app_title">Bootvine</h1>
+            <span class="md-badge tabular" id="moduleVersionPill">v0.2.0</span>
+          </div>
+          <p class="app-subtitle" id="headerDeviceSub">...</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" class="md-icon-btn" id="btnToggleAppearance" aria-expanded="false" aria-controls="appearanceSheet" title="Appearance &amp; Language">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="13.5" cy="6.5" r=".6" fill="currentColor" />
+            <circle cx="17.5" cy="10.5" r=".6" fill="currentColor" />
+            <circle cx="8.5" cy="7.5" r=".6" fill="currentColor" />
+            <circle cx="6.5" cy="12.5" r=".6" fill="currentColor" />
+            <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.56-2.5 5.56-5.55C21.97 6.01 17.46 2 12 2z" />
+          </svg>
+        </button>
+        <button type="button" class="md-btn md-btn-tonal md-btn-compact" id="btnTopPreview">
+          <svg class="md-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.14v14l11-7-11-7z" />
+          </svg>
+          <span data-i18n="btn_preview">预览</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible MD3 Appearance, Monet & i18n Sheet -->
+    <div class="appearance-sheet hidden" id="appearanceSheet">
+      <div class="appearance-inner">
+        <h2 class="sheet-title" data-i18n="sheet_appearance_title">外观、取色与语言</h2>
+
+        <div class="sheet-row">
+          <label class="sheet-label" for="selUiLang" data-i18n="label_ui_lang">界面显示语言</label>
+          <select id="selUiLang" class="md-select md-select-sm">
+            <option value="auto" data-i18n="lang_auto">跟随系统语言</option>
+            <option value="zh-CN">简体中文</option>
+            <option value="zh-TW">繁體中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+
+        <div class="sheet-row">
+          <span class="sheet-label" data-i18n="label_color_mode">深浅外观模式</span>
+          <div class="segmented-group" id="colorModeSeg">
+            <button type="button" class="seg-btn active" data-mode="auto" data-i18n="mode_auto">跟随系统</button>
+            <button type="button" class="seg-btn" data-mode="dark" data-i18n="mode_dark">深色</button>
+            <button type="button" class="seg-btn" data-mode="light" data-i18n="mode_light">浅色</button>
+          </div>
+        </div>
+
+        <div class="sheet-row">
+          <span class="sheet-label" data-i18n="label_monet_source">MD3 动态配色来源</span>
+          <div class="monet-palette-bar">
+            <button type="button" class="seed-dot active" data-seed="monet" title="Monet Wallpaper Auto">
+              <span class="monet-ring"></span>
+            </button>
+            <button type="button" class="seed-dot" data-seed="#4f63ac" style="--dot:#4f63ac" title="Indigo"></button>
+            <button type="button" class="seed-dot" data-seed="#2b7a5b" style="--dot:#2b7a5b" title="Emerald"></button>
+            <button type="button" class="seed-dot" data-seed="#8f4965" style="--dot:#8f4965" title="Sakura"></button>
+            <button type="button" class="seed-dot" data-seed="#006879" style="--dot:#006879" title="Cyan"></button>
+            <button type="button" class="seed-dot" data-seed="#8b5d1e" style="--dot:#8b5d1e" title="Amber"></button>
+            <label class="seed-picker-wrap" title="Custom Seed">
+              <input type="color" id="customSeedPicker" value="#4f63ac" />
+              <span>+</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="demo-banner hidden" id="demoBanner" role="status" data-i18n="demo_banner"></div>
+
+  <main class="md-main">
+    <!-- TAB 1: Compatibility Check -->
+    <section class="tab-view active" id="panel-compat" aria-labelledby="nav-compat">
+      <article class="md-card md-hero-card" id="verdictCard" data-tier="full">
+        <div class="hero-top">
+          <div class="hero-copy">
+            <span class="hero-eyebrow" data-i18n="eyebrow_effective">当前生效运行规格</span>
+            <h2 class="hero-headline" id="effectiveTierLabel">...</h2>
+            <span class="hero-subchip" id="hardwareTierChip">--</span>
+          </div>
+          <div class="hero-badge-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+          </div>
+        </div>
+
+        <p class="hero-summary" id="effectiveSummaryText">...</p>
+
+        <div class="tier-stepper">
+          <div class="tier-item" id="stepBasic">
+            <span class="tier-indicator"></span>
+            <div class="tier-text">
+              <strong data-i18n="step_basic_title">基础版 · Basic</strong>
+              <span data-i18n="step_basic_desc">顶部设备信息栏 + ro.boottime 守护进程时间轴</span>
+            </div>
+          </div>
+          <div class="tier-item" id="stepAdvanced">
+            <span class="tier-indicator"></span>
+            <div class="tier-text">
+              <strong data-i18n="step_adv_title">进阶版 · Advanced</strong>
+              <span data-i18n="step_adv_desc">标准 AOSP 双阶段服务等待树 + 异常面板 + 慢任务排行</span>
+            </div>
+          </div>
+          <div class="tier-item" id="stepFull">
+            <span class="tier-indicator"></span>
+            <div class="tier-text">
+              <strong data-i18n="step_full_title">完整版 · Full</strong>
+              <span data-i18n="step_full_desc">全量内核与厂商阶段探针 + Zygote/PMS 包扫描嵌套树</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-actions">
+          <button type="button" class="md-btn md-btn-filled" id="btnRescanCompat">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+            <span data-i18n="btn_rescan">重新检测</span>
+          </button>
+          <button type="button" class="md-btn md-btn-outlined" id="btnCopyReport">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span data-i18n="btn_copy_report">复制测试报告</span>
+          </button>
+        </div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_env_overview">设备与系统环境</h3>
+          <span class="md-chip tabular" id="probeSummaryTag">--</span>
+        </div>
+        <div class="info-list">
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_device">设备型号</span>
+            <strong class="info-val" id="metaHost">--</strong>
+          </div>
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_rom">系统固件</span>
+            <strong class="info-val" id="metaRom">--</strong>
+          </div>
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_kernel">内核版本</span>
+            <strong class="info-val tabular" id="metaKernel">--</strong>
+          </div>
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_canvas">屏幕画布</span>
+            <strong class="info-val tabular" id="metaResolution">--</strong>
+          </div>
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_root">Root 与 SELinux</span>
+            <strong class="info-val" id="metaRoot">--</strong>
+          </div>
+          <div class="info-row">
+            <span class="info-key" data-i18n="env_probe">激活阶段探针</span>
+            <strong class="info-val" id="metaVendorProbe">--</strong>
+          </div>
+        </div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_sys_deps">基础运行环境（硬性依赖）</h3>
+          <span class="md-chip tabular" id="countSystem">0/0</span>
+        </div>
+        <div class="check-stack" id="checkListSystem"></div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_kernel_feats">内核特性支持（Kernel）</h3>
+          <span class="md-chip tabular" id="countKernel">0/0</span>
+        </div>
+        <div class="check-stack" id="checkListKernel"></div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_device_feats">机型与 ROM 探针（Device）</h3>
+          <span class="md-chip tabular" id="countDevice">0/0</span>
+        </div>
+        <div class="check-stack" id="checkListDevice"></div>
+      </article>
+    </section>
+
+    <!-- TAB 2: Display & Theme -->
+    <section class="tab-view" id="panel-display" aria-labelledby="nav-display">
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_tui_preview">开机画布配色实时预览</h3>
+          <span class="md-chip" id="previewThemeName">Tokyo Night</span>
+        </div>
+        <div class="tui-mock" id="tuiMock">
+          <div class="tui-header">
+            <div class="tui-segments">
+              <span class="tui-seg seg-host" id="mockHostSeg">OnePlus 13</span>
+              <span class="tui-seg seg-os" id="mockOsSeg">ColorOS 16</span>
+              <span class="tui-seg seg-kernel" id="mockKernelSeg">Linux 6.6</span>
+            </div>
+            <span class="tui-total tabular">17.8s</span>
+          </div>
+          <div class="tui-stage">
+            <span class="tui-ok">✓</span>
+            <span class="tui-muted">Stage 1 · Native Init</span>
+            <span class="tui-ok tabular">9.4s</span>
+          </div>
+          <div class="tui-tree">
+            <div class="tui-row"><span class="tui-branch">├─</span> <span class="tui-ok">✓</span> <span class="tui-target">phase-100.target</span></div>
+            <div class="tui-row"><span class="tui-branch">│  └─</span> <span class="tui-run">◐</span> <span class="tui-fg">APK &amp; APEX Package Scan</span> <span class="tui-time tabular">1.42s</span></div>
+            <div class="tui-row"><span class="tui-branch">└─</span> <span class="tui-wait">⏸</span> <span class="tui-soft">boot-done.target</span></div>
+          </div>
+          <div class="tui-timeline">
+            <div class="tui-rule">╭─ <strong class="tui-tl-title">Timeline</strong> ──────────────</div>
+            <div class="tui-bar-row"><span>PackageManager</span><span class="tui-bar bar-ok">━━━━━━━━━</span></div>
+            <div class="tui-bar-row"><span>Zygote Preload</span><span class="tui-bar bar-run">━━━━━━╸</span></div>
+          </div>
+        </div>
+
+        <div class="theme-chip-list" id="themeGrid">
+          <button type="button" class="md-filter-chip active" data-theme="tokyo-night">
+            <span class="swatch" style="--c1:#7aa2f7;--c2:#bb9af7;--c3:#9ece6a"></span>
+            <span>Tokyo Night</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="catppuccin-mocha">
+            <span class="swatch" style="--c1:#89b4fa;--c2:#cba6f7;--c3:#a6e3a1"></span>
+            <span>Catppuccin</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="gruvbox-dark">
+            <span class="swatch" style="--c1:#83a598;--c2:#fabd2f;--c3:#b8bb26"></span>
+            <span>Gruvbox</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="nord">
+            <span class="swatch" style="--c1:#81a1c1;--c2:#88c0d0;--c3:#a3be8c"></span>
+            <span>Nord</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="oled-mono">
+            <span class="swatch" style="--c1:#f4f4f6;--c2:#b4b4c0;--c3:#70707c"></span>
+            <span>OLED Mono</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="phosphor-green">
+            <span class="swatch" style="--c1:#4ef57a;--c2:#7cff9b;--c3:#287a3e"></span>
+            <span>Phosphor</span>
+          </button>
+          <button type="button" class="md-filter-chip" data-theme="amber-crt">
+            <span class="swatch" style="--c1:#ffb642;--c2:#ffc864;--c3:#8c5e1c"></span>
+            <span>Amber CRT</span>
+          </button>
+        </div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_typography">字号密度、直屏适配与图标</h3>
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgColumns" data-i18n="label_columns">终端网格列数（字号缩放）</label>
+            <span class="md-val-badge tabular" id="valColumns">68</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgColumns" min="48" max="116" step="2" value="68" />
+          <p class="md-hint" data-i18n="hint_columns"></p>
+        </div>
+
+        <div class="md-field">
+          <label class="md-block-label" for="cfgColumnLayout" data-i18n="label_col_layout">树状表列数布局（直屏/宽屏适配）</label>
+          <select id="cfgColumnLayout" class="md-select">
+            <option value="auto" data-i18n="col_layout_auto"></option>
+            <option value="compact" data-i18n="col_layout_compact"></option>
+            <option value="multi" data-i18n="col_layout_multi"></option>
+          </select>
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgLineHeight" data-i18n="label_line_height">文字行高比例</label>
+            <span class="md-val-badge tabular" id="valLineHeight">104%</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgLineHeight" min="94" max="140" step="2" value="104" />
+        </div>
+
+        <div class="md-field">
+          <label class="md-block-label" for="cfgNerdIcons" data-i18n="label_nerd_icons">图标与符号风格</label>
+          <select id="cfgNerdIcons" class="md-select">
+            <option value="auto" data-i18n="nerd_auto"></option>
+            <option value="always" data-i18n="nerd_always"></option>
+            <option value="never" data-i18n="nerd_never"></option>
+          </select>
+        </div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_backdrop_margins">背景遮罩、淡出与安全边距</h3>
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgBgOpacity" data-i18n="label_bg_opacity">画布背景不透明度</label>
+            <span class="md-val-badge tabular" id="valBgOpacity">100%</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgBgOpacity" min="40" max="100" step="5" value="100" />
+          <p class="md-hint" data-i18n="hint_bg_opacity"></p>
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgFadeMs" data-i18n="label_fade_ms">进桌面平滑淡出时长</label>
+            <span class="md-val-badge tabular" id="valFadeMs">420 ms</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgFadeMs" min="0" max="1500" step="30" value="420" />
+        </div>
+
+        <div class="adaptive-inputs">
+          <div class="md-input-box">
+            <label for="cfgPadTop" data-i18n="label_pad_top">顶部边距 (px, 0=自动)</label>
+            <input type="number" class="md-input tabular" id="cfgPadTop" min="0" max="400" value="0" />
+          </div>
+          <div class="md-input-box">
+            <label for="cfgPadBottom" data-i18n="label_pad_bottom">底部边距 (px, 0=自动)</label>
+            <input type="number" class="md-input tabular" id="cfgPadBottom" min="0" max="400" value="0" />
+          </div>
+          <div class="md-input-box">
+            <label for="cfgPadX" data-i18n="label_pad_x">左右边距 (px, 0=自动)</label>
+            <input type="number" class="md-input tabular" id="cfgPadX" min="0" max="240" value="0" />
+          </div>
+        </div>
+        <p class="md-hint" data-i18n="hint_margins"></p>
+      </article>
+    </section>
+
+    <!-- TAB 3: Runtime & Probes -->
+    <section class="tab-view" id="panel-runtime" aria-labelledby="nav-runtime">
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_core_strategy">核心运行策略与数据源</h3>
+        </div>
+
+        <label class="md-switch-row" for="cfgEnabledOnBoot">
+          <div class="switch-text">
+            <strong data-i18n="toggle_boot_title"></strong>
+            <span data-i18n="toggle_boot_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgEnabledOnBoot" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <div class="md-field">
+          <label class="md-block-label" for="cfgEditionMode" data-i18n="label_edition_mode"></label>
+          <select id="cfgEditionMode" class="md-select">
+            <option value="auto" data-i18n="ed_auto"></option>
+            <option value="full" data-i18n="ed_full"></option>
+            <option value="advanced" data-i18n="ed_advanced"></option>
+            <option value="basic" data-i18n="ed_basic"></option>
+          </select>
+        </div>
+
+        <label class="md-switch-row" for="cfgEnableKmsg">
+          <div class="switch-text">
+            <strong data-i18n="toggle_kmsg_title"></strong>
+            <span data-i18n="toggle_kmsg_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgEnableKmsg" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <label class="md-switch-row" for="cfgEnableLogcat">
+          <div class="switch-text">
+            <strong data-i18n="toggle_logcat_title"></strong>
+            <span data-i18n="toggle_logcat_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgEnableLogcat" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <label class="md-switch-row" for="cfgEnableVendorProbe">
+          <div class="switch-text">
+            <strong data-i18n="toggle_probe_title"></strong>
+            <span data-i18n="toggle_probe_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgEnableVendorProbe" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_timing_fps">帧率、预览倍速与时间阈值</h3>
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgFps" data-i18n="label_fps"></label>
+            <span class="md-val-badge tabular" id="valFps">60 FPS</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgFps" min="20" max="120" step="10" value="60" />
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgPreviewSpeed" data-i18n="label_preview_speed"></label>
+            <span class="md-val-badge tabular" id="valPreviewSpeed">2.5x</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgPreviewSpeed" min="0.5" max="6.0" step="0.5" value="2.5" />
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgKeepFinished" data-i18n="label_keep_finished"></label>
+            <span class="md-val-badge tabular" id="valKeepFinished">1600 ms</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgKeepFinished" min="400" max="5000" step="200" value="1600" />
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgHideShorter" data-i18n="label_hide_shorter"></label>
+            <span class="md-val-badge tabular" id="valHideShorter">250 ms</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgHideShorter" min="50" max="1500" step="50" value="250" />
+        </div>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgKeepFinal" data-i18n="label_keep_final"></label>
+            <span class="md-val-badge tabular" id="valKeepFinal">2000 ms</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgKeepFinal" min="500" max="6000" step="250" value="2000" />
+        </div>
+
+        <div class="adaptive-inputs">
+          <div class="md-input-box">
+            <label for="cfgSfWait" data-i18n="label_sf_wait"></label>
+            <input type="number" class="md-input tabular" id="cfgSfWait" min="10" max="90" value="35" />
+          </div>
+          <div class="md-input-box">
+            <label for="cfgMaxLive" data-i18n="label_max_live"></label>
+            <input type="number" class="md-input tabular" id="cfgMaxLive" min="20" max="300" value="90" />
+          </div>
+        </div>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_panels_origin">子面板裁剪与顶栏信息定制</h3>
+        </div>
+
+        <label class="md-switch-row" for="cfgShowTimeline">
+          <div class="switch-text">
+            <strong data-i18n="toggle_timeline_title"></strong>
+            <span data-i18n="toggle_timeline_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgShowTimeline" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <div class="md-field">
+          <div class="md-field-head">
+            <label for="cfgMaxTimelineRuns" data-i18n="label_max_runs"></label>
+            <span class="md-val-badge tabular" id="valMaxTimelineRuns">5</span>
+          </div>
+          <input type="range" class="md-slider" id="cfgMaxTimelineRuns" min="1" max="10" step="1" value="5" />
+        </div>
+
+        <label class="md-switch-row" for="cfgShowFailures">
+          <div class="switch-text">
+            <strong data-i18n="toggle_failures_title"></strong>
+            <span data-i18n="toggle_failures_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgShowFailures" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <label class="md-switch-row" for="cfgShowModules">
+          <div class="switch-text">
+            <strong data-i18n="toggle_modules_title"></strong>
+            <span data-i18n="toggle_modules_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgShowModules" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <label class="md-switch-row" for="cfgHideKernelSuffix">
+          <div class="switch-text">
+            <strong data-i18n="toggle_short_kernel_title"></strong>
+            <span data-i18n="toggle_short_kernel_desc"></span>
+          </div>
+          <input type="checkbox" id="cfgHideKernelSuffix" checked />
+          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+        </label>
+
+        <div class="adaptive-inputs">
+          <div class="md-input-box">
+            <label for="cfgCustomHost" data-i18n="label_custom_host"></label>
+            <input type="text" class="md-input" id="cfgCustomHost" data-i18n-placeholder="ph_custom_host" />
+          </div>
+          <div class="md-input-box">
+            <label for="cfgCustomSystem" data-i18n="label_custom_sys"></label>
+            <input type="text" class="md-input" id="cfgCustomSystem" data-i18n-placeholder="ph_custom_sys" />
+          </div>
+        </div>
+
+        <div class="md-field">
+          <label class="md-block-label" for="cfgExtraDaemons" data-i18n="label_extra_daemons"></label>
+          <input type="text" class="md-input" id="cfgExtraDaemons" data-i18n-placeholder="ph_extra_daemons" />
+        </div>
+
+        <div class="md-field">
+          <label class="md-block-label" for="cfgIgnoredFailures" data-i18n="label_ignored_failures"></label>
+          <input type="text" class="md-input" id="cfgIgnoredFailures" value="wifisar, catSuspendMode, dump_mem_info" />
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 4: Logs & TOML -->
+    <section class="tab-view" id="panel-logs" aria-labelledby="nav-logs">
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_logs">运行期内存诊断日志</h3>
+          <button type="button" class="md-btn md-btn-tonal md-btn-compact" id="btnRefreshLog" data-i18n="btn_refresh_log">刷新</button>
+        </div>
+        <p class="md-hint" data-i18n="hint_logs"></p>
+        <pre class="md-code-block" id="bootLogBox">...</pre>
+      </article>
+
+      <article class="md-card">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="card_toml">当前生成的 config.toml</h3>
+          <button type="button" class="md-btn md-btn-outlined md-btn-compact" id="btnResetDefaults" data-i18n="btn_reset">恢复默认</button>
+        </div>
+        <pre class="md-code-block" id="tomlPreviewBox"></pre>
+      </article>
+    </section>
+  </main>
+
+  <!-- MD3 Floating Save Bar / Extended FAB Bar -->
+  <div class="md-save-dock" id="saveBar">
+    <div class="md-save-dock-inner">
+      <span class="save-label" data-i18n="save_prompt">参数已修改，点击保存立即生效</span>
+      <button type="button" class="md-btn md-btn-filled" id="btnSaveConfig">
+        <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        <span data-i18n="btn_save">保存配置</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="md-snackbar" id="toastBox" role="status" aria-live="polite"></div>
+
+  <!-- MD3 Navigation Bar -->
+  <nav class="md-nav-bar" aria-label="Primary">
+    <button type="button" class="md-nav-item active" id="nav-compat" data-target="panel-compat">
+      <span class="md-nav-pill">
+        <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <svg class="md-nav-icon icon-filled" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2 4 5v7c0 6 8 10 8 10s8-4 8-10V5l-8-3zm-1.4 13.4-3-3 1.4-1.4 1.6 1.6 4-4 1.4 1.4-5.4 5.4z" />
+        </svg>
+      </span>
+      <span class="md-nav-label" data-i18n="nav_compat">兼容性</span>
+    </button>
+
+    <button type="button" class="md-nav-item" id="nav-display" data-target="panel-display">
+      <span class="md-nav-pill">
+        <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path d="M7 9h10M7 13h6" />
+        </svg>
+        <svg class="md-nav-icon icon-filled" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M19 4H5a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3zm-2 6H7V8h10v2zm-4 4H7v-2h6v2z" />
+        </svg>
+      </span>
+      <span class="md-nav-label" data-i18n="nav_display">画布主题</span>
+    </button>
+
+    <button type="button" class="md-nav-item" id="nav-runtime" data-target="panel-runtime">
+      <span class="md-nav-pill">
+        <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="4" y1="21" x2="4" y2="14" />
+          <line x1="4" y1="10" x2="4" y2="3" />
+          <line x1="12" y1="21" x2="12" y2="12" />
+          <line x1="12" y1="8" x2="12" y2="3" />
+          <line x1="20" y1="21" x2="20" y2="16" />
+          <line x1="20" y1="12" x2="20" y2="3" />
+          <line x1="1" y1="14" x2="7" y2="14" />
+          <line x1="9" y1="8" x2="15" y2="8" />
+          <line x1="17" y1="16" x2="23" y2="16" />
+        </svg>
+        <svg class="md-nav-icon icon-filled" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M3 13h2v8H3v-8zm0-10h2v6H3V3zm8 8h2v10h-2V11zm0-8h2v4h-2V3zm8 12h2v6h-2v-6zm0-12h2v8h-2V3zM1 13h6v2H1v-2zm8-6h6v2H9V7zm8 8h6v2h-6v-2z" />
+        </svg>
+      </span>
+      <span class="md-nav-label" data-i18n="nav_runtime">运行探针</span>
+    </button>
+
+    <button type="button" class="md-nav-item" id="nav-logs" data-target="panel-logs">
+      <span class="md-nav-pill">
+        <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 17 10 11 4 5" />
+          <line x1="12" y1="19" x2="20" y2="19" />
+        </svg>
+        <svg class="md-nav-icon icon-filled" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M3 4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4zm3.3 3.7 3.6 3.3-3.6 3.3 1.4 1.4 5.1-4.7-5.1-4.7-1.4 1.4zM12 16h6v-2h-6v2z" />
+        </svg>
+      </span>
+      <span class="md-nav-label" data-i18n="nav_logs">日志配置</span>
+    </button>
+  </nav>
+
+  <script src="./i18n.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

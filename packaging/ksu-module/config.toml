@@ -1,0 +1,39 @@
+[timing]
+keep-finished-units-for = "1600ms"
+hide-runs-shorter-than = "250ms"
+keep-final-frame-for = "2s"
+wait-for-display-manager = "5s"
+
+[android]
+enabled-on-boot = true
+edition-mode = "auto"
+fps = 60
+preview-speed = 2.5
+max-live-seconds = 90
+sf-wait-seconds = 35
+enable-kmsg = true
+enable-logcat = true
+enable-vendor-probe = true
+show-root-modules = true
+hide-kernel-suffix = true
+custom-host = ""
+custom-system = ""
+extra-daemons = []
+ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
+
+[display]
+theme = "tokyo-night"
+columns = 68
+column-layout = "auto"
+pad-top = 0
+pad-bottom = 0
+pad-x = 0
+line-height-percent = 104
+nerd-icons = "auto"
+bg-opacity = 100
+fade-out-ms = 420
+
+[panels]
+show-timeline = true
+max-timeline-runs = 5
+show-failures = true
