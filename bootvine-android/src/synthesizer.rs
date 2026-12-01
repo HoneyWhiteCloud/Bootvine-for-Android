@@ -15,21 +15,33 @@ use crate::{
         POST_FS_DATA_TARGET, STAGE_ONE_MILESTONES, STAGE_TWO_MILESTONES,
         clean_android_service_label, target_for_boot_phase,
     },
-    boot_events::AndroidEvent,
+    boot_events::{AndroidEvent, VendorMilestone},
 };
 
-const NOTABLE_NATIVE_DAEMONS: [&str; 12] = [
+const NOTABLE_NATIVE_DAEMONS: [&str; 24] = [
+    "ueventd",
     "apexd-bootstrap",
     "vendor.modprobe",
     "vold",
     "servicemanager",
+    "hwservicemanager",
     "vndservicemanager",
+    "keystore2",
+    "vendor.keymint-default",
     "vendor.keymint-qti",
+    "vendor.samsung.hardware.keymint-service",
     "vendor.qseecomd",
     "apexd",
+    "artd",
     "odsign",
+    "surfaceflinger",
     "zygote",
     "vendor.qti.hardware.display.composer",
+    "vendor.hwcomposer-2-3",
+    "vendor.hwcomposer-3",
+    "vendor.composer-3",
+    "vendor.mediatek.hardware.pq-aidl-default",
+    "ged_srv",
     "bootanim",
 ];
 
@@ -43,6 +55,26 @@ const UMBRELLA_TIMING_TAGS: [&str; 8] = [
     "PhaseThirdPartyAppsCanStart",
     "TotalBootTime",
 ];
+
+#[derive(Clone, Debug)]
+pub struct SynthesizerOptions {
+    pub show_root_modules: bool,
+    pub extra_daemons: HashSet<String>,
+    pub ignored_failures: HashSet<String>,
+}
+
+impl Default for SynthesizerOptions {
+    fn default() -> Self {
+        Self {
+            show_root_modules: true,
+            extra_daemons: HashSet::new(),
+            ignored_failures: ["wifisar", "catSuspendMode", "dump_mem_info"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SynthStage {
@@ -66,10 +98,12 @@ struct OpenTimingStep {
 
 pub struct AndroidBootSynthesizer {
     stage: SynthStage,
+    options: SynthesizerOptions,
     next_job_id: u32,
     nodes: HashMap<String, TrackedNode>,
     current_boot_phase: u32,
     ksud_invocation_count: u32,
+    modules_emitted: bool,
     discovered_modules: Vec<(String, String)>,
     open_tid_steps: HashMap<u32, OpenTimingStep>,
     seen_boottime_services: HashSet<String>,
@@ -84,16 +118,28 @@ impl Default for AndroidBootSynthesizer {
 impl AndroidBootSynthesizer {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_options(SynthesizerOptions::default())
+    }
+
+    #[must_use]
+    pub fn with_options(options: SynthesizerOptions) -> Self {
         Self {
             stage: SynthStage::StageOneInit,
+            options,
             next_job_id: 1,
             nodes: HashMap::new(),
             current_boot_phase: 0,
             ksud_invocation_count: 0,
+            modules_emitted: false,
             discovered_modules: Vec::new(),
             open_tid_steps: HashMap::new(),
             seen_boottime_services: HashSet::new(),
         }
+    }
+
+    #[must_use]
+    pub fn is_stage_one(&self) -> bool {
+        self.stage == SynthStage::StageOneInit
     }
 
     pub fn opening_changes(&mut self) -> Vec<BootChange> {
@@ -122,7 +168,9 @@ impl AndroidBootSynthesizer {
         }
         match event {
             AndroidEvent::ModuleDiscovered { id, name } => {
-                self.discovered_modules.push((id, name));
+                if self.options.show_root_modules {
+                    self.discovered_modules.push((id, name));
+                }
                 Vec::new()
             }
             AndroidEvent::KernelSuReady { at, version } => self.record_instant_service(
@@ -158,6 +206,9 @@ impl AndroidBootSynthesizer {
                 started_at,
             } => self.handle_boottime_property(&service, started_at),
             AndroidEvent::PhoenixStage { at, stage, .. } => self.handle_phoenix_stage(&stage, at),
+            AndroidEvent::VendorProbe { at, milestone } => {
+                self.handle_vendor_milestone(milestone, at)
+            }
             AndroidEvent::BootPhase { at, phase } => self.handle_boot_phase(phase, at),
             AndroidEvent::SystemServiceStarting {
                 at,
@@ -178,6 +229,30 @@ impl AndroidBootSynthesizer {
             } => self.handle_system_failure(&unit, &reason, &log_line, at),
             AndroidEvent::BootCompleted { at } => self.finish_boot(at),
         }
+    }
+
+    pub fn advance_basic_stage_two(&mut self, at: Duration) -> Vec<BootChange> {
+        if self.stage != SynthStage::StageOneInit {
+            return Vec::new();
+        }
+        let mut changes = self.enter_stage_two(at);
+        changes.extend(self.complete_milestones_through(PHASE_200_TARGET, at));
+        changes.extend(self.start_child_unit(
+            "basic-framework-services.service",
+            "Android Framework & Launcher",
+            UnitKind::Service,
+            PHASE_600_TARGET,
+            at,
+        ));
+        changes
+    }
+
+    fn is_notable_daemon(&self, name: &str) -> bool {
+        NOTABLE_NATIVE_DAEMONS.contains(&name) || self.options.extra_daemons.contains(name)
+    }
+
+    fn is_ignored_failure(&self, name: &str) -> bool {
+        self.options.ignored_failures.contains(name)
     }
 
     fn allocate_job_id(&mut self) -> u32 {
@@ -326,6 +401,43 @@ impl AndroidBootSynthesizer {
         changes
     }
 
+    fn emit_fallback_modules_if_needed(&mut self, at: Duration) -> Vec<BootChange> {
+        if self.modules_emitted
+            || !self.options.show_root_modules
+            || self.discovered_modules.is_empty()
+            || self.stage != SynthStage::StageOneInit
+        {
+            return Vec::new();
+        }
+        self.modules_emitted = true;
+        let done_at = at.checked_add(Duration::from_millis(180)).unwrap_or(at);
+        let mut changes = self.start_child_unit(
+            "root-modules-post-fs.service",
+            "Root post-fs-data scripts",
+            UnitKind::Service,
+            KSU_MODULES_TARGET,
+            at,
+        );
+        let modules = self.discovered_modules.clone();
+        for (id, label) in modules {
+            let mod_unit = format!("ksu-mod-{id}.service");
+            changes.extend(self.record_instant_service(
+                &mod_unit,
+                &format!("mod:{label}"),
+                "root-modules-post-fs.service",
+                at,
+                done_at,
+            ));
+        }
+        changes.extend(self.complete_unit(
+            "root-modules-post-fs.service",
+            JobResult::Done,
+            done_at,
+        ));
+        changes.extend(self.complete_unit(KSU_MODULES_TARGET, JobResult::Done, done_at));
+        changes
+    }
+
     fn handle_init_action(&mut self, action: &str, at: Duration) -> Vec<BootChange> {
         if self.stage != SynthStage::StageOneInit {
             return Vec::new();
@@ -335,6 +447,7 @@ impl AndroidBootSynthesizer {
             "boot" => {
                 let mut changes = self.complete_unit(EARLY_MOUNT_TARGET, JobResult::Done, at);
                 changes.extend(self.complete_unit(POST_FS_DATA_TARGET, JobResult::Done, at));
+                changes.extend(self.emit_fallback_modules_if_needed(at));
                 changes
             }
             _ => Vec::new(),
@@ -343,14 +456,14 @@ impl AndroidBootSynthesizer {
 
     fn native_parent_target(name: &str) -> &'static str {
         match name {
-            "apexd-bootstrap" | "vendor.modprobe" | "vold" => EARLY_MOUNT_TARGET,
-            "apexd" | "odsign" => POST_FS_DATA_TARGET,
+            "ueventd" | "apexd-bootstrap" | "vendor.modprobe" | "vold" => EARLY_MOUNT_TARGET,
+            "apexd" | "odsign" | "keystore2" | "artd" => POST_FS_DATA_TARGET,
             _ => NATIVE_CORE_TARGET,
         }
     }
 
     fn handle_native_starting(&mut self, name: &str, at: Duration) -> Vec<BootChange> {
-        if self.stage != SynthStage::StageOneInit || !NOTABLE_NATIVE_DAEMONS.contains(&name) {
+        if self.stage != SynthStage::StageOneInit || !self.is_notable_daemon(name) {
             return Vec::new();
         }
         let unit = format!("{name}.service");
@@ -364,7 +477,7 @@ impl AndroidBootSynthesizer {
     }
 
     fn handle_native_started(&mut self, name: &str, at: Duration) -> Vec<BootChange> {
-        if self.stage != SynthStage::StageOneInit || !NOTABLE_NATIVE_DAEMONS.contains(&name) {
+        if self.stage != SynthStage::StageOneInit || !self.is_notable_daemon(name) {
             return Vec::new();
         }
         let is_oneshot_like = matches!(name, "apexd-bootstrap" | "vendor.modprobe" | "odsign");
@@ -379,9 +492,7 @@ impl AndroidBootSynthesizer {
             Self::native_parent_target(name),
             at,
         );
-        let ready_at = at
-            .checked_add(Duration::from_millis(120))
-            .unwrap_or(at);
+        let ready_at = at.checked_add(Duration::from_millis(120)).unwrap_or(at);
         changes.extend(self.complete_unit(&unit, JobResult::Done, ready_at));
         changes
     }
@@ -396,7 +507,10 @@ impl AndroidBootSynthesizer {
     ) -> Vec<BootChange> {
         let unit = format!("{name}.service");
         if status == 0 {
-            if !self.nodes.contains_key(&unit) && took.is_some_and(|d| d >= Duration::from_millis(250)) && self.stage == SynthStage::StageOneInit {
+            if !self.nodes.contains_key(&unit)
+                && took.is_some_and(|d| d >= Duration::from_millis(250))
+                && self.stage == SynthStage::StageOneInit
+            {
                 let duration = took.unwrap_or(Duration::ZERO);
                 #[expect(
                     clippy::disallowed_methods,
@@ -413,7 +527,10 @@ impl AndroidBootSynthesizer {
             }
             return self.complete_unit(&unit, JobResult::Done, at);
         }
-        if oneshot && matches!(name, "wifisar" | "catSuspendMode" | "dump_mem_info") {
+        if oneshot && self.is_ignored_failure(name) {
+            return Vec::new();
+        }
+        if self.is_ignored_failure(name) {
             return Vec::new();
         }
         let parent = if self.stage == SynthStage::StageOneInit {
@@ -443,6 +560,7 @@ impl AndroidBootSynthesizer {
             .ksud_invocation_count
             .checked_add(1)
             .expect("ksud invocation count fits in u32");
+        self.modules_emitted = true;
         match self.ksud_invocation_count {
             1 if self.stage == SynthStage::StageOneInit => {
                 let mut changes = self.complete_unit(EARLY_MOUNT_TARGET, JobResult::Done, at);
@@ -454,34 +572,36 @@ impl AndroidBootSynthesizer {
                     KSU_MODULES_TARGET,
                     at,
                 ));
-                let modules = self.discovered_modules.clone();
-                for (id, label) in modules {
-                    let mod_unit = format!("ksu-mod-{id}.service");
-                    changes.extend(self.start_child_unit(
-                        &mod_unit,
-                        &format!("mod:{label}"),
-                        UnitKind::Service,
-                        "ksud-post-fs-data.service",
-                        at,
-                    ));
+                if self.options.show_root_modules {
+                    let modules = self.discovered_modules.clone();
+                    for (id, label) in modules {
+                        let mod_unit = format!("ksu-mod-{id}.service");
+                        changes.extend(self.start_child_unit(
+                            &mod_unit,
+                            &format!("mod:{label}"),
+                            UnitKind::Service,
+                            "ksud-post-fs-data.service",
+                            at,
+                        ));
+                    }
                 }
                 changes
             }
             2 if self.stage == SynthStage::StageOneInit => {
                 let mut changes = Vec::new();
-                let modules = self.discovered_modules.clone();
-                for (id, _) in modules {
-                    let mod_unit = format!("ksu-mod-{id}.service");
-                    changes.extend(self.complete_unit(&mod_unit, JobResult::Done, at));
+                if self.options.show_root_modules {
+                    let modules = self.discovered_modules.clone();
+                    for (id, _) in modules {
+                        let mod_unit = format!("ksu-mod-{id}.service");
+                        changes.extend(self.complete_unit(&mod_unit, JobResult::Done, at));
+                    }
                 }
                 changes.extend(self.complete_unit(
                     "ksud-post-fs-data.service",
                     JobResult::Done,
                     at,
                 ));
-                let done_at = at
-                    .checked_add(Duration::from_millis(80))
-                    .unwrap_or(at);
+                let done_at = at.checked_add(Duration::from_millis(80)).unwrap_or(at);
                 changes.extend(self.record_instant_service(
                     "ksud-services.service",
                     "ksud late-start services",
@@ -498,7 +618,7 @@ impl AndroidBootSynthesizer {
 
     fn handle_boottime_property(&mut self, service: &str, started_at: Duration) -> Vec<BootChange> {
         if self.stage != SynthStage::StageOneInit
-            || !NOTABLE_NATIVE_DAEMONS.contains(&service)
+            || !self.is_notable_daemon(service)
             || !self.seen_boottime_services.insert(service.to_owned())
         {
             return Vec::new();
@@ -517,28 +637,63 @@ impl AndroidBootSynthesizer {
     }
 
     fn handle_phoenix_stage(&mut self, stage: &str, at: Duration) -> Vec<BootChange> {
-        if let Some(changes) = self.handle_phoenix_stage_one(stage, at) {
-            return changes;
-        }
-        self.handle_phoenix_stage_two(stage, at)
+        let mapped = match stage {
+            "STAGE_NATIVE_INIT_DO_MOUNTALL_START" => Some(VendorMilestone::MountAllStart),
+            "STAGE_NATIVE_INIT_DO_MOUNTALL_END" => Some(VendorMilestone::MountAllEnd),
+            "STAGE_NATIVE_FSMGR_CHECKFS_START" => Some(VendorMilestone::FsCheckStart),
+            "STAGE_NATIVE_FSMGR_CHECKFS_END" => Some(VendorMilestone::FsCheckEnd),
+            "STAGE_NATIVE_INIT_COMMAND_RESTORECON_DATA_START" => {
+                Some(VendorMilestone::RestoreconDataStart)
+            }
+            "STAGE_NATIVE_INIT_COMMAND_RESTORECON_DATA_END" => {
+                Some(VendorMilestone::RestoreconDataEnd)
+            }
+            "STAGE_NATIVE_INIT_TRIGGER_POST_FS_DATA" => Some(VendorMilestone::PostFsDataTriggered),
+            "STAGE_ANDROID_ZYGOTE_PRELOAD_START" => Some(VendorMilestone::ZygotePreloadStart),
+            "STAGE_ANDROID_ZYGOTE_PRELOAD_END" => Some(VendorMilestone::ZygotePreloadEnd),
+            "STAGE_ANDROID_ZYGOTE_GC_INIT_START" => Some(VendorMilestone::ZygoteGcInitStart),
+            "STAGE_ANDROID_ZYGOTE_GC_INIT_END" => Some(VendorMilestone::ZygoteGcInitEnd),
+            "STAGE_ANDROID_SYSTEMSERVER_INIT_START" => Some(VendorMilestone::SystemServerStart),
+            "STAGE_ANDROID_PMS_SCAN_START" => Some(VendorMilestone::PmsSystemScanStart),
+            "STAGE_ANDROID_PMS_SCAN_END" | "STAGE_ANDROID_PMS_READY" => {
+                Some(VendorMilestone::PmsScanEnd)
+            }
+            "STAGE_ANDROID_AMS_READY" => Some(VendorMilestone::AmsReady),
+            "STAGE_ANDROID_AMS_ENABLE_SCREEN" => Some(VendorMilestone::EnableScreen),
+            _ => None,
+        };
+        mapped.map_or_else(Vec::new, |milestone| {
+            self.handle_vendor_milestone(milestone, at)
+        })
     }
 
-    fn handle_phoenix_stage_one(&mut self, stage: &str, at: Duration) -> Option<Vec<BootChange>> {
+    fn handle_vendor_milestone(&mut self, milestone: VendorMilestone, at: Duration) -> Vec<BootChange> {
+        if let Some(stage_one_changes) = self.handle_vendor_stage_one(milestone, at) {
+            return stage_one_changes;
+        }
+        self.handle_vendor_stage_two(milestone, at)
+    }
+
+    fn handle_vendor_stage_one(
+        &mut self,
+        milestone: VendorMilestone,
+        at: Duration,
+    ) -> Option<Vec<BootChange>> {
         if self.stage != SynthStage::StageOneInit {
             return None;
         }
-        match stage {
-            "STAGE_NATIVE_INIT_DO_MOUNTALL_START" => Some(self.start_child_unit(
+        match milestone {
+            VendorMilestone::MountAllStart => Some(self.start_child_unit(
                 "fstab-mountall.mount",
                 "Mount Partitions (fstab)",
                 UnitKind::Mount,
                 EARLY_MOUNT_TARGET,
                 at,
             )),
-            "STAGE_NATIVE_INIT_DO_MOUNTALL_END" => {
+            VendorMilestone::MountAllEnd => {
                 Some(self.complete_unit("fstab-mountall.mount", JobResult::Done, at))
             }
-            "STAGE_NATIVE_FSMGR_CHECKFS_START" => {
+            VendorMilestone::FsCheckStart => {
                 let parent = if self.nodes.contains_key("fstab-mountall.mount") {
                     "fstab-mountall.mount"
                 } else {
@@ -552,10 +707,10 @@ impl AndroidBootSynthesizer {
                     at,
                 ))
             }
-            "STAGE_NATIVE_FSMGR_CHECKFS_END" => {
+            VendorMilestone::FsCheckEnd => {
                 Some(self.complete_unit("vold-checkfs.service", JobResult::Done, at))
             }
-            "STAGE_NATIVE_INIT_COMMAND_RESTORECON_DATA_START" => {
+            VendorMilestone::RestoreconDataStart => {
                 let mut changes = self.complete_unit(EARLY_MOUNT_TARGET, JobResult::Done, at);
                 changes.extend(self.start_child_unit(
                     "restorecon-data.service",
@@ -566,47 +721,82 @@ impl AndroidBootSynthesizer {
                 ));
                 Some(changes)
             }
-            "STAGE_NATIVE_INIT_COMMAND_RESTORECON_DATA_END" => {
+            VendorMilestone::RestoreconDataEnd => {
                 Some(self.complete_unit("restorecon-data.service", JobResult::Done, at))
             }
-            "STAGE_NATIVE_INIT_TRIGGER_POST_FS_DATA" => {
-                Some(self.complete_unit(POST_FS_DATA_TARGET, JobResult::Done, at))
+            VendorMilestone::PostFsDataTriggered => {
+                let mut changes = self.complete_unit(EARLY_MOUNT_TARGET, JobResult::Done, at);
+                changes.extend(self.complete_unit(POST_FS_DATA_TARGET, JobResult::Done, at));
+                Some(changes)
             }
-            "STAGE_ANDROID_ZYGOTE_PRELOAD_START" => Some(self.start_child_unit(
-                "zygote-preload.service",
-                "Zygote Class Preload",
-                UnitKind::Service,
-                NATIVE_CORE_TARGET,
-                at,
-            )),
-            "STAGE_ANDROID_ZYGOTE_PRELOAD_END" => {
+            VendorMilestone::ZygotePreloadStart => {
+                let mut changes = self.emit_fallback_modules_if_needed(at);
+                changes.extend(self.start_child_unit(
+                    "zygote-preload.service",
+                    "Zygote Class Preload",
+                    UnitKind::Service,
+                    NATIVE_CORE_TARGET,
+                    at,
+                ));
+                Some(changes)
+            }
+            VendorMilestone::ZygotePreloadEnd => {
                 Some(self.complete_unit("zygote-preload.service", JobResult::Done, at))
             }
-            "STAGE_ANDROID_ZYGOTE_GC_INIT_START" => Some(self.start_child_unit(
+            VendorMilestone::ZygoteGcInitStart => Some(self.start_child_unit(
                 "zygote-gc.service",
                 "ART Zygote GC Init",
                 UnitKind::Service,
                 NATIVE_CORE_TARGET,
                 at,
             )),
-            "STAGE_ANDROID_ZYGOTE_GC_INIT_END" => {
+            VendorMilestone::ZygoteGcInitEnd => {
                 Some(self.complete_unit("zygote-gc.service", JobResult::Done, at))
             }
             _ => None,
         }
     }
 
-    fn handle_phoenix_stage_two(&mut self, stage: &str, at: Duration) -> Vec<BootChange> {
-        match stage {
-            "STAGE_ANDROID_SYSTEMSERVER_INIT_START" => self.enter_stage_two(at),
-            "STAGE_ANDROID_PMS_SCAN_START" => {
+    fn pms_parent_unit(&self) -> &'static str {
+        if self
+            .nodes
+            .contains_key("timing-StartPackageManagerService.service")
+        {
+            "timing-StartPackageManagerService.service"
+        } else if self.nodes.contains_key("ssm-PackageManagerService.service") {
+            "ssm-PackageManagerService.service"
+        } else {
+            PHASE_100_TARGET
+        }
+    }
+
+    fn handle_vendor_stage_two(
+        &mut self,
+        milestone: VendorMilestone,
+        at: Duration,
+    ) -> Vec<BootChange> {
+        match milestone {
+            VendorMilestone::SystemServerStart => self.enter_stage_two(at),
+            VendorMilestone::PmsStart => {
                 let mut changes = self.ensure_stage_two(at);
-                let parent = if self.nodes.contains_key("timing-StartPackageManagerService.service")
+                if !self
+                    .nodes
+                    .contains_key("timing-StartPackageManagerService.service")
+                    && !self.nodes.contains_key("ssm-PackageManagerService.service")
                 {
-                    "timing-StartPackageManagerService.service"
-                } else {
-                    PHASE_100_TARGET
-                };
+                    changes.extend(self.start_child_unit(
+                        "timing-StartPackageManagerService.service",
+                        "PackageManagerService",
+                        UnitKind::Service,
+                        PHASE_100_TARGET,
+                        at,
+                    ));
+                }
+                changes
+            }
+            VendorMilestone::PmsSystemScanStart | VendorMilestone::PmsDataScanStart => {
+                let mut changes = self.ensure_stage_two(at);
+                let parent = self.pms_parent_unit();
                 changes.extend(self.start_child_unit(
                     "pms-scan.service",
                     "APK & APEX Package Scan",
@@ -616,15 +806,21 @@ impl AndroidBootSynthesizer {
                 ));
                 changes
             }
-            "STAGE_ANDROID_PMS_SCAN_END" | "STAGE_ANDROID_PMS_READY" => {
+            VendorMilestone::PmsScanEnd => {
                 self.complete_unit("pms-scan.service", JobResult::Done, at)
             }
-            "STAGE_ANDROID_AMS_READY" => {
+            VendorMilestone::AmsReady => {
                 let mut changes = self.ensure_stage_two(at);
+                changes.extend(self.complete_unit("pms-scan.service", JobResult::Done, at));
+                changes.extend(self.complete_unit(
+                    "timing-StartPackageManagerService.service",
+                    JobResult::Done,
+                    at,
+                ));
                 changes.extend(self.complete_milestones_through(PHASE_550_TARGET, at));
                 changes
             }
-            "STAGE_ANDROID_AMS_ENABLE_SCREEN" => {
+            VendorMilestone::EnableScreen => {
                 let mut changes = self.ensure_stage_two(at);
                 changes.extend(self.complete_milestones_through(PHASE_600_TARGET, at));
                 changes
@@ -645,13 +841,13 @@ impl AndroidBootSynthesizer {
         if self.stage != SynthStage::StageOneInit {
             return Vec::new();
         }
+        let mut changes = self.emit_fallback_modules_if_needed(at);
         let pending_names: Vec<String> = self
             .nodes
             .iter()
             .filter(|(_, node)| !node.finished)
             .map(|(name, _)| name.clone())
             .collect();
-        let mut changes = Vec::new();
         for name in pending_names {
             changes.extend(self.complete_unit(&name, JobResult::Done, at));
         }
@@ -686,7 +882,11 @@ impl AndroidBootSynthesizer {
         self.complete_unit(&open.unit_name, JobResult::Done, at)
     }
 
-    fn complete_milestones_through(&mut self, reached_target: &str, at: Duration) -> Vec<BootChange> {
+    fn complete_milestones_through(
+        &mut self,
+        reached_target: &str,
+        at: Duration,
+    ) -> Vec<BootChange> {
         let mut changes = Vec::new();
         for (target_name, _) in STAGE_TWO_MILESTONES {
             changes.extend(self.complete_unit(target_name, JobResult::Done, at));
@@ -737,7 +937,8 @@ impl AndroidBootSynthesizer {
         let unit = format!("ssm-{label}.service");
         let parent = target_for_boot_phase(self.current_boot_phase.max(100));
         changes.extend(self.start_child_unit(&unit, &label, UnitKind::Service, parent, at));
-        self.open_tid_steps.insert(tid, OpenTimingStep { unit_name: unit });
+        self.open_tid_steps
+            .insert(tid, OpenTimingStep { unit_name: unit });
         changes
     }
 
@@ -754,7 +955,8 @@ impl AndroidBootSynthesizer {
         let unit = format!("timing-{tag}.service");
         let parent = target_for_boot_phase(self.current_boot_phase.max(100));
         changes.extend(self.start_child_unit(&unit, &label, UnitKind::Service, parent, at));
-        self.open_tid_steps.insert(tid, OpenTimingStep { unit_name: unit });
+        self.open_tid_steps
+            .insert(tid, OpenTimingStep { unit_name: unit });
         changes
     }
 
@@ -801,8 +1003,11 @@ impl AndroidBootSynthesizer {
         log_line: &str,
         at: Duration,
     ) -> Vec<BootChange> {
-        let mut changes = self.ensure_stage_two(at);
         let label = clean_android_service_label(raw_unit);
+        if self.is_ignored_failure(&label) || self.is_ignored_failure(raw_unit) {
+            return Vec::new();
+        }
+        let mut changes = self.ensure_stage_two(at);
         let unit = format!("fail-{label}.service");
         let parent = target_for_boot_phase(self.current_boot_phase.max(100));
         #[expect(
@@ -850,7 +1055,8 @@ mod tests {
     use crate::{
         android_vocabulary::android_vocabulary,
         boot_events::{
-            parse_kmsg_or_dmesg_line, parse_monotonic_logcat_line, parse_phoenix_line,
+            parse_bootprof_line, parse_kmsg_or_dmesg_line, parse_monotonic_logcat_line,
+            parse_phoenix_line,
         },
     };
 
@@ -963,6 +1169,57 @@ mod tests {
             state.apply(change);
         }
         assert!(state.is_complete());
+    }
+
+    #[test]
+    fn synthesizes_non_oplus_device_via_bootprof_and_aosp_boot_progress() {
+        let vocabulary = android_vocabulary();
+        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut synth = AndroidBootSynthesizer::new();
+        for change in synth.opening_changes() {
+            state.apply(change);
+        }
+        for change in synth.ingest(AndroidEvent::ModuleDiscovered {
+            id: "zygisksu".to_owned(),
+            name: "Zygisk Next".to_owned(),
+        }) {
+            state.apply(change);
+        }
+
+        for line in [
+            "   2100.000000 : INIT:Mount_START",
+            "   3100.000000 : INIT:Mount_END",
+            "   6200.000000 : Zygote:Preload Start",
+            "   7100.000000 : Zygote:Preload End",
+        ] {
+            let ev = parse_bootprof_line(line).expect("bootprof event");
+            for change in synth.ingest(ev) {
+                state.apply(change);
+            }
+        }
+
+        for line in [
+            "    9.200  1000  3200  3200 I boot_progress_system_run: 9200",
+            "    9.850  1000  3200  3200 I boot_progress_pms_start: 9850",
+            "    9.900  1000  3200  3200 I boot_progress_pms_system_scan_start: 9900",
+            "   11.100  1000  3200  3200 I boot_progress_pms_scan_end: 11100",
+            "   14.200  1000  3200  3200 I boot_progress_ams_ready: 14200",
+            "   16.800  1000  1200  1200 I sf_stop_bootanim: 16800",
+        ] {
+            let ev = parse_monotonic_logcat_line(line).expect("aosp event");
+            for change in synth.ingest(ev) {
+                state.apply(change);
+            }
+        }
+
+        assert_eq!(state.phase, Phase::Host);
+        assert!(state.is_complete());
+        assert!(
+            state
+                .finished_runs
+                .iter()
+                .any(|run| run.label == "APK & APEX Package Scan")
+        );
     }
 
     #[test]

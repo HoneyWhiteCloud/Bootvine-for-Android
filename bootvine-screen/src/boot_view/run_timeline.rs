@@ -33,7 +33,7 @@ use crate::{
 };
 
 const MARK_WIDTH: u16 = 2;
-const SLOWEST_RUNS_SHOWN: usize = 5;
+pub(super) const DEFAULT_SLOWEST_RUNS_SHOWN: usize = 5;
 const KERNEL_ORIGIN_LABEL: &str = "Kernel";
 const AXIS_STEPS: [Duration; 12] = [
     Duration::from_secs(1),
@@ -56,6 +56,7 @@ pub(super) struct Timeline<'a> {
     pub root_switches: Vec<Duration>,
     pub milestones: &'a [MilestoneRow],
     pub finished: Vec<&'a FinishedRun>,
+    pub max_finished_runs: usize,
     pub running: Vec<RunningRun<'a>>,
     pub colors: &'a TimelineColors,
     pub glyphs: &'a Glyphs,
@@ -86,7 +87,7 @@ impl Timeline<'_> {
     )]
     pub(super) fn height(&self) -> u16 {
         let entries = self.milestones.len()
-            + self.finished.len().min(SLOWEST_RUNS_SHOWN)
+            + self.finished.len().min(self.max_finished_runs)
             + self.running.len();
         if entries == 0 {
             return 0;
@@ -105,7 +106,7 @@ impl Timeline<'_> {
         let mut longest_first = self.finished.clone();
         longest_first
             .sort_unstable_by_key(|run| Reverse(run.finished_at.saturating_sub(run.started_at)));
-        longest_first.truncate(room.min(SLOWEST_RUNS_SHOWN));
+        longest_first.truncate(room.min(self.max_finished_runs));
         longest_first.sort_unstable_by_key(|run| run.started_at);
         longest_first
     }

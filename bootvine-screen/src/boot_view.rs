@@ -34,7 +34,7 @@ use unicode_width::UnicodeWidthStr;
 
 use self::{
     failure_panel::FailurePanel,
-    run_timeline::{RunningRun, Timeline, timeline_fits},
+    run_timeline::{DEFAULT_SLOWEST_RUNS_SHOWN, RunningRun, Timeline, timeline_fits},
     screen_chrome::{Footer, Header, PasswordPopup},
     screen_spacing::{PANEL_MINIMUM_HEIGHT, RULED_ROW_HEIGHT, TEXT_ROW_HEIGHT},
     stage_summary::Stages,
@@ -65,6 +65,25 @@ const WHOLE_UNITS: SpanPrinter = SpanPrinter::new()
     .designator(Designator::Compact)
     .spacing(Spacing::None);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelOptions {
+    pub show_timeline: bool,
+    pub max_timeline_runs: usize,
+    pub show_failures: bool,
+    pub compact_columns: bool,
+}
+
+impl Default for PanelOptions {
+    fn default() -> Self {
+        Self {
+            show_timeline: true,
+            max_timeline_runs: DEFAULT_SLOWEST_RUNS_SHOWN,
+            show_failures: true,
+            compact_columns: false,
+        }
+    }
+}
+
 pub struct BootView<'a> {
     pub state: &'a BootState,
     pub projection: &'a BootProjection,
@@ -74,6 +93,7 @@ pub struct BootView<'a> {
     pub now: Duration,
     pub origin: &'a BootOrigin,
     pub password_prompt: Option<PasswordPrompt<'a>>,
+    pub panels: PanelOptions,
 }
 
 fn failures_with_own_cause<'a>(
@@ -134,6 +154,7 @@ impl BootView<'_> {
                         >= self.timing.hide_runs_shorter_than
                 })
                 .collect(),
+            max_finished_runs: self.panels.max_timeline_runs,
             running,
             colors: &self.colors.timeline,
             glyphs: self.glyphs,
@@ -181,8 +202,12 @@ impl Widget for BootView<'_> {
         let heights = Heights::share(
             body_area.height,
             UnitTree::height_of(pending_count, 0),
-            failure_panel.height(),
-            if timeline_fits(body_area) {
+            if self.panels.show_failures {
+                failure_panel.height()
+            } else {
+                0
+            },
+            if self.panels.show_timeline && timeline_fits(body_area) {
                 timeline.height()
             } else {
                 0
@@ -202,6 +227,7 @@ impl Widget for BootView<'_> {
             hide_runs_shorter_than: self.timing.hide_runs_shorter_than,
             colors: &self.colors.tree,
             glyphs: self.glyphs,
+            compact_columns: self.panels.compact_columns,
         };
         let tree_height = tree.height().min(heights.tree);
 

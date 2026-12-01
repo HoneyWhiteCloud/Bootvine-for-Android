@@ -2,7 +2,7 @@ use std::{ops::RangeInclusive, time::Duration};
 
 use ratatui_core::{backend::TestBackend, buffer::Buffer, layout::Size, terminal::Terminal};
 
-use super::{BootView, PasswordPrompt, project_boot};
+use super::{BootView, PanelOptions, PasswordPrompt, project_boot};
 use crate::{
     boot_model::{BootState, JobResult, Phase, boot_origin::BootOrigin},
     boot_test_fixtures::{MS, queued_boot, running, waiting},
@@ -77,6 +77,7 @@ fn draw_screen(
                     now,
                     origin: &ryzen_origin(),
                     password_prompt,
+                    panels: PanelOptions::default(),
                 },
                 frame.area(),
             );

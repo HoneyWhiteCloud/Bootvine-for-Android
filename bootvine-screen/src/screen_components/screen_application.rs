@@ -4,7 +4,9 @@ use tracing::info;
 
 use crate::{
     boot_model::{BootChange, BootState, ConsolePrompt, Scope, boot_origin::BootOrigin},
-    boot_view::{BootProjection, BootView, ShellHandoverSummary, console_palette::ConsoleLook},
+    boot_view::{
+        BootProjection, BootView, PanelOptions, ShellHandoverSummary, console_palette::ConsoleLook,
+    },
     screen_components::{
         console_claim::{
             ConsoleClaim, ForegroundOutcome, KernelLevel, MarkerPresence, OwnConsole,
@@ -358,6 +360,7 @@ pub fn view<'a>(model: &'a Model, projection: &'a BootProjection, now: Duration)
                 now,
                 origin: &model.origin,
                 password_prompt: model.prompt.view(),
+                panels: PanelOptions::default(),
             })
         }
         Handover::Watching

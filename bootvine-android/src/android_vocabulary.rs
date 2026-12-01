@@ -15,7 +15,7 @@ pub const PHASE_1000_TARGET: &str = "boot-done.target";
 pub const STAGE_ONE_MILESTONES: [(&str, &str); 4] = [
     (EARLY_MOUNT_TARGET, "Early Mount & Kernel Modules"),
     (POST_FS_DATA_TARGET, "Data Decryption & Restorecon"),
-    (KSU_MODULES_TARGET, "BakaSU Root & Module Scripts"),
+    (KSU_MODULES_TARGET, "Root Hooks & Module Scripts"),
     (NATIVE_CORE_TARGET, "SurfaceFlinger & Zygote"),
 ];
 

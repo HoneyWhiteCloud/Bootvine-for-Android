@@ -44,6 +44,7 @@ pub(super) struct UnitTree<'a> {
     pub hide_runs_shorter_than: Duration,
     pub colors: &'a TreeColors,
     pub glyphs: &'a Glyphs,
+    pub compact_columns: bool,
 }
 
 struct Columns {
@@ -266,6 +267,9 @@ impl UnitTree<'_> {
 
     fn columns(&self, width: u16) -> Columns {
         let shows_timeout = self.rows.iter().any(|row| self.run_timeout(row).is_some());
+        if self.compact_columns {
+            return solved_columns(width, false, shows_timeout);
+        }
         let has_annotated_rows = self.rows.iter().any(|row| {
             row.chain.is_empty() && !(row.description.is_none() && row.kind.tag().is_none())
         });

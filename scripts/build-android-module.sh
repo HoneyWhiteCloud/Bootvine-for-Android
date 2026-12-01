@@ -8,7 +8,7 @@ cd "$REPO_ROOT"
 
 VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r')"
 if [ -z "$VERSION" ]; then
-  VERSION="v0.1.2"
+  VERSION="v0.2.0"
 fi
 
 cargo clippy -p bootvine-screen -p bootvine-android --all-targets -- -D warnings
@@ -42,6 +42,17 @@ if [ -z "$CLANG_BIN" ] || [ ! -x "$CLANG_BIN" ]; then
 fi
 CLANG_DIR="$(dirname "$CLANG_BIN")"
 
+TARGET_API=29
+if [ ! -d "$SYSROOT/usr/lib/aarch64-linux-android/$TARGET_API" ]; then
+  for candidate_api in 30 31 33 34 35; do
+    if [ -d "$SYSROOT/usr/lib/aarch64-linux-android/$candidate_api" ]; then
+      TARGET_API="$candidate_api"
+      break
+    fi
+  done
+fi
+echo "==> Linking Android binary against Bionic API $TARGET_API (compatible with Android 10–16)"
+
 WRAP_DIR="$(mktemp -d /tmp/bootvine-android-linker.XXXXXX)"
 STAGE="$(mktemp -d /tmp/bootvine-module-stage.XXXXXX)"
 trap 'rm -rf "$WRAP_DIR" "$STAGE"' EXIT
@@ -51,38 +62,54 @@ printf 'INPUT(-lunwind)\n' > "$WRAP_DIR/libgcc.a"
 CLANG_RES_AARCH64="$(find "$NDK_LLVM/lib/clang" -maxdepth 4 -type d -name 'aarch64' | head -n 1)"
 CLANG_RES_LINUX="$(dirname "$CLANG_RES_AARCH64")"
 
-cat > "$WRAP_DIR/aarch64-linux-android35-clang" <<EOF
+WRAPPER_BIN="$WRAP_DIR/aarch64-linux-android${TARGET_API}-clang"
+cat > "$WRAPPER_BIN" <<EOF
 #!/usr/bin/env bash
 exec "$CLANG_BIN" \\
-  --target=aarch64-linux-android35 \\
+  --target=aarch64-linux-android${TARGET_API} \\
   --sysroot="$SYSROOT" \\
   -fuse-ld="$CLANG_DIR/ld.lld" \\
-  -B"$SYSROOT/usr/lib/aarch64-linux-android/35" \\
-  -L"$SYSROOT/usr/lib/aarch64-linux-android/35" \\
+  -B"$SYSROOT/usr/lib/aarch64-linux-android/${TARGET_API}" \\
+  -L"$SYSROOT/usr/lib/aarch64-linux-android/${TARGET_API}" \\
   -L"$SYSROOT/usr/lib/aarch64-linux-android" \\
   -L"$CLANG_RES_AARCH64" \\
   -L"$CLANG_RES_LINUX" \\
   -L"$WRAP_DIR" \\
   "\$@"
 EOF
-chmod +x "$WRAP_DIR/aarch64-linux-android35-clang"
+chmod +x "$WRAPPER_BIN"
 
-CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAP_DIR/aarch64-linux-android35-clang" \
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER_BIN" \
   cargo build --release -p bootvine-android --target aarch64-linux-android
 
-echo "==> [3/4] Assembling mountless KernelSU / Magisk module ZIP..."
-mkdir -p "$STAGE/bin" "$STAGE/fonts" "$STAGE/META-INF/com/google/android"
+echo "==> [3/4] Assembling mountless KernelSU / APatch / Magisk module ZIP (with WebUI)..."
+mkdir -p "$STAGE/bin" "$STAGE/fonts" "$STAGE/webroot" "$STAGE/META-INF/com/google/android"
 
 cp packaging/ksu-module/module.prop "$STAGE/module.prop"
 cp packaging/ksu-module/config.toml "$STAGE/config.toml"
 cp packaging/ksu-module/customize.sh "$STAGE/customize.sh"
 cp packaging/ksu-module/post-fs-data.sh "$STAGE/post-fs-data.sh"
 cp packaging/ksu-module/action.sh "$STAGE/action.sh"
+cp packaging/ksu-module/webroot/index.html "$STAGE/webroot/index.html"
+cp packaging/ksu-module/webroot/styles.css "$STAGE/webroot/styles.css"
+cp packaging/ksu-module/webroot/i18n.js "$STAGE/webroot/i18n.js"
+cp packaging/ksu-module/webroot/app.js "$STAGE/webroot/app.js"
 cp packaging/ksu-module/META-INF/com/google/android/update-binary "$STAGE/META-INF/com/google/android/update-binary"
 cp packaging/ksu-module/META-INF/com/google/android/updater-script "$STAGE/META-INF/com/google/android/updater-script"
 : > "$STAGE/skip_mount"
 
-for f in "$STAGE/module.prop" "$STAGE/config.toml" "$STAGE/customize.sh" "$STAGE/post-fs-data.sh" "$STAGE/action.sh" "$STAGE/META-INF/com/google/android/update-binary" "$STAGE/META-INF/com/google/android/updater-script"; do
+for f in \
+  "$STAGE/module.prop" \
+  "$STAGE/config.toml" \
+  "$STAGE/customize.sh" \
+  "$STAGE/post-fs-data.sh" \
+  "$STAGE/action.sh" \
+  "$STAGE/webroot/index.html" \
+  "$STAGE/webroot/styles.css" \
+  "$STAGE/webroot/i18n.js" \
+  "$STAGE/webroot/app.js" \
+  "$STAGE/META-INF/com/google/android/update-binary" \
+  "$STAGE/META-INF/com/google/android/updater-script"; do
   sed -i 's/\r$//' "$f"
 done
 

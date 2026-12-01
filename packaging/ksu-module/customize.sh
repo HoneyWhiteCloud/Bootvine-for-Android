@@ -1,14 +1,174 @@
-SKIPUNZIP=0
+SKIPUNZIP=1
+
+detect_ui_lang() {
+  local loc=""
+  loc="$(getprop persist.sys.locale 2>/dev/null)"
+  [ -z "$loc" ] && loc="$(getprop ro.SetupWizard.locale 2>/dev/null)"
+  if [ -z "$loc" ]; then
+    local l="$(getprop persist.sys.language 2>/dev/null)"
+    local c="$(getprop persist.sys.country 2>/dev/null)"
+    if [ -n "$l" ]; then
+      loc="${l}-${c}"
+    fi
+  fi
+  [ -z "$loc" ] && loc="$(getprop ro.product.locale 2>/dev/null)"
+  local lower="$(printf '%s' "$loc" | tr 'A-Z' 'a-z')"
+  case "$lower" in
+    *hant*|*zh-tw*|*zh_tw*|*zh-hk*|*zh_hk*|*zh-mo*|*zh_mo*)
+      echo "zh-tw"
+      ;;
+    zh*)
+      echo "zh-cn"
+      ;;
+    *)
+      echo "en"
+      ;;
+  esac
+}
+
+UI_LANG="$(detect_ui_lang)"
+
+msg() {
+  case "$UI_LANG" in
+    zh-tw) printf '%s\n' "$2" ;;
+    en)    printf '%s\n' "$3" ;;
+    *)     printf '%s\n' "$1" ;;
+  esac
+}
+
+ui_print "------------------------------"
+ui_print "$(msg 'Bootvine 安装前环境检测' 'Bootvine 安裝前環境檢測' 'Bootvine Pre-Install Check')"
+ui_print "------------------------------"
 
 if [ "$ARCH" != "arm64" ]; then
-  abort "! Unsupported architecture: $ARCH (arm64 required)"
+  abort "$(msg "! 不支持的架构: $ARCH (需 arm64)" "! 不支援的架構: $ARCH (需 arm64)" "! Unsupported arch: $ARCH (arm64 required)")"
 fi
 
-ui_print "- Installing Bootvine for Android (arm64)"
-ui_print "- Mode: Mountless (skip_mount, no sepolicy mutation)"
+SDK_VER="${API:-$(getprop ro.build.version.sdk)}"
+if [ -n "$SDK_VER" ] && [ "$SDK_VER" -lt 29 ] 2>/dev/null; then
+  abort "$(msg "! Android 版本过低 (SDK $SDK_VER < 29)" "! Android 版本過低 (SDK $SDK_VER < 29)" "! Android SDK $SDK_VER < 29 unsupported")"
+fi
+
+PROBE_DIR="$TMPDIR/bootvine_probe"
+mkdir -p "$PROBE_DIR/bin" "$PROBE_DIR/fonts"
+unzip -p "$ZIPFILE" "bin/bootvine-android" > "$PROBE_DIR/bin/bootvine-android" 2>/dev/null
+unzip -p "$ZIPFILE" "config.toml" > "$PROBE_DIR/config.toml" 2>/dev/null
+
+if [ ! -s "$PROBE_DIR/bin/bootvine-android" ]; then
+  abort "$(msg '! 安装包损坏: 缺少主程序' '! 安裝包損壞: 缺少主程式' '! Corrupted zip: missing binary')"
+fi
+
+if unzip -l "$ZIPFILE" "fonts/bootvine-mono.ttf" >/dev/null 2>&1; then
+  : > "$PROBE_DIR/fonts/bootvine-mono.ttf"
+fi
+
+chmod 0755 "$PROBE_DIR/bin/bootvine-android"
+
+ui_print "$(msg '- 正在扫描内核与机型特性...' '- 正在掃描核心與機型特性...' '- Scanning kernel & device probes...')"
+PROBE_REPORT="$("$PROBE_DIR/bin/bootvine-android" --mode probe --lang "$UI_LANG" --module-dir "$PROBE_DIR" 2>/dev/null)"
+PROBE_EXIT=$?
+
+if [ -n "$PROBE_REPORT" ]; then
+  printf '%s\n' "$PROBE_REPORT" | while IFS= read -r line; do
+    ui_print "$line"
+  done
+fi
+
+if [ "$PROBE_EXIT" -eq 2 ]; then
+  rm -rf "$PROBE_DIR"
+  abort "$(msg '! 不满足硬性运行依赖，已中止' '! 不滿足硬性執行依賴，已中止' '! Hard requirements not met; aborted')"
+fi
+
+ui_print " "
+ui_print "------------------------------"
+ui_print "$(msg '请用音量键确认是否安装模块:' '請用音量鍵確認是否安裝模組:' 'Confirm installation with Volume keys:')"
+ui_print "$(msg ' [音量+] 同意并继续安装' ' [音量+] 同意並繼續安裝' ' [Vol +] Confirm & Install')"
+ui_print "$(msg ' [音量-] 放弃并退出安装' ' [音量-] 放棄並退出安裝' ' [Vol -] Cancel & Exit')"
+ui_print "$(msg ' (30秒超时未按键自动退出)' ' (30秒逾時未按鍵自動退出)' ' (Auto-exits after 30s timeout)')"
+ui_print "------------------------------"
+
+wait_for_volume_decision() {
+  local stream="$TMPDIR/bootvine_vol.stream"
+  rm -f "$stream"
+  : > "$stream"
+
+  /system/bin/getevent -ql </dev/null >"$stream" 2>/dev/null &
+  local ge_pid=$!
+
+  local use_quarter_sec=0
+  if sleep 0.25 2>/dev/null; then
+    use_quarter_sec=1
+  fi
+
+  local max_ticks=30
+  if [ "$use_quarter_sec" -eq 1 ]; then
+    max_ticks=120
+  fi
+
+  local tick=0
+  local decision="TIMEOUT"
+  while [ "$tick" -lt "$max_ticks" ]; do
+    if grep -Eq 'KEY_VOLUMEUP[[:space:]]+DOWN|0001 0073 00000001' "$stream" 2>/dev/null; then
+      decision="UP"
+      break
+    fi
+    if grep -Eq 'KEY_VOLUMEDOWN[[:space:]]+DOWN|0001 0072 00000001' "$stream" 2>/dev/null; then
+      decision="DOWN"
+      break
+    fi
+    if [ "$use_quarter_sec" -eq 1 ]; then
+      sleep 0.25
+    else
+      sleep 1
+    fi
+    tick=$((tick + 1))
+  done
+
+  kill -9 "$ge_pid" 2>/dev/null
+  wait "$ge_pid" 2>/dev/null
+  rm -f "$stream"
+  echo "$decision"
+}
+
+USER_CHOICE="$(wait_for_volume_decision)"
+rm -rf "$PROBE_DIR"
+
+case "$USER_CHOICE" in
+  UP)
+    ui_print "$(msg '- [音量+] 确认安装，正在释放文件...' '- [音量+] 確認安裝，正在釋放檔案...' '- [Vol +] Confirmed, extracting files...')"
+    ;;
+  DOWN)
+    abort "$(msg '! [音量-] 已取消并退出安装' '! [音量-] 已取消並退出安裝' '! [Vol -] Installation cancelled by user')"
+    ;;
+  *)
+    abort "$(msg '! 30秒超时未操作，已自动退出' '! 30秒逾時未操作，已自動退出' '! Timed out after 30s; installation aborted')"
+    ;;
+esac
+
+OLD_CFG_BACKUP="$TMPDIR/old_bootvine_config.toml"
+if [ -f "/data/adb/modules/bootvine/config.toml" ]; then
+  cp -f "/data/adb/modules/bootvine/config.toml" "$OLD_CFG_BACKUP"
+fi
+
+unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2 || abort "$(msg '! 解压失败' '! 解壓失敗' '! Failed to extract module files')"
+
+if [ -f "$OLD_CFG_BACKUP" ]; then
+  ui_print "$(msg '- 已自动保留现有 config.toml 配置' '- 已自動保留現有 config.toml 設定' '- Preserved existing config.toml')"
+  cp -f "$OLD_CFG_BACKUP" "$MODPATH/config.toml"
+  rm -f "$OLD_CFG_BACKUP"
+fi
+
 touch "$MODPATH/skip_mount"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
+if [ -d "$MODPATH/webroot" ]; then
+  set_perm_recursive "$MODPATH/webroot" 0 0 0755 0644
+fi
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
-ui_print "- Ready! Tap 'Action' in Manager to preview without rebooting."
+
+"$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$MODPATH/compat-report.json" 2>/dev/null || true
+set_perm "$MODPATH/compat-report.json" 0 0 0644 2>/dev/null || true
+
+ui_print "$(msg '- 安装完成！免挂载模式 (skip_mount)' '- 安裝完成！免掛載模式 (skip_mount)' '- Installed! Mode: Mountless (skip_mount)')"
+ui_print "$(msg '- 可在管理器打开 WebUI 调整参数或点击运行预览' '- 可在管理器開啟 WebUI 調整參數或點擊執行預覽' '- Open WebUI to configure or tap Action to preview')"
