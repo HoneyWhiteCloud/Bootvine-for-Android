@@ -2,7 +2,7 @@
 
 **语言 / Language**: **简体中文** | [English](./README_EN.md)
 
-> 本项目由 Linux（systemd / OpenRC）端结构化开机依赖树可视化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）改写与移植而来，面向 **Android 10–16（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 环境重写了多厂商事件采集、三档自适应依赖树合成、`SurfaceFlinger` 原生画布宿主以及 **Material Design 3 动态取色 WebUI**。
+> 本项目由 Linux（systemd / OpenRC）端结构化开机依赖树可视化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）改写与移植而来，面向 **Android 10–17（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 环境重写了多厂商事件采集、三档自适应依赖树合成、`SurfaceFlinger` 原生画布宿主以及 **Material Design 3 动态取色 WebUI**。
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 复用了上游 `bootvine-screen` 终端渲染状态机，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑，或可调半透明）画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**。
 
@@ -66,7 +66,7 @@ flowchart LR
 | 目录 / 文件 | 说明 |
 | :--- | :--- |
 | `bootvine-android/` | Android 核心守护进程与兼容性探针引擎（纯安全 Rust）：负责多源启动日志解析、多厂商探针合成、三档版本评估（`probe` / `probe-json`）、扩展配置解析及 `SurfaceHost` 调度 |
-| `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–16 顶层图层创建、多源原生分辨率实时追踪、背景透明度控制与退场平滑淡出 |
+| `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–17 顶层图层创建、多源原生分辨率实时追踪、背景透明度控制与退场平滑淡出 |
 | `bootvine-screen/` | 源自上游 `bootvine` 的无副作用状态机与 TUI 视图渲染核心（扩展了面板裁剪与直屏精简双列模式） |
 | `packaging/ksu-module/` | 免挂载通用刷入包模板：含多语言窄屏预检 `customize.sh`、MD3 动态取色 `webroot/`（`index.html` / `styles.css` / `i18n.js` / `app.js`）、`config.toml`、`post-fs-data.sh`、`action.sh` |
 | `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、ARM64 交叉编译与模块 ZIP 打包脚本 |
@@ -75,7 +75,7 @@ flowchart LR
 
 ## 三档运行版本与特性依赖说明
 
-当前版本（`v0.2.1`）已在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 完成实机基准验证，并通过多源探针兼容 **Android 10 – Android 16（SDK 29–36，ARM64）** 的各类品牌机型与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
+已发布的 `v0.2.1` 在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 完成实机基准验证，并通过多源探针兼容 **Android 10 – Android 16（SDK 29–36，ARM64）** 的各类品牌机型与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
 
 ### 1. 自动评估的三档运行规格
 
@@ -127,7 +127,7 @@ CONFIG_MODVERSIONS=y
 - **Android SDK & NDK**：
   - `platforms/android-36/android.jar`
   - `build-tools/36.0.0/d8`（`--min-api 29`）
-  - `ndk/28.2.13676358`（链接目标 `aarch64-linux-android29`，向下兼容 Android 10–16）
+  - `ndk/28.2.13676358`（链接目标 `aarch64-linux-android29`，最低 API 级别为 29）
 - **等宽图标字体（Nerd Font）**：
   将开源 [JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts/releases)（OFL-1.1 协议）中的 `JetBrainsMonoNerdFontMono-Regular.ttf` 放置于：
   ```text

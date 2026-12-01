@@ -2,7 +2,7 @@
 
 **Language / 语言**: [简体中文](./README.md) | **English**
 
-> Adapted and rewritten for **Android 10–16 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), a structured boot dependency-tree visualizer originally built for Linux (`systemd` / `OpenRC`).
+> Adapted and rewritten for **Android 10–17 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), a structured boot dependency-tree visualizer originally built for Linux (`systemd` / `OpenRC`).
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**.
 
@@ -66,7 +66,7 @@ flowchart LR
 | Directory / File | Description |
 | :--- | :--- |
 | `bootvine-android/` | Core Android daemon & compatibility probe engine (100% safe Rust): multi-source log parser, multi-vendor synthesizer, 3-tier evaluator (`probe` / `probe-json`), extended TOML config loader, and `SurfaceHost` supervisor |
-| `android-surface-host/` | Standalone `app_process` canvas host (`bootvine.SurfaceHost`): Android 10–16 top overlay creation, multi-layer native resolution tracking, backdrop opacity, and smooth alpha fade-out |
+| `android-surface-host/` | Standalone `app_process` canvas host (`bootvine.SurfaceHost`): Android 10–17 top overlay creation, multi-layer native resolution tracking, backdrop opacity, and smooth alpha fade-out |
 | `bootvine-screen/` | Upstream pure state machine and TUI rendering core from `bootvine` (extended with panel visibility and portrait 2-column layout options) |
 | `packaging/ksu-module/` | Mountless flashable module template: locale-aware `customize.sh`, MD3 Monet `webroot/` (`index.html`, `styles.css`, `i18n.js`, `app.js`), `config.toml`, `post-fs-data.sh`, `action.sh` |
 | `scripts/` | Automated `javac`/`d8` build, zero-warning `clippy` gate, unit tests, ARM64 cross-compilation, and module ZIP packaging scripts |
@@ -75,7 +75,7 @@ flowchart LR
 
 ## Runtime Edition Tiers & Kernel Checklist
 
-Verified on **OnePlus 13 (Snapdragon 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS)** and compatible out-of-the-box with **ARM64 Android 10 – Android 16 (SDK 29–36)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
+The v0.2.1 release was verified on **OnePlus 13 (Snapdragon 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS)** and compatible out-of-the-box with **ARM64 Android 10 – Android 16 (SDK 29–36)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
 
 ### 1. Adaptive Edition Tiers
 
@@ -115,7 +115,7 @@ CONFIG_MODVERSIONS=y
 1. **Prerequisites**:
    - Rust `nightly` toolchain pinned in `rust-toolchain.toml` (`rustup target add aarch64-linux-android`, `rustup component add clippy rustfmt`)
    - JDK 11+ (`javac --release 11`)
-   - Android SDK (`platforms/android-36/android.jar`, `build-tools/36.0.0/d8`) & NDK (`ndk/28.2.13676358`, linked against Bionic API 29 for Android 10–16 compatibility)
+   - Android SDK (`platforms/android-36/android.jar`, `build-tools/36.0.0/d8`) & NDK (`ndk/28.2.13676358`, linked against Bionic with a minimum API level of 29)
    - `JetBrainsMonoNerdFontMono-Regular.ttf` placed at `packaging/ksu-module/fonts/bootvine-mono.ttf`
 2. **Build & Package**:
    ```powershell
