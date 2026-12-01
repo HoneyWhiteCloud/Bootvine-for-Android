@@ -75,7 +75,7 @@ flowchart LR
 
 ## 三档运行版本与特性依赖说明
 
-当前版本（`v0.2.2`）已在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 及 **Android 17（SDK 37，含 HyperOS 4.0 与 16KB 页大小镜像）** 完成实机与模拟器验证，提供 **`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86` 与 `universal` 全架构刷入包**，开箱兼容 **Android 10 – Android 17（SDK 29–37）** 的不同时代处理器与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
+当前版本（`v0.2.3`）已在 **Android 10、12、13、16、17（SDK 29–37，含 OnePlus 13 ColorOS 16、HyperOS 4.0、16KB 页大小镜像及 AndVM 虚拟化容器环境）** 完成实机与虚拟环境验证，提供 **`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86` 与 `universal` 全架构刷入包**，开箱兼容 **Android 10 – Android 17（SDK 29–37）** 的不同时代处理器与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
 
 ### 1. 自动评估的三档运行规格
 
@@ -146,7 +146,7 @@ CONFIG_MODVERSIONS=y
   bash ./scripts/build-android-module.sh
   ```
 
-构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 编译，并在 `dist/` 输出各架构独立包与 `bootvine-android-v0.2.2-universal.zip` 四合一通用刷入包及 `.sha256` 校验文件。
+构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 编译，并在 `dist/` 输出各架构独立包与 `bootvine-android-v0.2.3-universal.zip` 四合一通用刷入包及 `.sha256` 校验文件。
 
 ---
 

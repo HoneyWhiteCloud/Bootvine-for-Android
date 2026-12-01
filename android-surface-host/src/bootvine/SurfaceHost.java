@@ -39,9 +39,12 @@ public final class SurfaceHost {
     private static boolean displayReflectionInitialized = false;
     private static boolean dynInfoErrorLogged = false;
     private static Long cachedPrimaryDisplayId = null;
+    private static IBinder cachedPrimaryDisplayToken = null;
     private static Method getPhysicalDisplayIdsMethod = null;
     private static Method getPhysicalDisplayTokenMethod = null;
-    private static Method getDynamicDisplayInfoMethod = null;
+    private static Method getInternalDisplayTokenMethod = null;
+    private static Method getDynamicDisplayInfoByIdMethod = null;
+    private static Method getDynamicDisplayInfoByTokenMethod = null;
 
     private SurfaceHost() {
     }
@@ -307,56 +310,168 @@ public final class SurfaceHost {
         }
     }
 
+    private static void exemptHiddenApiPolicy() {
+        try {
+            Class<?> vmRuntimeClass = Class.forName("dalvik.system.VMRuntime");
+            Method getRuntime = vmRuntimeClass.getDeclaredMethod("getRuntime");
+            getRuntime.setAccessible(true);
+            Object runtime = getRuntime.invoke(null);
+            Method setExemptions =
+                    vmRuntimeClass.getDeclaredMethod("setHiddenApiExemptions", String[].class);
+            setExemptions.setAccessible(true);
+            setExemptions.invoke(runtime, new Object[]{new String[]{"L"}});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static DisplayMetricsInfo extractSizeFromDynamicDisplayInfo(Object dynInfo)
+            throws Exception {
+        if (dynInfo == null) {
+            return null;
+        }
+        int activeId = findField(dynInfo.getClass(), "activeDisplayModeId").getInt(dynInfo);
+        Object[] modes = (Object[]) findField(dynInfo.getClass(), "supportedDisplayModes").get(dynInfo);
+        if (modes == null || modes.length == 0) {
+            return null;
+        }
+        Object chosen = modes[0];
+        for (Object mode : modes) {
+            int id = readIntProperty(mode, "id", "getId");
+            if (id == activeId) {
+                chosen = mode;
+                break;
+            }
+        }
+        int w = readIntProperty(chosen, "width", "getWidth");
+        int h = readIntProperty(chosen, "height", "getHeight");
+        return validSize(w, h);
+    }
+
     private static void initDisplayControlReflection() {
         if (displayReflectionInitialized) {
             return;
         }
         displayReflectionInitialized = true;
         try {
-            getDynamicDisplayInfoMethod =
+            getDynamicDisplayInfoByIdMethod =
                     findMethod(SurfaceControl.class, "getDynamicDisplayInfo", long.class);
-        } catch (Throwable t) {
-            System.err.println("[SurfaceHost] getDynamicDisplayInfo unavailable: " + t);
-        }
-        cachedPrimaryDisplayId = queryPrimaryDisplayIdFromSurfaceFlinger();
-        if (cachedPrimaryDisplayId != null && getDynamicDisplayInfoMethod != null) {
-            System.err.println("[SurfaceHost] DynamicDisplayInfo ready for displayId="
-                    + Long.toUnsignedString(cachedPrimaryDisplayId));
-            return;
+        } catch (Throwable ignored) {
         }
         try {
-            String sysLibDir = android.os.Process.is64Bit() ? "/system/lib64" : "/system/lib";
-            File serverLib = new File(sysLibDir, "libandroid_servers.so");
-            if (serverLib.exists()) {
-                System.load(serverLib.getAbsolutePath());
-            }
-            Class<?> displayControlClass = Class.forName("com.android.server.display.DisplayControl");
-            getPhysicalDisplayIdsMethod = findMethod(displayControlClass, "getPhysicalDisplayIds");
+            getDynamicDisplayInfoByTokenMethod =
+                    findMethod(SurfaceControl.class, "getDynamicDisplayInfo", IBinder.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            getPhysicalDisplayIdsMethod = findMethod(SurfaceControl.class, "getPhysicalDisplayIds");
+        } catch (Throwable ignored) {
+        }
+        try {
+            getPhysicalDisplayTokenMethod =
+                    findMethod(SurfaceControl.class, "getPhysicalDisplayToken", long.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            getInternalDisplayTokenMethod =
+                    findMethod(SurfaceControl.class, "getInternalDisplayToken");
+        } catch (Throwable ignored) {
+        }
+
+        if (getPhysicalDisplayIdsMethod != null) {
             try {
-                getPhysicalDisplayTokenMethod =
-                        findMethod(displayControlClass, "getPhysicalDisplayToken", long.class);
+                long[] ids = (long[]) getPhysicalDisplayIdsMethod.invoke(null);
+                if (ids != null && ids.length > 0) {
+                    cachedPrimaryDisplayId = ids[0];
+                    if (getPhysicalDisplayTokenMethod != null) {
+                        cachedPrimaryDisplayToken =
+                                (IBinder) getPhysicalDisplayTokenMethod.invoke(null, ids[0]);
+                    }
+                }
             } catch (Throwable ignored) {
             }
-            long[] ids = (long[]) getPhysicalDisplayIdsMethod.invoke(null);
-            if (ids != null && ids.length > 0) {
-                cachedPrimaryDisplayId = ids[0];
+        }
+        if (cachedPrimaryDisplayToken == null && getInternalDisplayTokenMethod != null) {
+            try {
+                cachedPrimaryDisplayToken = (IBinder) getInternalDisplayTokenMethod.invoke(null);
+            } catch (Throwable ignored) {
             }
-            System.err.println("[SurfaceHost] DisplayControl reflection ready");
-        } catch (Throwable t) {
-            System.err.println("[SurfaceHost] DisplayControl fallback unavailable: " + t);
+        }
+
+        if (cachedPrimaryDisplayToken != null && getDynamicDisplayInfoByTokenMethod != null) {
+            System.err.println("[SurfaceHost] DynamicDisplayInfo(IBinder) ready");
+            return;
+        }
+        if (cachedPrimaryDisplayToken != null && getDynamicDisplayInfoByIdMethod == null) {
+            System.err.println("[SurfaceHost] Legacy SurfaceControl display token ready");
+            return;
+        }
+
+        if (cachedPrimaryDisplayId == null) {
+            cachedPrimaryDisplayId = queryPrimaryDisplayIdFromSurfaceFlinger();
+        }
+        if (getPhysicalDisplayIdsMethod == null || getPhysicalDisplayTokenMethod == null) {
+            try {
+                String sysLibDir = android.os.Process.is64Bit() ? "/system/lib64" : "/system/lib";
+                File serverLib = new File(sysLibDir, "libandroid_servers.so");
+                if (serverLib.exists()) {
+                    System.load(serverLib.getAbsolutePath());
+                }
+                Class<?> displayControlClass = Class.forName("com.android.server.display.DisplayControl");
+                getPhysicalDisplayIdsMethod = findMethod(displayControlClass, "getPhysicalDisplayIds");
+                try {
+                    getPhysicalDisplayTokenMethod =
+                            findMethod(displayControlClass, "getPhysicalDisplayToken", long.class);
+                } catch (Throwable ignored) {
+                }
+                long[] ids = (long[]) getPhysicalDisplayIdsMethod.invoke(null);
+                if (ids != null && ids.length > 0) {
+                    if (cachedPrimaryDisplayId == null) {
+                        cachedPrimaryDisplayId = ids[0];
+                    }
+                    if (getPhysicalDisplayTokenMethod != null && cachedPrimaryDisplayToken == null) {
+                        cachedPrimaryDisplayToken =
+                                (IBinder) getPhysicalDisplayTokenMethod.invoke(null, ids[0]);
+                    }
+                }
+                System.err.println("[SurfaceHost] DisplayControl reflection ready");
+            } catch (Throwable t) {
+                if (cachedPrimaryDisplayId == null) {
+                    System.err.println("[SurfaceHost] DisplayControl fallback unavailable: " + t);
+                }
+            }
+        }
+        if (cachedPrimaryDisplayId != null && getDynamicDisplayInfoByIdMethod != null) {
+            System.err.println("[SurfaceHost] DynamicDisplayInfo ready for displayId="
+                    + Long.toUnsignedString(cachedPrimaryDisplayId));
         }
     }
 
     private static IBinder queryPrimaryDisplayToken() {
-        if (getPhysicalDisplayIdsMethod == null || getPhysicalDisplayTokenMethod == null) {
-            return null;
+        if (cachedPrimaryDisplayToken != null) {
+            return cachedPrimaryDisplayToken;
         }
-        try {
-            long[] ids = (long[]) getPhysicalDisplayIdsMethod.invoke(null);
-            if (ids != null && ids.length > 0) {
-                return (IBinder) getPhysicalDisplayTokenMethod.invoke(null, ids[0]);
+        if (getPhysicalDisplayIdsMethod != null && getPhysicalDisplayTokenMethod != null) {
+            try {
+                long[] ids = (long[]) getPhysicalDisplayIdsMethod.invoke(null);
+                if (ids != null && ids.length > 0) {
+                    IBinder tok = (IBinder) getPhysicalDisplayTokenMethod.invoke(null, ids[0]);
+                    if (tok != null) {
+                        cachedPrimaryDisplayToken = tok;
+                        return tok;
+                    }
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
+        }
+        if (getInternalDisplayTokenMethod != null) {
+            try {
+                IBinder tok = (IBinder) getInternalDisplayTokenMethod.invoke(null);
+                if (tok != null) {
+                    cachedPrimaryDisplayToken = tok;
+                    return tok;
+                }
+            } catch (Throwable ignored) {
+            }
         }
         return null;
     }
@@ -473,26 +588,53 @@ public final class SurfaceHost {
         try {
             IBinder token = queryPrimaryDisplayToken();
             if (token == null) {
-                try {
-                    Method internal = findMethod(SurfaceControl.class, "getInternalDisplayToken");
-                    token = (IBinder) internal.invoke(null);
-                } catch (Throwable ignored) {
-                }
+                return null;
             }
-            if (token != null) {
+            if (getDynamicDisplayInfoByTokenMethod != null) {
                 try {
-                    Method getActive = findMethod(SurfaceControl.class, "getActiveDisplayMode", IBinder.class);
-                    Object mode = getActive.invoke(null, token);
-                    if (mode != null) {
-                        int w = readIntProperty(mode, "width", "getWidth");
-                        int h = readIntProperty(mode, "height", "getHeight");
-                        DisplayMetricsInfo info = validSize(w, h);
-                        if (info != null) {
-                            return info;
-                        }
+                    Object dynInfo = getDynamicDisplayInfoByTokenMethod.invoke(null, token);
+                    DisplayMetricsInfo resolved = extractSizeFromDynamicDisplayInfo(dynInfo);
+                    if (resolved != null) {
+                        return resolved;
                     }
                 } catch (Throwable ignored) {
                 }
+            }
+            try {
+                Method getActive = findMethod(SurfaceControl.class, "getActiveDisplayMode", IBinder.class);
+                Object mode = getActive.invoke(null, token);
+                if (mode != null) {
+                    int w = readIntProperty(mode, "width", "getWidth");
+                    int h = readIntProperty(mode, "height", "getHeight");
+                    DisplayMetricsInfo info = validSize(w, h);
+                    if (info != null) {
+                        return info;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method getConfigs = findMethod(SurfaceControl.class, "getDisplayConfigs", IBinder.class);
+                Object[] configs = (Object[]) getConfigs.invoke(null, token);
+                if (configs != null && configs.length > 0) {
+                    int activeIdx = 0;
+                    try {
+                        Method getActiveCfg = findMethod(SurfaceControl.class, "getActiveConfig", IBinder.class);
+                        activeIdx = ((Number) getActiveCfg.invoke(null, token)).intValue();
+                    } catch (Throwable ignored) {
+                    }
+                    if (activeIdx < 0 || activeIdx >= configs.length) {
+                        activeIdx = 0;
+                    }
+                    Object chosenCfg = configs[activeIdx];
+                    int w = readIntProperty(chosenCfg, "width", "getWidth");
+                    int h = readIntProperty(chosenCfg, "height", "getHeight");
+                    DisplayMetricsInfo info = validSize(w, h);
+                    if (info != null) {
+                        return info;
+                    }
+                }
+            } catch (Throwable ignored) {
             }
         } catch (Throwable ignored) {
         }
@@ -531,7 +673,7 @@ public final class SurfaceHost {
     }
 
     private static DisplayMetricsInfo queryActiveDisplaySize(boolean allowSlowFallbacks) {
-        if (getDynamicDisplayInfoMethod != null) {
+        if (getDynamicDisplayInfoByIdMethod != null) {
             Long targetId = cachedPrimaryDisplayId;
             if (targetId == null && getPhysicalDisplayIdsMethod != null) {
                 try {
@@ -545,26 +687,10 @@ public final class SurfaceHost {
             }
             if (targetId != null) {
                 try {
-                    Object dynInfo = getDynamicDisplayInfoMethod.invoke(null, targetId.longValue());
-                    if (dynInfo != null) {
-                        int activeId = findField(dynInfo.getClass(), "activeDisplayModeId").getInt(dynInfo);
-                        Object[] modes = (Object[]) findField(dynInfo.getClass(), "supportedDisplayModes").get(dynInfo);
-                        if (modes != null && modes.length > 0) {
-                            Object chosen = modes[0];
-                            for (Object mode : modes) {
-                                int id = readIntProperty(mode, "id", "getId");
-                                if (id == activeId) {
-                                    chosen = mode;
-                                    break;
-                                }
-                            }
-                            int w = readIntProperty(chosen, "width", "getWidth");
-                            int h = readIntProperty(chosen, "height", "getHeight");
-                            DisplayMetricsInfo resolved = validSize(w, h);
-                            if (resolved != null) {
-                                return resolved;
-                            }
-                        }
+                    Object dynInfo = getDynamicDisplayInfoByIdMethod.invoke(null, targetId.longValue());
+                    DisplayMetricsInfo resolved = extractSizeFromDynamicDisplayInfo(dynInfo);
+                    if (resolved != null) {
+                        return resolved;
                     }
                 } catch (Throwable dynErr) {
                     if (!dynInfoErrorLogged) {
@@ -601,13 +727,37 @@ public final class SurfaceHost {
         }
 
         boolean useBlast = false;
-        try {
-            invokeMethod(builder, "setBLASTLayer", new Class<?>[]{}, new Object[]{});
-            Class.forName("android.graphics.BLASTBufferQueue");
-            useBlast = true;
-        } catch (Throwable legacyFallback) {
-            System.err.println("[SurfaceHost] BLAST unavailable, using legacy Surface buffer: " + legacyFallback);
-            invokeMethod(builder, "setBufferSize", new Class<?>[]{int.class, int.class}, new Object[]{width, height});
+        Class<?> bbqClass = null;
+        Constructor<?> bbqFiveArgCtor = null;
+        Constructor<?> bbqTwoArgCtor = null;
+        Method bbqUpdateMethod = null;
+        Method bbqCreateSurfaceMethod = null;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                findMethod(builder.getClass(), "setBLASTLayer");
+                bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
+                bbqCreateSurfaceMethod = findMethod(bbqClass, "createSurface");
+                try {
+                    bbqFiveArgCtor = bbqClass.getConstructor(
+                            String.class, SurfaceControl.class, int.class, int.class, int.class);
+                } catch (NoSuchMethodException missingCombinedConstructor) {
+                    bbqTwoArgCtor = bbqClass.getConstructor(String.class, boolean.class);
+                    bbqUpdateMethod = bbqClass.getMethod(
+                            "update", SurfaceControl.class, int.class, int.class, int.class);
+                }
+                invokeMethod(builder, "setBLASTLayer", new Class<?>[]{}, new Object[]{});
+                useBlast = true;
+            } catch (Throwable legacyFallback) {
+                System.err.println("[SurfaceHost] BLAST unavailable, using legacy Surface buffer: " + legacyFallback);
+                useBlast = false;
+            }
+        }
+        if (!useBlast) {
+            try {
+                invokeMethod(builder, "setBufferSize", new Class<?>[]{int.class, int.class}, new Object[]{width, height});
+            } catch (NoSuchMethodException legacySizeMethod) {
+                invokeMethod(builder, "setSize", new Class<?>[]{int.class, int.class}, new Object[]{width, height});
+            }
             try {
                 invokeMethod(builder, "setFormat", new Class<?>[]{int.class}, new Object[]{PixelFormat.RGBA_8888});
             } catch (Throwable ignored) {
@@ -634,29 +784,25 @@ public final class SurfaceHost {
         Object bbq = null;
         Surface surface;
         if (useBlast) {
-            Class<?> bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
-            Constructor<?> bbqCtor;
-            try {
-                bbqCtor = bbqClass.getConstructor(
-                        String.class, SurfaceControl.class, int.class, int.class, int.class);
-            } catch (NoSuchMethodException missingCombinedConstructor) {
-                bbqCtor = null;
-            }
-            if (bbqCtor != null) {
-                bbq = bbqCtor.newInstance("BootvineBBQ", sc, width, height, PixelFormat.RGBA_8888);
+            if (bbqFiveArgCtor != null) {
+                bbq = bbqFiveArgCtor.newInstance("BootvineBBQ", sc, width, height, PixelFormat.RGBA_8888);
             } else {
-                Method update = bbqClass.getMethod(
-                        "update", SurfaceControl.class, int.class, int.class, int.class);
-                bbq = bbqClass.getConstructor(String.class, boolean.class)
-                        .newInstance("BootvineBBQ", true);
-                update.invoke(bbq, sc, width, height, PixelFormat.RGBA_8888);
+                bbq = bbqTwoArgCtor.newInstance("BootvineBBQ", true);
+                bbqUpdateMethod.invoke(bbq, sc, width, height, PixelFormat.RGBA_8888);
                 System.err.println("[SurfaceHost] initialized BLAST with constructor and update");
             }
-            surface = (Surface) invokeMethod(bbq, "createSurface", new Class<?>[]{}, new Object[]{});
+            surface = (Surface) bbqCreateSurfaceMethod.invoke(bbq);
         } else {
-            Constructor<Surface> legacyCtor = Surface.class.getConstructor(SurfaceControl.class);
-            legacyCtor.setAccessible(true);
-            surface = legacyCtor.newInstance(sc);
+            try {
+                Constructor<Surface> legacyCtor = Surface.class.getConstructor(SurfaceControl.class);
+                legacyCtor.setAccessible(true);
+                surface = legacyCtor.newInstance(sc);
+            } catch (NoSuchMethodException missingScCtor) {
+                Constructor<Surface> emptyCtor = Surface.class.getDeclaredConstructor();
+                emptyCtor.setAccessible(true);
+                surface = emptyCtor.newInstance();
+                invokeMethod(surface, "copyFrom", new Class<?>[]{SurfaceControl.class}, new Object[]{sc});
+            }
         }
 
         if (surface == null || !surface.isValid()) {
@@ -794,6 +940,7 @@ public final class SurfaceHost {
                 Looper.prepareMainLooper();
             }
 
+            exemptHiddenApiPolicy();
             initSystemFontMap();
             initDisplayControlReflection();
 

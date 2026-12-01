@@ -45,7 +45,59 @@ const SURFACEFLINGER_POLL: Duration = Duration::from_millis(80);
 const SURFACEFLINGER_FALLBACK_SETTLE: Duration = Duration::from_millis(2500);
 const SURFACE_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_SURFACE_RETRIES: u32 = 15;
-const SURFACE_JAVA_LIBRARY_PATH: &str = "/system/lib64:/system_ext/lib64:/apex/com.android.adbd/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.configinfrastructure/lib64";
+
+#[cfg(target_pointer_width = "64")]
+const SURFACE_JAVA_LIBRARY_PATH: &str = "/system/lib64:/system_ext/lib64:/product/lib64:/vendor/lib64:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64:/apex/com.android.adbd/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.configinfrastructure/lib64";
+
+#[cfg(not(target_pointer_width = "64"))]
+const SURFACE_JAVA_LIBRARY_PATH: &str = "/system/lib:/system_ext/lib:/product/lib:/vendor/lib:/apex/com.android.art/lib:/apex/com.android.i18n/lib:/apex/com.android.runtime/lib:/apex/com.android.adbd/lib:/apex/com.android.os.statsd/lib:/apex/com.android.configinfrastructure/lib";
+
+#[cfg(target_pointer_width = "64")]
+const ZYGOTE_RC_CANDIDATES: &[&str] = &[
+    "/system/etc/init/hw/init.zygote64.rc",
+    "/system/etc/init/hw/init.zygote64_32.rc",
+    "/system/etc/init/hw/init.zygote32_64.rc",
+    "/init.zygote64.rc",
+    "/init.zygote64_32.rc",
+    "/init.zygote32_64.rc",
+    "/vendor/etc/init/hw/init.zygote64.rc",
+];
+
+#[cfg(not(target_pointer_width = "64"))]
+const ZYGOTE_RC_CANDIDATES: &[&str] = &[
+    "/system/etc/init/hw/init.zygote32.rc",
+    "/system/etc/init/hw/init.zygote32_64.rc",
+    "/system/etc/init/hw/init.zygote64_32.rc",
+    "/init.zygote32.rc",
+    "/init.zygote32_64.rc",
+    "/init.zygote64_32.rc",
+    "/vendor/etc/init/hw/init.zygote32.rc",
+];
+
+const INIT_ENVIRON_RC_CANDIDATES: &[&str] = &[
+    "/system/etc/init/hw/init.environ.rc",
+    "/init.environ.rc",
+];
+
+const PASSTHROUGH_ZYGOTE_ENV_KEYS: &[&str] = &[
+    "ANDROID_ROOT",
+    "ANDROID_DATA",
+    "ANDROID_STORAGE",
+    "ANDROID_ART_ROOT",
+    "ANDROID_I18N_ROOT",
+    "ANDROID_RUNTIME_ROOT",
+    "ANDROID_TZDATA_ROOT",
+    "SYSTEM_EXT_ROOT",
+    "PRODUCT_ROOT",
+    "VENDOR_ROOT",
+    "ODM_ROOT",
+    "BOOTCLASSPATH",
+    "DEX2OATBOOTCLASSPATH",
+    "SYSTEMSERVERCLASSPATH",
+    "STANDALONE_SYSTEMSERVER_JARS",
+    "VIRTGPU_KUMQUAT",
+    "VIRTGPU_KUMQUAT_SOCKET",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum RunMode {
@@ -83,14 +135,250 @@ struct SurfaceSession {
     nerd_icons: bool,
 }
 
+#[derive(Default)]
+struct ZygoteRuntimeEnv {
+    ld_preload: Option<String>,
+    ld_library_path: Option<String>,
+    fallback_vars: Vec<(String, String)>,
+}
+
+fn resolve_app_process_bin() -> &'static str {
+    #[cfg(target_pointer_width = "64")]
+    const PREFERRED: &str = "/system/bin/app_process64";
+    #[cfg(not(target_pointer_width = "64"))]
+    const PREFERRED: &str = "/system/bin/app_process32";
+
+    if Path::new(PREFERRED).exists() {
+        PREFERRED
+    } else {
+        "/system/bin/app_process"
+    }
+}
+
+fn is_matching_zygote_service(svc_name: &str, svc_bin: &str, want_64bit: bool) -> bool {
+    if !svc_name.starts_with("zygote") {
+        return false;
+    }
+    if want_64bit {
+        svc_bin.ends_with("app_process64")
+            || (svc_bin.ends_with("app_process") && svc_name == "zygote")
+    } else {
+        svc_bin.ends_with("app_process32")
+            || (svc_bin.ends_with("app_process") && svc_name == "zygote")
+    }
+}
+
+fn parse_zygote_rc_setenv(rc_text: &str, want_64bit: bool) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut in_matching_zygote = false;
+
+    for raw_line in rc_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_indented = raw_line.starts_with([' ', '\t']);
+        if !is_indented {
+            if let Some(rest) = trimmed.strip_prefix("service ") {
+                let mut tokens = rest.split_whitespace();
+                let svc_name = tokens.next().unwrap_or("");
+                let svc_bin = tokens.next().unwrap_or("");
+                in_matching_zygote = is_matching_zygote_service(svc_name, svc_bin, want_64bit);
+            } else {
+                in_matching_zygote = false;
+            }
+            continue;
+        }
+        if in_matching_zygote
+            && let Some(rest) = trimmed.strip_prefix("setenv ")
+            && let Some((key, val)) = rest.trim_start().split_once(char::is_whitespace)
+        {
+            let clean_val = val.trim();
+            if !key.is_empty() && !clean_val.is_empty() {
+                pairs.push((key.to_owned(), clean_val.to_owned()));
+            }
+        }
+    }
+    pairs
+}
+
+fn parse_init_environ_exports(rc_text: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for raw_line in rc_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("export ")
+            && let Some((key, val)) = rest.trim_start().split_once(char::is_whitespace)
+        {
+            let clean_val = val.trim();
+            if !key.is_empty() && !clean_val.is_empty() {
+                pairs.push((key.to_owned(), clean_val.to_owned()));
+            }
+        }
+    }
+    pairs
+}
+
+fn sanitize_preload_entries(raw: &str, file_exists: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in raw.split([':', ' ']) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty()
+            || !trimmed.starts_with('/')
+            || trimmed.starts_with("/debug_ramdisk/.")
+        {
+            continue;
+        }
+        if file_exists(trimmed) && !out.iter().any(|seen| seen == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+fn read_running_zygote_ld_preload(want_64bit: bool) -> Option<String> {
+    let entries = fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(pid_str) = file_name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let proc_dir = entry.path();
+        let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<&str> = cmdline
+            .split(|&b| b == 0)
+            .filter_map(|slice| from_utf8(slice).ok())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let Some(&argv0) = args.first() else {
+            continue;
+        };
+        let is_zygote = args.contains(&"--zygote") || argv0.starts_with("zygote");
+        if !is_zygote {
+            continue;
+        }
+        let arch_matches = if want_64bit {
+            !argv0.ends_with("32") && !args.iter().any(|a| a.contains("zygote32"))
+        } else {
+            argv0.ends_with("32") || args.iter().any(|a| a.contains("zygote32"))
+        };
+        if !arch_matches {
+            continue;
+        }
+        let Ok(environ) = fs::read(proc_dir.join("environ")) else {
+            continue;
+        };
+        for kv in environ.split(|&b| b == 0) {
+            if let Ok(text) = from_utf8(kv)
+                && let Some(val) = text.strip_prefix("LD_PRELOAD=")
+                && !val.trim().is_empty()
+            {
+                return Some(val.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn discover_zygote_runtime_env() -> ZygoteRuntimeEnv {
+    let want_64bit = cfg!(target_pointer_width = "64");
+    let mut preload_combined = Vec::new();
+    if let Ok(existing_preload) = env::var("LD_PRELOAD") {
+        preload_combined.extend(sanitize_preload_entries(&existing_preload, |p| {
+            Path::new(p).is_file()
+        }));
+    }
+
+    let mut rc_ld_lib_path: Option<String> = None;
+    let mut fallback_vars = Vec::new();
+
+    for rc_path in ZYGOTE_RC_CANDIDATES {
+        let Ok(rc_text) = fs::read_to_string(rc_path) else {
+            continue;
+        };
+        let pairs = parse_zygote_rc_setenv(&rc_text, want_64bit);
+        if pairs.is_empty() {
+            continue;
+        }
+        for (key, val) in pairs {
+            if key == "LD_PRELOAD" {
+                for item in sanitize_preload_entries(&val, |p| Path::new(p).is_file()) {
+                    if !preload_combined.iter().any(|seen| seen == &item) {
+                        preload_combined.push(item);
+                    }
+                }
+            } else if key == "LD_LIBRARY_PATH" && rc_ld_lib_path.is_none() {
+                rc_ld_lib_path = Some(val);
+            } else if PASSTHROUGH_ZYGOTE_ENV_KEYS.contains(&key.as_str())
+                && !fallback_vars.iter().any(|(k, _)| k == &key)
+            {
+                fallback_vars.push((key, val));
+            }
+        }
+        break;
+    }
+
+    if preload_combined.is_empty()
+        && let Some(live_preload) = read_running_zygote_ld_preload(want_64bit)
+    {
+        preload_combined.extend(sanitize_preload_entries(&live_preload, |p| {
+            Path::new(p).is_file()
+        }));
+    }
+
+    for env_rc in INIT_ENVIRON_RC_CANDIDATES {
+        let Ok(rc_text) = fs::read_to_string(env_rc) else {
+            continue;
+        };
+        for (key, val) in parse_init_environ_exports(&rc_text) {
+            if PASSTHROUGH_ZYGOTE_ENV_KEYS.contains(&key.as_str())
+                && !fallback_vars.iter().any(|(k, _)| k == &key)
+            {
+                fallback_vars.push((key, val));
+            }
+        }
+        break;
+    }
+
+    let ld_preload = (!preload_combined.is_empty()).then(|| preload_combined.join(":"));
+    ZygoteRuntimeEnv {
+        ld_preload,
+        ld_library_path: rc_ld_lib_path,
+        fallback_vars,
+    }
+}
+
 impl SurfaceSession {
     fn spawn(module_dir: &Path, cfg: &FullAndroidConfig) -> io::Result<Self> {
         let jar_path = module_dir.join("bin/bootvine-surface.jar");
         let font_path = module_dir.join("fonts/bootvine-mono.ttf");
         let classpath = format!("/system/framework/services.jar:{}", jar_path.display());
-        let mut command = Command::new("/system/bin/app_process");
+        let app_process_bin = resolve_app_process_bin();
+        let zygote_env = discover_zygote_runtime_env();
+
+        let mut command = Command::new(app_process_bin);
+        command.env("CLASSPATH", classpath);
+        if let Some(preload) = &zygote_env.ld_preload {
+            command.env("LD_PRELOAD", preload);
+        }
+        if env::var_os("LD_LIBRARY_PATH").is_none()
+            && let Some(lib_path) = &zygote_env.ld_library_path
+        {
+            command.env("LD_LIBRARY_PATH", lib_path);
+        }
+        for (key, val) in &zygote_env.fallback_vars {
+            if env::var_os(key).is_none() {
+                command.env(key, val);
+            }
+        }
         command
-            .env("CLASSPATH", classpath)
             .arg(format!("-Djava.library.path={SURFACE_JAVA_LIBRARY_PATH}"))
             .arg("/system/bin")
             .arg("bootvine.SurfaceHost")
@@ -378,12 +666,25 @@ fn is_surfaceflinger_binder_registered() -> bool {
     run_command_stdout("/system/bin/service", &["check", "SurfaceFlinger"]).contains(": found")
 }
 
+fn is_art_runtime_ready() -> bool {
+    [
+        "/apex/com.android.art/lib64/libart.so",
+        "/apex/com.android.art/lib/libart.so",
+        "/apex/com.android.runtime/lib64/libart.so",
+        "/apex/com.android.runtime/lib/libart.so",
+        "/system/lib64/libart.so",
+        "/system/lib/libart.so",
+    ]
+    .iter()
+    .any(|candidate| Path::new(candidate).is_file())
+}
+
 fn wait_for_surfaceflinger_ready(deadline: Duration) -> bool {
     let mut sf_running_since: Option<Duration> = None;
     while monotonic_now() < deadline {
         let now = monotonic_now();
         let state = run_command_stdout("/system/bin/getprop", &["init.svc.surfaceflinger"]);
-        if state.trim() == "running" && Path::new("/apex/com.android.art").exists() {
+        if state.trim() == "running" && is_art_runtime_ready() {
             let running_mark = *sf_running_since.get_or_insert(now);
             if is_surfaceflinger_binder_registered() {
                 let settle_elapsed = now.checked_sub(running_mark).unwrap_or(Duration::ZERO);
@@ -1136,7 +1437,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_grid_handshake;
+    use super::{
+        parse_grid_handshake, parse_init_environ_exports, parse_zygote_rc_setenv,
+        sanitize_preload_entries,
+    };
 
     #[test]
     fn parses_valid_grid_handshake_and_rejects_broken_pipe_lines() {
@@ -1144,5 +1448,80 @@ mod tests {
         assert_eq!(parse_grid_handshake("GRID 30 12 0"), Some((40, 20, false)));
         assert_eq!(parse_grid_handshake(""), None);
         assert_eq!(parse_grid_handshake("FATAL EXCEPTION"), None);
+    }
+
+    #[test]
+    fn extracts_zygote_setenv_for_matching_architecture_only() {
+        let rc = "\
+service zygote /system/bin/app_process32 -Xzygote /system/bin --zygote --start-system-server
+    setenv LD_PRELOAD /system/lib/libandvm_graphics_libc++.so:/system/lib/libandvm_graphics_compat.so
+
+service zygote_secondary /system/bin/app_process64 -Xzygote /system/bin --zygote
+    # comment inside service block
+    setenv ANDROID_RUNTIME_ROOT /apex/com.android.runtime
+    setenv LD_PRELOAD /system/lib64/libandvm_graphics_libc++.so:/system/lib64/libandvm_graphics_compat.so
+
+on boot
+    setenv IGNORED_OUTSIDE_SERVICE 1
+";
+        let pairs_64 = parse_zygote_rc_setenv(rc, true);
+        assert_eq!(
+            pairs_64,
+            vec![
+                (
+                    "ANDROID_RUNTIME_ROOT".to_owned(),
+                    "/apex/com.android.runtime".to_owned()
+                ),
+                (
+                    "LD_PRELOAD".to_owned(),
+                    "/system/lib64/libandvm_graphics_libc++.so:/system/lib64/libandvm_graphics_compat.so"
+                        .to_owned()
+                ),
+            ]
+        );
+
+        let pairs_32 = parse_zygote_rc_setenv(rc, false);
+        assert_eq!(
+            pairs_32,
+            vec![(
+                "LD_PRELOAD".to_owned(),
+                "/system/lib/libandvm_graphics_libc++.so:/system/lib/libandvm_graphics_compat.so"
+                    .to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn sanitizes_preload_entries_filtering_missing_and_shell_hooks() {
+        let raw = "/debug_ramdisk/.andvm-manager-shell-123/allocator-startup.so:/system/lib64/liba.so:/system/lib64/missing.so:/system/lib64/liba.so:/system/lib64/libb.so";
+        let filtered = sanitize_preload_entries(raw, |p| p != "/system/lib64/missing.so");
+        assert_eq!(
+            filtered,
+            vec![
+                "/system/lib64/liba.so".to_owned(),
+                "/system/lib64/libb.so".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_init_environ_exports() {
+        let rc = "\
+on early-init
+    export ANDROID_BOOTLOGO 1
+    export BOOTCLASSPATH /apex/com.android.runtime/javalib/core-oj.jar:/system/framework/framework.jar
+";
+        let exports = parse_init_environ_exports(rc);
+        assert_eq!(
+            exports,
+            vec![
+                ("ANDROID_BOOTLOGO".to_owned(), "1".to_owned()),
+                (
+                    "BOOTCLASSPATH".to_owned(),
+                    "/apex/com.android.runtime/javalib/core-oj.jar:/system/framework/framework.jar"
+                        .to_owned()
+                ),
+            ]
+        );
     }
 }

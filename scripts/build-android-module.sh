@@ -8,7 +8,7 @@ cd "$REPO_ROOT"
 
 VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r')"
 if [ -z "$VERSION" ]; then
-  VERSION="v0.2.2"
+  VERSION="v0.2.3"
 fi
 
 if [[ "$REPO_ROOT" == /mnt/* ]]; then

@@ -75,7 +75,7 @@ flowchart LR
 
 ## Runtime Edition Tiers & Kernel Checklist
 
-Current release (`v0.2.2`) is verified on **OnePlus 13 (Snapdragon 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS)** as well as **Android 17 (SDK 37, including HyperOS 4.0 and 16KB page-size images)**, shipping prebuilt **`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` flashable ZIPs** compatible out-of-the-box with **Android 10 – Android 17 (SDK 29–37)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
+Current release (`v0.2.3`) is verified across **Android 10, 12, 13, 16, and 17 (SDK 29–37, including OnePlus 13 ColorOS 16, HyperOS 4.0, 16KB page-size images, and virtualized/containerized Android environments such as AndVM)**, shipping prebuilt **`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` flashable ZIPs** compatible out-of-the-box with **Android 10 – Android 17 (SDK 29–37)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
 
 ### 1. Adaptive Edition Tiers
 
@@ -122,7 +122,7 @@ CONFIG_MODVERSIONS=y
    # Windows (PowerShell + WSL2)
    powershell -ExecutionPolicy Bypass -File .\scripts\build-android-module.ps1
    ```
-   Outputs per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and `bootvine-android-v0.2.2-universal.zip` packages alongside `.sha256` checksums in `dist/`.
+   Outputs per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and `bootvine-android-v0.2.3-universal.zip` packages alongside `.sha256` checksums in `dist/`.
 
 ---
 
