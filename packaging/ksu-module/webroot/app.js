@@ -450,27 +450,51 @@
         resolve({ errno: 127, stdout: "", stderr: "browser-demo-mode" });
         return;
       }
+      cbSeq += 1;
+      const cbName = `__bootvine_cb_${Date.now()}_${cbSeq}`;
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        delete window[cbName];
+        resolve(result);
+      };
+      window[cbName] = (errno, stdout, stderr) => {
+        finish({
+          errno: Number(errno ?? 0),
+          stdout: String(stdout ?? ""),
+          stderr: String(stderr ?? ""),
+        });
+      };
       try {
-        if (window.ksu.exec.length <= 1) {
-          const out = window.ksu.exec(command);
-          resolve({ errno: 0, stdout: String(out ?? ""), stderr: "" });
-          return;
+        // Android WebView @JavascriptInterface always reports Function.length === 0,
+        // and the 1-arg ksu.exec(cmd) overload (ShellUtils.fastCmd) only returns the
+        // last line of stdout. Always prefer the standard 3-arg async callback API.
+        const maybeSync = window.ksu.exec(command, "{}", cbName);
+        if (typeof maybeSync === "string") {
+          finish({ errno: 0, stdout: maybeSync, stderr: "" });
         }
-        cbSeq += 1;
-        const cbName = `__bootvine_cb_${Date.now()}_${cbSeq}`;
-        window[cbName] = (errno, stdout, stderr) => {
-          delete window[cbName];
-          resolve({
-            errno: Number(errno ?? 0),
-            stdout: String(stdout ?? ""),
-            stderr: String(stderr ?? ""),
-          });
-        };
-        window.ksu.exec(command, "{}", cbName);
-      } catch (err) {
-        resolve({ errno: 1, stdout: "", stderr: String(err) });
+      } catch (asyncErr) {
+        try {
+          const out = window.ksu.exec(command);
+          finish({ errno: 0, stdout: String(out ?? ""), stderr: "" });
+        } catch (syncErr) {
+          finish({ errno: 1, stdout: "", stderr: String(syncErr || asyncErr) });
+        }
       }
     });
+  }
+
+  function parseJsonFromStdout(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    } catch (_) {
+      return null;
+    }
   }
 
   function showToast(msg) {
@@ -951,19 +975,21 @@
     }
 
     const res = await execRoot(`chmod 0755 "${BIN_PATH}" 2>/dev/null; "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}"`);
-    if (res.errno === 0 && res.stdout.trim().startsWith("{")) {
-      try {
-        const parsed = JSON.parse(res.stdout);
-        currentReport = parsed;
-        if (uiPrefs.lang === "auto") applyStaticTranslations();
-        if (!preserveUnsaved && parsed.config) {
-          populateControlsFromConfig(parsed.config);
-          markDirty(false);
-        }
-        renderCompatReport(parsed);
-      } catch (err) {
-        showToast(t("toast_save_err", { err: err.message }));
+    const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
+    if (parsed) {
+      currentReport = parsed;
+      if (!preserveUnsaved && parsed.config) {
+        populateControlsFromConfig(parsed.config);
+        markDirty(false);
       }
+      if (uiPrefs.lang === "auto") {
+        applyStaticTranslations();
+      } else {
+        renderCompatReport(parsed);
+      }
+    } else {
+      const detail = (res.stderr || res.stdout || `errno=${res.errno}`).trim().slice(0, 120);
+      showToast(t("toast_save_err", { err: detail || "probe failed" }));
     }
     await loadBootLog();
   }
@@ -995,10 +1021,9 @@
     const res = await execRoot(cmd);
     if (res.errno === 0) {
       markDirty(false);
-      if (res.stdout.trim().startsWith("{")) {
-        try {
-          renderCompatReport(JSON.parse(res.stdout));
-        } catch (_) {}
+      const parsed = parseJsonFromStdout(res.stdout);
+      if (parsed) {
+        renderCompatReport(parsed);
       }
       showToast(t("toast_saved"));
     } else {
