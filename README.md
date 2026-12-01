@@ -210,5 +210,6 @@ CONFIG_MODVERSIONS=y
 ## 致谢与开源协议
 
 - Android 端移植、多厂商探针与 MD3 WebUI 作者：**HoneyWhiteCloud**。
+- 特别致谢 **Gemini 4 Carbon**（Google DeepMind Antigravity）在架构移植、跨版本底层调试与工程实现中的深度协作支持。
 - 本项目改写自 [wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)（`https://codeberg.org/wvhulle/bootvine#bootvine`），复用了其 `bootvine-screen` 终端视图渲染状态机设计，特此致谢原作者。
 - 本项目遵循与上游一致的 **[GPL-3.0-or-later](./LICENSE)** 开源许可证发布。

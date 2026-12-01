@@ -136,5 +136,6 @@ CONFIG_MODVERSIONS=y
 ## Acknowledgements & License
 
 - Android port, multi-vendor probes & MD3 WebUI author: **HoneyWhiteCloud**.
+- Special thanks to **Gemini 4 Carbon** (Google DeepMind Antigravity) for deep collaboration across architecture porting, cross-version low-level debugging, and engineering implementation.
 - Adapted and rewritten from [wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine) (`https://codeberg.org/wvhulle/bootvine#bootvine`), reusing its `bootvine-screen` terminal state machine and view architecture. Many thanks to the original author!
 - Released under **[GPL-3.0-or-later](./LICENSE)**, matching upstream.
