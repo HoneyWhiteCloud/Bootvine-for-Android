@@ -69,13 +69,13 @@ flowchart LR
 | `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–17 顶层图层创建、多源原生分辨率实时追踪、背景透明度控制与退场平滑淡出 |
 | `bootvine-screen/` | 源自上游 `bootvine` 的无副作用状态机与 TUI 视图渲染核心（扩展了面板裁剪与直屏精简双列模式） |
 | `packaging/ksu-module/` | 免挂载通用刷入包模板：含多语言窄屏预检 `customize.sh`、MD3 动态取色 `webroot/`（`index.html` / `styles.css` / `i18n.js` / `app.js`）、`config.toml`、`post-fs-data.sh`、`action.sh` |
-| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、ARM64 交叉编译与模块 ZIP 打包脚本 |
+| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译与模块 ZIP 打包脚本 |
 
 ---
 
 ## 三档运行版本与特性依赖说明
 
-已发布的 `v0.2.1` 在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 完成实机基准验证，并通过多源探针兼容 **Android 10 – Android 16（SDK 29–36，ARM64）** 的各类品牌机型与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
+当前版本（`v0.2.2`）已在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 及 **Android 17（SDK 37，含 HyperOS 4.0 与 16KB 页大小镜像）** 完成实机与模拟器验证，提供 **`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86` 与 `universal` 全架构刷入包**，开箱兼容 **Android 10 – Android 17（SDK 29–37）** 的不同时代处理器与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
 
 ### 1. 自动评估的三档运行规格
 
@@ -146,7 +146,7 @@ CONFIG_MODVERSIONS=y
   bash ./scripts/build-android-module.sh
   ```
 
-构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、ARM64 Release LTO 编译，并输出 `dist/bootvine-android-v0.2.1-arm64.zip` 刷入包与 `.sha256` 校验文件。
+构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 编译，并在 `dist/` 输出各架构独立包与 `bootvine-android-v0.2.2-universal.zip` 四合一通用刷入包及 `.sha256` 校验文件。
 
 ---
 

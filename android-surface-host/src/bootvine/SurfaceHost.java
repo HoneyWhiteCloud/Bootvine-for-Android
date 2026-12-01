@@ -325,7 +325,8 @@ public final class SurfaceHost {
             return;
         }
         try {
-            File serverLib = new File("/system/lib64/libandroid_servers.so");
+            String sysLibDir = android.os.Process.is64Bit() ? "/system/lib64" : "/system/lib";
+            File serverLib = new File(sysLibDir, "libandroid_servers.so");
             if (serverLib.exists()) {
                 System.load(serverLib.getAbsolutePath());
             }

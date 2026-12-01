@@ -18,7 +18,7 @@ $compiledClasses = Get-ChildItem -Recurse -Filter "*.class" $surfaceClasses | Fo
 & $d8Bat --min-api 29 --lib $androidJar --output $surfaceJar $compiledClasses
 if ($LASTEXITCODE -ne 0) { throw "d8 failed with exit code $LASTEXITCODE" }
 
-Write-Host "==> [2/4] Running Rust clippy, unit tests, and ARM64 Android release build in WSL2..."
+Write-Host "==> [2/4] Running Rust clippy, unit tests, and multi-ABI Android release builds in WSL2..."
 $wslRepoRoot = (& wsl -e wslpath -a $repoRoot).Trim()
 $wslSdkRoot = (& wsl -e wslpath -a $sdkRoot).Trim()
 & wsl -e bash -c "sed -i 's/\r$//' '$wslRepoRoot/scripts/build-android-module.sh' && ANDROID_SDK_ROOT='$wslSdkRoot' bash '$wslRepoRoot/scripts/build-android-module.sh'"

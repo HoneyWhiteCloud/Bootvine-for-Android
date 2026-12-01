@@ -69,13 +69,13 @@ flowchart LR
 | `android-surface-host/` | Standalone `app_process` canvas host (`bootvine.SurfaceHost`): Android 10–17 top overlay creation, multi-layer native resolution tracking, backdrop opacity, and smooth alpha fade-out |
 | `bootvine-screen/` | Upstream pure state machine and TUI rendering core from `bootvine` (extended with panel visibility and portrait 2-column layout options) |
 | `packaging/ksu-module/` | Mountless flashable module template: locale-aware `customize.sh`, MD3 Monet `webroot/` (`index.html`, `styles.css`, `i18n.js`, `app.js`), `config.toml`, `post-fs-data.sh`, `action.sh` |
-| `scripts/` | Automated `javac`/`d8` build, zero-warning `clippy` gate, unit tests, ARM64 cross-compilation, and module ZIP packaging scripts |
+| `scripts/` | Automated `javac`/`d8` build, zero-warning `clippy` gate, unit tests, multi-ABI (`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`) cross-compilation, and module ZIP packaging scripts |
 
 ---
 
 ## Runtime Edition Tiers & Kernel Checklist
 
-The v0.2.1 release was verified on **OnePlus 13 (Snapdragon 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS)** and compatible out-of-the-box with **ARM64 Android 10 – Android 16 (SDK 29–36)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
+Current release (`v0.2.2`) is verified on **OnePlus 13 (Snapdragon 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS)** as well as **Android 17 (SDK 37, including HyperOS 4.0 and 16KB page-size images)**, shipping prebuilt **`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` flashable ZIPs** compatible out-of-the-box with **Android 10 – Android 17 (SDK 29–37)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
 
 ### 1. Adaptive Edition Tiers
 
@@ -122,7 +122,7 @@ CONFIG_MODVERSIONS=y
    # Windows (PowerShell + WSL2)
    powershell -ExecutionPolicy Bypass -File .\scripts\build-android-module.ps1
    ```
-   Outputs `dist/bootvine-android-v0.2.1-arm64.zip` and its `.sha256` checksum.
+   Outputs per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and `bootvine-android-v0.2.2-universal.zip` packages alongside `.sha256` checksums in `dist/`.
 
 ---
 

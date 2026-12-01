@@ -327,9 +327,9 @@ fn hardware_tier_summary(lang: UiLang, hw_tier: BootvineTier, vendor_probe: bool
         .to_owned(),
         BootvineTier::Unsupported => tr(
             lang,
-            "当前设备不满足 ARM64、Android SDK >= 29 或 SurfaceFlinger 宿主依赖。",
-            "目前裝置不滿足 ARM64、Android SDK >= 29 或 SurfaceFlinger 宿主依賴。",
-            "Device does not meet ARM64, Android SDK >= 29, or SurfaceFlinger host requirements.",
+            "当前设备不满足主流处理器架构（ARM64 / ARMv7 / x86_64 / x86）、Android SDK >= 29 或 SurfaceFlinger 宿主依赖。",
+            "目前裝置不滿足主流處理器架構（ARM64 / ARMv7 / x86_64 / x86）、Android SDK >= 29 或 SurfaceFlinger 宿主依賴。",
+            "Device does not meet CPU architecture (ARM64 / ARMv7 / x86_64 / x86), Android SDK >= 29, or SurfaceFlinger host requirements.",
         )
         .to_owned(),
     }
@@ -446,9 +446,27 @@ struct SystemProbeInputs<'a> {
     selinux_mode: &'a str,
 }
 
+fn is_supported_android_arch(arch: &str) -> bool {
+    matches!(
+        arch,
+        "aarch64"
+            | "arm64"
+            | "armv7l"
+            | "armv8l"
+            | "arm"
+            | "x86_64"
+            | "amd64"
+            | "i686"
+            | "i586"
+            | "i386"
+            | "x86"
+    ) || arch.starts_with("armv7")
+        || arch.starts_with("armv8")
+}
+
 fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>) {
     let lang = inp.lang;
-    let arch_ok = inp.arch == "aarch64" || inp.arch == "arm64";
+    let arch_ok = is_supported_android_arch(inp.arch);
     let sdk_ok = inp.sdk_int >= 29;
     let layer_tag = if inp.sdk_int >= 33 { "BLAST" } else { "Legacy" };
     let sdk_detail = format!(
@@ -469,8 +487,8 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
         FeatureCheck {
             id: "arch_arm64",
             category: FeatureCategory::System,
-            name: tr(lang, "CPU 架构 (ARM64)", "CPU 架構 (ARM64)", "CPU Architecture (ARM64)").to_owned(),
-            short_name: format!("ARM64 ({})", inp.arch),
+            name: tr(lang, "CPU 指令集架构", "CPU 指令集架構", "CPU Architecture").to_owned(),
+            short_name: format!("CPU ({})", inp.arch),
             supported: arch_ok,
             required: true,
             detail: inp.arch.to_owned(),
@@ -1178,5 +1196,13 @@ mod tests {
         );
         assert_eq!(hw2, BootvineTier::Full);
         assert_eq!(eff2, BootvineTier::Basic);
+    }
+
+    #[test]
+    fn recognizes_mainstream_android_cpu_architectures() {
+        for supported in ["aarch64", "arm64", "armv7l", "armv8l", "x86_64", "i686", "x86"] {
+            assert!(is_supported_android_arch(supported), "{supported} should be supported");
+        }
+        assert!(!is_supported_android_arch("mips"));
     }
 }

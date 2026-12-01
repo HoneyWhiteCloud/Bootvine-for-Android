@@ -40,18 +40,29 @@ ui_print "------------------------------"
 ui_print "$(msg 'Bootvine 安装前环境检测' 'Bootvine 安裝前環境檢測' 'Bootvine Pre-Install Check')"
 ui_print "------------------------------"
 
-if [ "$ARCH" != "arm64" ]; then
-  abort "$(msg "! 不支持的架构: $ARCH (需 arm64)" "! 不支援的架構: $ARCH (需 arm64)" "! Unsupported arch: $ARCH (arm64 required)")"
-fi
+case "$ARCH" in
+  arm64|arm|x64|x86) ;;
+  *)
+    abort "$(msg "! 不支持的处理器架构: $ARCH (支持 arm64 / arm / x64 / x86)" "! 不支援的處理器架構: $ARCH (支援 arm64 / arm / x64 / x86)" "! Unsupported CPU arch: $ARCH (arm64 / arm / x64 / x86 supported)")"
+    ;;
+esac
 
 SDK_VER="${API:-$(getprop ro.build.version.sdk)}"
 if [ -n "$SDK_VER" ] && [ "$SDK_VER" -lt 29 ] 2>/dev/null; then
   abort "$(msg "! Android 版本过低 (SDK $SDK_VER < 29)" "! Android 版本過低 (SDK $SDK_VER < 29)" "! Android SDK $SDK_VER < 29 unsupported")"
 fi
 
+EXPECTED_ARCH="$(unzip -p "$ZIPFILE" "bin/target_arch" 2>/dev/null | tr -d '\r\n[:space:]')"
+if [ -n "$EXPECTED_ARCH" ] && [ "$ARCH" != "$EXPECTED_ARCH" ]; then
+  abort "$(msg "! 安装包架构不匹配: 本机为 $ARCH，此包仅适用于 $EXPECTED_ARCH (请下载对应架构或 universal 通用包)" "! 安裝包架構不匹配: 本機為 $ARCH，此包僅適用於 $EXPECTED_ARCH (請下載對應架構或 universal 通用包)" "! Arch mismatch: device is $ARCH, zip is for $EXPECTED_ARCH (use matching ABI or universal zip)")"
+fi
+
 PROBE_DIR="$TMPDIR/bootvine_probe"
 mkdir -p "$PROBE_DIR/bin" "$PROBE_DIR/fonts"
-unzip -p "$ZIPFILE" "bin/bootvine-android" > "$PROBE_DIR/bin/bootvine-android" 2>/dev/null
+unzip -p "$ZIPFILE" "bin/$ARCH/bootvine-android" > "$PROBE_DIR/bin/bootvine-android" 2>/dev/null
+if [ ! -s "$PROBE_DIR/bin/bootvine-android" ]; then
+  unzip -p "$ZIPFILE" "bin/bootvine-android" > "$PROBE_DIR/bin/bootvine-android" 2>/dev/null
+fi
 unzip -p "$ZIPFILE" "config.toml" > "$PROBE_DIR/config.toml" 2>/dev/null
 
 if [ ! -s "$PROBE_DIR/bin/bootvine-android" ]; then
@@ -151,6 +162,11 @@ if [ -f "/data/adb/modules/bootvine/config.toml" ]; then
 fi
 
 unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2 || abort "$(msg '! 解压失败' '! 解壓失敗' '! Failed to extract module files')"
+
+if [ -f "$MODPATH/bin/$ARCH/bootvine-android" ]; then
+  mv -f "$MODPATH/bin/$ARCH/bootvine-android" "$MODPATH/bin/bootvine-android"
+fi
+rm -rf "$MODPATH/bin/arm64" "$MODPATH/bin/arm" "$MODPATH/bin/x64" "$MODPATH/bin/x86" "$MODPATH/bin/target_arch"
 
 if [ -f "$OLD_CFG_BACKUP" ]; then
   ui_print "$(msg '- 已自动保留现有 config.toml 配置' '- 已自動保留現有 config.toml 設定' '- Preserved existing config.toml')"
