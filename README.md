@@ -75,7 +75,7 @@ flowchart LR
 
 ## 三档运行版本与特性依赖说明
 
-当前版本（`v0.2.0`）已在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 完成实机基准验证，并通过多源探针兼容 **Android 10 – Android 16（SDK 29–36，ARM64）** 的各类品牌机型与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
+当前版本（`v0.2.1`）已在 **OnePlus 13（骁龙 8 Elite / ColorOS 16 / Android 16 / Linux 6.6 BakaSU + SUSFS）** 完成实机基准验证，并通过多源探针兼容 **Android 10 – Android 16（SDK 29–36，ARM64）** 的各类品牌机型与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
 
 ### 1. 自动评估的三档运行规格
 
@@ -146,7 +146,7 @@ CONFIG_MODVERSIONS=y
   bash ./scripts/build-android-module.sh
   ```
 
-构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、ARM64 Release LTO 编译，并输出 `dist/bootvine-android-v0.2.0-arm64.zip` 刷入包与 `.sha256` 校验文件。
+构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、ARM64 Release LTO 编译，并输出 `dist/bootvine-android-v0.2.1-arm64.zip` 刷入包与 `.sha256` 校验文件。
 
 ---
 

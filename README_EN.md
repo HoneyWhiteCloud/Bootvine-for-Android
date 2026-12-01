@@ -122,7 +122,7 @@ CONFIG_MODVERSIONS=y
    # Windows (PowerShell + WSL2)
    powershell -ExecutionPolicy Bypass -File .\scripts\build-android-module.ps1
    ```
-   Outputs `dist/bootvine-android-v0.2.0-arm64.zip` and its `.sha256` checksum.
+   Outputs `dist/bootvine-android-v0.2.1-arm64.zip` and its `.sha256` checksum.
 
 ---
 

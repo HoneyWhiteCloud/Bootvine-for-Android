@@ -8,7 +8,7 @@ cd "$REPO_ROOT"
 
 VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r')"
 if [ -z "$VERSION" ]; then
-  VERSION="v0.2.0"
+  VERSION="v0.2.1"
 fi
 
 cargo clippy -p bootvine-screen -p bootvine-android --all-targets -- -D warnings
