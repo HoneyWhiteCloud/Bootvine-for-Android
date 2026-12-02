@@ -47,11 +47,6 @@ case "$ARCH" in
     ;;
 esac
 
-SDK_VER="${API:-$(getprop ro.build.version.sdk)}"
-if [ -n "$SDK_VER" ] && [ "$SDK_VER" -lt 29 ] 2>/dev/null; then
-  abort "$(msg "! Android 版本过低 (SDK $SDK_VER < 29)" "! Android 版本過低 (SDK $SDK_VER < 29)" "! Android SDK $SDK_VER < 29 unsupported")"
-fi
-
 EXPECTED_ARCH="$(unzip -p "$ZIPFILE" "bin/target_arch" 2>/dev/null | tr -d '\r\n[:space:]')"
 if [ -n "$EXPECTED_ARCH" ] && [ "$ARCH" != "$EXPECTED_ARCH" ]; then
   abort "$(msg "! 安装包架构不匹配: 本机为 $ARCH，此包仅适用于 $EXPECTED_ARCH (请下载对应架构或 universal 通用包)" "! 安裝包架構不匹配: 本機為 $ARCH，此包僅適用於 $EXPECTED_ARCH (請下載對應架構或 universal 通用包)" "! Arch mismatch: device is $ARCH, zip is for $EXPECTED_ARCH (use matching ABI or universal zip)")"
@@ -76,8 +71,8 @@ fi
 chmod 0755 "$PROBE_DIR/bin/bootvine-android"
 
 ui_print "$(msg '- 正在扫描内核与机型特性...' '- 正在掃描核心與機型特性...' '- Scanning kernel & device probes...')"
-PROBE_REPORT="$("$PROBE_DIR/bin/bootvine-android" --mode probe --lang "$UI_LANG" --module-dir "$PROBE_DIR" 2>/dev/null)"
-PROBE_EXIT=$?
+PROBE_EXIT=0
+PROBE_REPORT="$(BOOTVINE_INSTALLER_API="${API:-}" "$PROBE_DIR/bin/bootvine-android" --mode probe --lang "$UI_LANG" --module-dir "$PROBE_DIR" 2>&1)" || PROBE_EXIT=$?
 
 if [ -n "$PROBE_REPORT" ]; then
   printf '%s\n' "$PROBE_REPORT" | while IFS= read -r line; do
@@ -85,8 +80,11 @@ if [ -n "$PROBE_REPORT" ]; then
   done
 fi
 
-if [ "$PROBE_EXIT" -eq 2 ]; then
+if [ "$PROBE_EXIT" -ne 0 ]; then
   rm -rf "$PROBE_DIR"
+  if [ "$PROBE_EXIT" -ne 2 ]; then
+    abort "$(msg "! 探针执行失败 (exit $PROBE_EXIT)" "! 探針執行失敗 (exit $PROBE_EXIT)" "! Probe execution failed (exit $PROBE_EXIT)")"
+  fi
   abort "$(msg '! 不满足硬性运行依赖，已中止' '! 不滿足硬性執行依賴，已中止' '! Hard requirements not met; aborted')"
 fi
 
@@ -183,8 +181,14 @@ fi
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 
-"$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$MODPATH/compat-report.json" 2>/dev/null || true
-set_perm "$MODPATH/compat-report.json" 0 0 0644 2>/dev/null || true
+REPORT_TMP="$MODPATH/compat-report.json.tmp"
+if BOOTVINE_INSTALLER_API="${API:-}" "$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$REPORT_TMP" &&
+   [ -s "$REPORT_TMP" ] && mv -f "$REPORT_TMP" "$MODPATH/compat-report.json"; then
+  set_perm "$MODPATH/compat-report.json" 0 0 0644
+else
+  rm -f "$REPORT_TMP"
+  ui_print "$(msg '! 未能保存兼容性报告' '! 未能儲存相容性報告' '! Could not save compatibility report')"
+fi
 
 ui_print "$(msg '- 安装完成！免挂载模式 (skip_mount)' '- 安裝完成！免掛載模式 (skip_mount)' '- Installed! Mode: Mountless (skip_mount)')"
 ui_print "$(msg '- 可在管理器打开 WebUI 调整参数或点击运行预览' '- 可在管理器開啟 WebUI 調整參數或點擊執行預覽' '- Open WebUI to configure or tap Action to preview')"

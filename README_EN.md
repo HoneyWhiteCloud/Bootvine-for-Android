@@ -1,10 +1,24 @@
 # Bootvine for Android
 
+[![CI](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HoneyWhiteCloud/Bootvine-for-Android?include_prereleases&label=Release)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](./LICENSE)
+
 **Language / 语言**: [简体中文](./README.md) | **English**
 
 > Adapted and rewritten for **Android 10–17 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), a structured boot dependency-tree visualizer originally built for Linux (`systemd` / `OpenRC`).
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**.
+
+---
+
+## Screenshots & Live Preview
+
+<!-- Drop real-device screenshots or GIFs into docs/assets/ and uncomment the <img> tags below -->
+
+| Cold-Boot 2-Stage Dependency Tree | MD3 Monet WebUI Compatibility Board | 7 Palettes & Live Terminal Preview |
+| :---: | :---: | :---: |
+| <!-- <img src="./docs/assets/boot-canvas.png" width="260" alt="Bootvine cold-boot dependency tree canvas" /> --><br/>*`docs/assets/boot-canvas.png`*<br/>Pure-black OLED overlay · Folding Waiting Tree · Slowest-runs Timeline | <!-- <img src="./docs/assets/webui-compat.png" width="260" alt="MD3 WebUI compatibility probe dashboard" /> --><br/>*`docs/assets/webui-compat.png`*<br/>13 system/kernel/vendor probe checks · One-tap diagnostic report | <!-- <img src="./docs/assets/webui-themes.png" width="260" alt="MD3 WebUI theme and layout configurator" /> --><br/>*`docs/assets/webui-themes.png`*<br/>Monet wallpaper color · Safe-area insets · Instant full-screen replay |
 
 ---
 
@@ -74,11 +88,22 @@ flowchart LR
 
 ---
 
-## Runtime Edition Tiers & Kernel Checklist
+## Support Matrix, Edition Tiers & Kernel Checklist
 
-Current release (`v0.2.3`) is verified across **Android 10, 12, 13, 16, and 17 (SDK 29–37, including OnePlus 13 ColorOS 16, HyperOS 4.0, 16KB page-size images, and virtualized/containerized Android environments such as AndVM)**, shipping prebuilt **`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` flashable ZIPs** compatible out-of-the-box with **Android 10 – Android 17 (SDK 29–37)** across **KernelSU / BakaSU / SukiSU / APatch / Magisk**.
+Verified across **Android 10, 12, 13, 16, and 17 (SDK 29–37, including OnePlus 13 ColorOS 16, HyperOS 4.0, 16KB page-size images, and virtualized/containerized Android environments such as AndVM)**.
 
-### 1. Adaptive Edition Tiers
+### 1. Compatibility & Support Matrix
+
+| Dimension | Supported Scope | Notes |
+| :--- | :--- | :--- |
+| **Android Versions** | **Android 10 – Android 17** (API `29` – `37`) | Android 13–17 uses `BLASTBufferQueue` (with Android 17 two-step init fallback); Android 10–12 falls back cleanly to legacy `Surface` |
+| **CPU Architectures** | `arm64-v8a` · `armeabi-v7a` · `x86_64` · `x86` | Per-ABI slim ZIPs and a 4-in-1 `universal` ZIP are published on every Release, auto-matching 64/32-bit `app_process` |
+| **Memory Page Size** | `4KB` & `16KB` (`ps16k`) | `arm64-v8a` and `x86_64` binaries are linked with `16KB` (`0x4000`) ELF segment alignment out of the box |
+| **Root Solutions** | **KernelSU** (incl. Next / BakaSU / SukiSU) · **APatch** · **Magisk** (Official / Alpha / Kitsune) | Strictly mountless (`skip_mount`) with zero SELinux policy mutations (`Enforcing` preserved) |
+| **WebUI Hosts** | Built-in KernelSU / APatch WebUI · **MMRL** · **KsuWebUIStandalone** | Magisk users can open the full MD3 Monet WebUI via MMRL or KsuWebUIStandalone |
+| **Hard Dependencies** | `SurfaceFlinger` + `app_process` + `getprop` | Gracefully degrades to Basic Edition when `/dev/kmsg` or `logd` is stripped by custom kernels |
+
+### 2. Adaptive Edition Tiers
 
 | Edition Tier | Condition | Runtime Visualization |
 | :--- | :--- | :--- |
@@ -86,7 +111,7 @@ Current release (`v0.2.3`) is verified across **Android 10, 12, 13, 16, and 17 (
 | **Advanced Edition** | At least `/dev/kmsg` or `logcat -v monotonic` available, with vendor/extra stage probes absent or disabled in WebUI | Inactive feeds hide cleanly; renders available service waiting tree, failure diagnostics, and slow-task timeline via standard AOSP logs & `ro.boottime.*` |
 | **Basic Edition** | Both `/dev/kmsg` (`CONFIG_PRINTK=n` / `printk.devkmsg=off`) **and** `logcat` (`logd` stripped) unavailable, or manually selected in WebUI | Minimal structured view: top device/ROM/kernel origin bar, `ro.boottime.*` native daemon startup timeline, basic stage progression, and smooth fade-out |
 
-### 2. Custom Kernel `defconfig` Checklist (Recommended for Full Edition)
+### 3. Custom Kernel `defconfig` Checklist (Recommended for Full Edition)
 
 ```kconfig
 # --- 1. Core Logging, Monotonic Clocks & Virtual FS ---
@@ -123,7 +148,12 @@ CONFIG_MODVERSIONS=y
    # Windows (PowerShell + WSL2)
    powershell -ExecutionPolicy Bypass -File .\scripts\build-android-module.ps1
    ```
-   Outputs per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and `bootvine-android-v0.2.3-universal.zip` packages alongside `.sha256` checksums in `dist/`.
+   ```bash
+   # Linux / CI (auto-fetches Nerd Font & builds SurfaceHost DEX, then packages all ABIs)
+   bash ./scripts/prepare-ci-assets.sh
+   bash ./scripts/build-android-module.sh
+   ```
+   Outputs per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and `universal.zip` packages alongside SHA-256 checksums in `dist/`.
 
 ---
 
@@ -131,6 +161,32 @@ CONFIG_MODVERSIONS=y
 
 1. **Flashing & In-App Updates**: Select the module ZIP in KernelSU / BakaSU / SukiSU / APatch / Magisk Manager, review the localized compatibility report and edition tier, and press **Volume + within 30 seconds** to confirm installation (**Volume -** cancels). Once installed, the manager automatically checks `updateJson` against GitHub for new releases, displays `CHANGELOG.md`, and preserves `config.toml` across upgrades.
 2. **MD3 WebUI**: Open **WebUI** from the module card to switch languages (`简体中文` / `繁體中文` / `English`), customize Material You dynamic colors, inspect probe compatibility, tune canvas/timing settings, view `/dev/bootvine.log`, or trigger an instant full-screen replay preview.
+
+---
+
+## Bootloop Rescue & Uninstallation
+
+Because Bootvine is strictly **mountless (`skip_mount`)**—never modifying `/system`, `/vendor`, or `/product` partitions or injecting persistent SELinux rules—and enforces hard runtime timeouts (`sf-wait-seconds = 35`, `max-live-seconds = 90`), permanent bootloops are avoided by design. If an experimental build or heavily modified ROM ever hangs on a black overlay during boot, recover cleanly with any of the following methods:
+
+1. **Android Safe Mode (No PC Required — Recommended)**:
+   - Force-reboot the device and repeatedly press or hold **Volume Down** during boot to enter **Safe Mode**.
+   - KernelSU / APatch / Magisk automatically writes `disable` flags for all modules in Safe Mode and skips `post-fs-data.sh`. Open your Root Manager once booted to keep the module disabled or uninstall it, then reboot normally.
+2. **Early-Boot ADB Commands (Preserves Config & Logs)**:
+   - Connect the phone to an authorized PC during early boot and run:
+     ```bash
+     # (Optional) Save RAM diagnostic log before disabling for bug reports
+     adb wait-for-device shell su -c "cat /dev/bootvine.log" > bootvine.log
+
+     # Option A: Disable module immediately and terminate overlay (keeps config)
+     adb wait-for-device shell su -c "touch /data/adb/modules/bootvine/disable && pkill -f bootvine"
+
+     # Option B: Disable cold-boot autostart only (still allows WebUI / Action preview)
+     adb wait-for-device shell su -c "sed -i 's/enabled-on-boot = true/enabled-on-boot = false/' /data/adb/modules/bootvine/config.toml && pkill -f bootvine"
+     ```
+3. **Custom Recovery (TWRP / OrangeFox)**:
+   - Boot into Recovery, decrypt `/data`, and delete `/data/adb/modules/bootvine` (or create an empty file `/data/adb/modules/bootvine/disable`) via File Manager or Terminal.
+4. **Clean Uninstallation**:
+   - Tap **Uninstall** on the module card in your Root Manager and reboot. Since runtime logs live exclusively in RAM (`/dev/bootvine.log`) and all settings reside inside `/data/adb/modules/bootvine/`, **zero residual files** remain on `/data`.
 
 ---
 

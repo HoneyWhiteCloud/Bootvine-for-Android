@@ -1,0 +1,306 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing Git tag to build & publish (e.g. v0.2.4 or v0.2.5-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  ANDROID_NDK_VERSION: "28.2.13676358"
+  ANDROID_PLATFORM_VERSION: "android-36"
+  ANDROID_BUILD_TOOLS_VERSION: "36.0.0"
+  NERD_FONTS_VERSION: "v3.3.0"
+
+jobs:
+  # ============================================================================
+  # Job 1: Sync Tag Version -> Release Build -> Strip Check -> GitHub Release
+  # ============================================================================
+  release:
+    name: Build & Publish GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Parse tag, compute versionCode & sync module/Cargo versions
+        id: meta
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["RAW_TAG"].strip()
+          m = re.match(
+              r"^v(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
+              r"(?:-(?P<pre>alpha|beta|rc)(?:\.(?P<prenum>\d+))?)?$",
+              tag,
+          )
+          if not m:
+              raise SystemExit(
+                  f"Unsupported tag format: {tag!r}. Expected vX.Y.Z or vX.Y.Z-(alpha|beta|rc)[.N]"
+              )
+
+          maj = int(m.group("maj"))
+          minor = int(m.group("min"))
+          pat = int(m.group("pat"))
+          pre = m.group("pre")
+          prenum = int(m.group("prenum") or "1")
+          if minor >= 100 or pat >= 10:
+              raise SystemExit(
+                  f"Tag {tag!r} exceeds versionCode slot bounds (minor must be < 100 and patch must be < 10; bump minor version instead)."
+              )
+          if pre is not None and not (1 <= prenum <= 3):
+              raise SystemExit(
+                  f"Pre-release sequence .{prenum} in {tag!r} must be between 1 and 3 to avoid versionCode collisions."
+              )
+
+          base_code = maj * 10000 + minor * 100 + pat * 10
+          if pre is None:
+              is_prerelease = False
+              version_code = base_code
+          else:
+              is_prerelease = True
+              offsets = {"alpha": -9, "beta": -6, "rc": -3}
+              version_code = base_code + offsets[pre] + (prenum - 1)
+              if version_code <= 0:
+                  raise SystemExit(f"Computed versionCode {version_code} must be positive")
+
+          cargo_version = tag[1:]  # strip leading 'v'
+
+          # 1. Sync packaging/ksu-module/module.prop
+          prop_path = pathlib.Path("packaging/ksu-module/module.prop")
+          prop_text = prop_path.read_text(encoding="utf-8")
+          prop_text = re.sub(r"(?m)^version=.*$", f"version={tag}", prop_text)
+          prop_text = re.sub(r"(?m)^versionCode=.*$", f"versionCode={version_code}", prop_text)
+          prop_path.write_text(prop_text, encoding="utf-8", newline="\n")
+
+          # 2. Sync packaging/ksu-module/webroot/index.html version badge
+          html_path = pathlib.Path("packaging/ksu-module/webroot/index.html")
+          html_text = html_path.read_text(encoding="utf-8")
+          html_text, html_count = re.subn(
+              r'(<span[^>]*\bid="moduleVersionPill"[^>]*>)[^<]*(</span>)',
+              rf"\g<1>{tag}\g<2>",
+              html_text,
+              count=1,
+          )
+          if html_count != 1:
+              raise SystemExit("Failed to update moduleVersionPill in packaging/ksu-module/webroot/index.html")
+          html_path.write_text(html_text, encoding="utf-8", newline="\n")
+
+          # 3. Sync bootvine-android/Cargo.toml package version
+          cargo_path = pathlib.Path("bootvine-android/Cargo.toml")
+          cargo_text = cargo_path.read_text(encoding="utf-8")
+          cargo_text, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{cargo_version}"',
+              cargo_text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("Failed to update version in bootvine-android/Cargo.toml")
+          cargo_path.write_text(cargo_text, encoding="utf-8", newline="\n")
+
+          print(f"Synced release metadata: tag={tag}, cargo={cargo_version}, versionCode={version_code}, prerelease={is_prerelease}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag_name={tag}\n")
+              out.write(f"cargo_version={cargo_version}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, Build-Tools & NDK ${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+
+          PACKAGES=()
+          [ -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}" ] || PACKAGES+=("platforms;${ANDROID_PLATFORM_VERSION}")
+          [ -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS_VERSION}" ] || PACKAGES+=("build-tools;${ANDROID_BUILD_TOOLS_VERSION}")
+          [ -d "$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" ] || PACKAGES+=("ndk;${ANDROID_NDK_VERSION}")
+
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" --install "${PACKAGES[@]}"
+          fi
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Rust Android targets & sync Cargo.lock
+        run: |
+          rustup show active-toolchain
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android
+          cargo update -p bootvine-android
+
+      - name: Cache Cargo release artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "android-release"
+
+      - name: Cache Nerd Font asset
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bootvine-fonts
+          key: nerd-font-jetbrainsmono-${{ env.NERD_FONTS_VERSION }}
+
+      - name: Prepare Nerd Font & compile SurfaceHost DEX jar
+        run: bash ./scripts/prepare-ci-assets.sh
+
+      - name: Build multi-ABI Release packages
+        run: bash ./scripts/build-android-module.sh
+
+      - name: Strip verification, generate SHA256SUMS & build summary
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
+            bin_path="target/$target/release/bootvine-android"
+            file "$bin_path" | grep -q "stripped" || {
+              echo "::error::Packaged binary $bin_path is not stripped!"
+              exit 1
+            }
+          done
+
+          (
+            cd dist
+            sha256sum \
+              "bootvine-android-${TAG_NAME}-universal.zip" \
+              "bootvine-android-${TAG_NAME}-arm64-v8a.zip" \
+              "bootvine-android-${TAG_NAME}-armeabi-v7a.zip" \
+              "bootvine-android-${TAG_NAME}-x86_64.zip" \
+              "bootvine-android-${TAG_NAME}-x86.zip" \
+              > SHA256SUMS
+          )
+
+          {
+            echo "## Release Build Summary (\`${TAG_NAME}\`)"
+            echo "- **versionCode**: \`${VERSION_CODE}\`"
+            echo "- **Pre-release**: \`${IS_PRERELEASE}\`"
+            echo ""
+            echo "### SHA256SUMS"
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compose release notes from CHANGELOG.md or git log
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          tag = os.environ["TAG_NAME"]
+          vcode = os.environ["VERSION_CODE"]
+          repo = os.environ["REPO"]
+
+          notes = ""
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          if changelog_path.is_file():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^##\s+\[?{re.escape(tag)}\]?\s*$\n(.*?)(?=^##\s+|\Z)",
+                  re.MULTILINE | re.DOTALL,
+              )
+              m = pattern.search(text)
+              if m:
+                  notes = m.group(1).strip()
+                  notes = re.sub(r"\n---\s*$", "", notes).strip()
+
+          if not notes:
+              tags = subprocess.check_output(
+                  ["git", "tag", "--sort=-creatordate"], text=True
+              ).splitlines()
+              prev_tag = next((t for t in tags if t.strip() and t.strip() != tag), "")
+              rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
+              commits = subprocess.check_output(
+                  ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s (%h)"],
+                  text=True,
+              ).strip()
+              notes = "### 更新内容 / What's Changed\n" + (commits or f"- Release {tag}")
+
+          checksums = pathlib.Path("dist/SHA256SUMS").read_text(encoding="utf-8").strip()
+          footer = (
+              f"\n\n---\n\n"
+              f"## 📦 刷入说明 / Installation (`versionCode={vcode}`)\n\n"
+              f"- **推荐下载 / Recommended**: `bootvine-android-{tag}-universal.zip`（四合一通用包，自动适配 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）\n"
+              f"- **按需精简包 / Per-ABI ZIPs**: 若需最小包体积，可按本机架构下载对应独立包（如主流 64 位手机选择 `arm64-v8a`）\n"
+              f"- **刷入流程**: 在 KernelSU / BakaSU / SukiSU / APatch / Magisk 管理器中选择刷入，查看预检报告后在 30 秒内按 **【音量+】** 确认安装（升级自动保留 `config.toml`）\n\n"
+              f"### 🔐 SHA-256 校验值 / Checksums\n\n"
+              f"```text\n{checksums}\n```\n"
+          )
+
+          pathlib.Path("dist/RELEASE_NOTES.md").write_text(
+              notes + footer, encoding="utf-8", newline="\n"
+          )
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: "Bootvine for Android ${{ steps.meta.outputs.tag_name }}"
+          body_path: dist/RELEASE_NOTES.md
+          draft: false
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-universal.zip
+            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-arm64-v8a.zip
+            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-armeabi-v7a.zip
+            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-x86_64.zip
+            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-x86.zip
+            dist/SHA256SUMS
+
+  # ============================================================================
+  # Job 2: Sync update.json & CHANGELOG.md on main (Stable Releases Only)
+  # ============================================================================
+  sync-update-manifest:
+    name: Sync KernelSU update.json (Stable Only)
+    needs: release
+    if: needs.release.outputs.is_prerelease == 'false'
+    uses: ./.github/workflows/sync-update-json.yml
+    secrets: inherit

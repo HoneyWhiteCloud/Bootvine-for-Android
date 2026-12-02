@@ -590,14 +590,15 @@
     switch (id) {
       case "arch_arm64":
         return { name: t("chk_arch_arm64"), detail: t("chk_arch_arm64_d", { arch: meta.arch || "aarch64" }) };
-      case "sdk_supported":
+      case "sdk_supported": {
+        const description = meta.sdk_int
+          ? t(meta.sdk_int >= 33 ? "chk_sdk_blast" : "chk_sdk_legacy", { rel: meta.android_release || "?", sdk: meta.sdk_int })
+          : t("chk_sdk_unknown");
         return {
           name: t("chk_sdk_supported"),
-          detail:
-            (meta.sdk_int || 36) >= 33
-              ? t("chk_sdk_blast", { rel: meta.android_release || "?", sdk: meta.sdk_int || "?" })
-              : t("chk_sdk_legacy", { rel: meta.android_release || "?", sdk: meta.sdk_int || "?" }),
+          detail: [description, meta.sdk_diagnostics].filter(Boolean).join(" · "),
         };
+      }
       case "surface_host_deps":
         return { name: t("chk_surface_host_deps"), detail: item.detail };
       case "root_early_exec":
@@ -669,9 +670,11 @@
       hardware_tier: "full",
       effective_tier: effectiveTier,
       meta: {
+        module_version: "v0.2.4-rc.1",
         detected_lang: "",
         arch: "aarch64",
         sdk_int: 36,
+        sdk_diagnostics: "installer_api=36 system_build_prop=36 source=installer_api",
         android_release: "16",
         host_label: "OnePlus 13 (CPH2653)",
         rom_label: "ColorOS 16.0.7.201(EX01)",
@@ -759,6 +762,10 @@
   function renderCompatReport(report) {
     currentReport = report;
     const meta = report.meta || {};
+    if (meta.module_version) {
+      const pill = document.getElementById("moduleVersionPill");
+      if (pill) pill.textContent = meta.module_version;
+    }
     const { hwName, effName, effSum } = buildLocalizedSummaries(report);
 
     const verdictCard = document.getElementById("verdictCard");

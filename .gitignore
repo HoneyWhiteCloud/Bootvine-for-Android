@@ -1,3 +1,61 @@
+# ==============================================================================
+# 1. Rust / Java / Android DEX 构建产物与模块打包输出
+# ==============================================================================
 /target/
 /dist/
+/build/
+/out/
+*.class
+*.dex
+*.jar
+*.so
+*.o
+*.a
+*.zip
+*.zip.sha256
+SHA256SUMS
+
+# ==============================================================================
+# 2. 外部开源字体资产（CI 与本地打包按需拉取 JetBrainsMono Nerd Font）
+# ==============================================================================
 /packaging/ksu-module/fonts/*.ttf
+/packaging/ksu-module/fonts/*.otf
+
+# ==============================================================================
+# 3. 真机调试日志、兼容性快照与临时流文件
+# ==============================================================================
+/logs/
+/dumps/
+/captures/
+*.log
+*.log.*
+*.dmp
+*.trace
+logcat*.txt
+dmesg*.txt
+kmsg*.txt
+bootprof*.txt
+phoenix*.txt
+bootvine_vol.stream
+compat-report.json
+compat-report.json.tmp
+
+# ==============================================================================
+# 4. 操作系统、IDE 与编辑器杂项
+# ==============================================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*~
+*.swp
+*.swo
+*.tmp
+*.bak

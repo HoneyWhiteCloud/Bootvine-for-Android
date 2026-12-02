@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🛟 卡开机救砖与恢复指南 / Bootloop Rescue Guide
+    url: https://github.com/HoneyWhiteCloud/Bootvine-for-Android#卡开机救砖与卸载恢复指南
+    about: 遇到开机黑屏或异常时，如何通过安全模式、ADB 或 Recovery 快速无损禁用模块
+  - name: 📋 版本更新日志 / Changelog
+    url: https://github.com/HoneyWhiteCloud/Bootvine-for-Android/blob/main/CHANGELOG.md
+    about: 查看近期版本已修复的 Android 10–17 兼容性问题与新增特性

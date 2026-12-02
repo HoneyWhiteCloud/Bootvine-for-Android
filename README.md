@@ -1,10 +1,24 @@
 # Bootvine for Android
 
+[![CI](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HoneyWhiteCloud/Bootvine-for-Android?include_prereleases&label=Release)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](./LICENSE)
+
 **语言 / Language**: **简体中文** | [English](./README_EN.md)
 
 > 本项目由 Linux（systemd / OpenRC）端结构化开机依赖树可视化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）改写与移植而来，面向 **Android 10–17（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 环境重写了多厂商事件采集、三档自适应依赖树合成、`SurfaceFlinger` 原生画布宿主以及 **Material Design 3 动态取色 WebUI**。
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 复用了上游 `bootvine-screen` 终端渲染状态机，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑，或可调半透明）画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**。
+
+---
+
+## 运行效果展示
+
+<!-- 将实机截图或 GIF 动图放入 docs/assets/ 后，取消下方 <img> 标签注释即可直接渲染展示 -->
+
+| 冷启动双阶段依赖树画布 | MD3 莫奈取色 WebUI 兼容性看板 | 7 套真彩预设与实时终端预览 |
+| :---: | :---: | :---: |
+| <!-- <img src="./docs/assets/boot-canvas.png" width="260" alt="Bootvine 冷启动依赖树画布" /> --><br/>*`docs/assets/boot-canvas.png`*<br/>OLED 纯黑顶层画布 · 动态折叠等待树 · 底部慢任务耗时轴 | <!-- <img src="./docs/assets/webui-compat.png" width="260" alt="MD3 WebUI 兼容性检测看板" /> --><br/>*`docs/assets/webui-compat.png`*<br/>13 项系统/内核/机型探针评估 · 一键复制诊断报告 | <!-- <img src="./docs/assets/webui-themes.png" width="260" alt="MD3 WebUI 主题与画布参数调优" /> --><br/>*`docs/assets/webui-themes.png`*<br/>莫奈动态壁纸取色 · 挖孔安全边距 · 免重启全屏回放 |
 
 ---
 
@@ -74,11 +88,22 @@ flowchart LR
 
 ---
 
-## 三档运行版本与特性依赖说明
+## 兼容性矩阵与三档运行规格
 
-当前版本（`v0.2.3`）已在 **Android 10、12、13、16、17（SDK 29–37，含 OnePlus 13 ColorOS 16、HyperOS 4.0、16KB 页大小镜像及 AndVM 虚拟化容器环境）** 完成实机与虚拟环境验证，提供 **`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86` 与 `universal` 全架构刷入包**，开箱兼容 **Android 10 – Android 17（SDK 29–37）** 的不同时代处理器与 **KernelSU / BakaSU / SukiSU / APatch / Magisk** 环境。
+已在 **Android 10、12、13、16、17（SDK 29–37，含 OnePlus 13 ColorOS 16、HyperOS 4.0、16KB 页大小镜像及 AndVM 虚拟化容器环境）** 完成实机与虚拟环境验证。
 
-### 1. 自动评估的三档运行规格
+### 1. 环境支持矩阵（Support Matrix）
+
+| 维度 | 支持范围 | 兼容细节与说明 |
+| :--- | :--- | :--- |
+| **Android 版本** | **Android 10 – Android 17**（API `29` – `37`） | Android 13–17 采用 `BLASTBufferQueue`（含 Android 17 两步初始化兼容）；Android 10–12 自动回退至传统 `Surface` 图层 |
+| **处理器架构** | `arm64-v8a` · `armeabi-v7a` · `x86_64` · `x86` | Release 同时提供各 ABI 独立精简包与 `universal` 四合一通用包，自动匹配 64/32 位 `app_process` |
+| **内存页大小** | `4KB` 与 `16KB`（`ps16k`） | `arm64-v8a` 与 `x86_64` 二进制默认启用 `16KB`（`0x4000`）ELF 段对齐链接，原生兼容 Android 15–17 大页内核 |
+| **Root 方案** | **KernelSU**（含 Next / BakaSU / SukiSU）· **APatch** · **Magisk**（Official / Alpha / Kitsune） | 全程采用 `skip_mount` 免挂载与 SELinux `Enforcing` 零策略污染设计 |
+| **WebUI 容器** | KernelSU 系 / APatch 内置 WebUI · **MMRL** · **KsuWebUIStandalone** | Magisk 用户安装开源 WebUI 独立宿主或 MMRL 即可同样使用完整 MD3 莫奈配置界面 |
+| **核心运行依赖** | `SurfaceFlinger` + `app_process` + `getprop` | 硬性依赖仅需基础 Android 图形框架；若内核禁用 `/dev/kmsg` 或裁剪 `logd`，自动降级至基础版运行 |
+
+### 2. 自动评估的三档运行规格
 
 | 运行版本 | 判定条件 | 画面与功能表现 |
 | :--- | :--- | :--- |
@@ -86,7 +111,7 @@ flowchart LR
 | **进阶版（Advanced Edition）** | 具备 `/dev/kmsg` 或 `logcat -v monotonic` 至少一路实时日志流，但部分内核/阶段探针未开启（或在 WebUI 中手动关闭了厂商探针） | 缺失探针自动无感隐藏，依靠通用内核/框架日志与 `ro.boottime.*` 渲染可用的服务等待树、异常面板与慢任务时间轴 |
 | **基础版（Basic Edition）** | 内核关闭了 `CONFIG_PRINTK`（或 `printk.devkmsg=off`）**且** ROM 禁用了 `logd` 日志流（或在 WebUI 手动指定基础版） | 最基础结构化展示：呈现顶部设备/ROM/内核信息栏、`ro.boottime.*` 核心守护进程启动时间轴、基础阶段切换与进桌面平滑淡出 |
 
-### 2. 自编译内核推荐配置清单（`defconfig` Checklist）
+### 3. 自编译内核推荐配置清单（`defconfig` Checklist）
 
 如果你为设备自行编译内核并希望解锁 **完整版** 全部监控细节，请确保开启以下配置：
 
@@ -141,13 +166,14 @@ CONFIG_MODVERSIONS=y
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\build-android-module.ps1
   ```
-- **Linux 环境**：
-  先使用 `javac` 与 `d8` 生成 `target/surface-host/bootvine-surface.jar`，随后运行：
+- **Linux / CI 环境**：
+  运行辅助脚本自动拉取开源字体并编译 `SurfaceHost` DEX，随后执行全架构构建与打包：
   ```bash
+  bash ./scripts/prepare-ci-assets.sh
   bash ./scripts/build-android-module.sh
   ```
 
-构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 编译，并在 `dist/` 输出各架构独立包与 `bootvine-android-v0.2.3-universal.zip` 四合一通用刷入包及 `.sha256` 校验文件。
+构建流水线会依次执行 `SurfaceHost` DEX 编译、`cargo clippy -- -D warnings` 零警告静态门禁、全量单元测试、四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 编译，并在 `dist/` 输出各架构独立包与 `universal.zip` 四合一通用刷入包及 SHA-256 校验文件。
 
 ---
 
@@ -206,6 +232,35 @@ CONFIG_MODVERSIONS=y
      ```bash
      adb shell su -c "cat /dev/bootvine.log"
      ```
+
+---
+
+## 卡开机救砖与卸载恢复指南
+
+本模块采用 **`skip_mount` 纯免挂载设计**（不挂载或修改 `/system`、`/vendor`、`/product` 任何分区文件，也不注入持久 SELinux 策略），且守护进程内置 `sf-wait-seconds`（默认 35 秒）与 `max-live-seconds`（默认 90 秒）硬超时自动退出保护。万一在极端魔改 ROM 或测试分支上遇到开机黑屏、图层未正常销毁或卡第一屏，可任选以下方式无损恢复：
+
+1. **方式一：按键进入 Android 安全模式自动停用（无需电脑，首选）**
+   - 长按电源键强制重启，在亮屏进入第一屏/开机阶段时**长按或连续点按【音量-】键**直至进入系统 **安全模式（Safe Mode）**；
+   - KernelSU / APatch / Magisk 检测到安全模式会自动为所有模块写入 `disable` 停用标记并跳过 `post-fs-data.sh`；
+   - 进入桌面后打开 Root 管理器，保持模块关闭或直接卸载，再次正常重启即可。
+2. **方式二：早期 ADB 命令行一键停用（支持提取日志与保留配置）**
+   - 若设备已开启 USB 调试且电脑已授权，可在手机刚重启亮屏时连接电脑执行：
+     ```bash
+     # （可选）停用前先导出内存诊断日志以便提交 Issue
+     adb wait-for-device shell su -c "cat /dev/bootvine.log" > bootvine.log
+
+     # 方案 A：创建 disable 标记立即停用模块并结束画布进程（保留已安装的模块与配置）
+     adb wait-for-device shell su -c "touch /data/adb/modules/bootvine/disable && pkill -f bootvine"
+
+     # 方案 B：仅关闭冷启动自启（后续进桌面仍可通过 WebUI / Action 手动预览调试）
+     adb wait-for-device shell su -c "sed -i 's/enabled-on-boot = true/enabled-on-boot = false/' /data/adb/modules/bootvine/config.toml && pkill -f bootvine"
+     ```
+3. **方式三：通过自定义 Recovery（TWRP / OrangeFox）或管理器救砖保护移除**
+   - 重启进入 TWRP / OrangeFox 并解密 `/data` 分区后，在「高级 -> 文件管理」或终端中删除 `/data/adb/modules/bootvine` 目录（或在该目录下新建空文件 `disable`）；
+   - 使用 KernelSU 系方案的用户若开启了内置 `bootloop` 防护，连续强制重启达到阈值后也会自动停用模块。
+4. **常规卸载与零残留说明**
+   - 日常卸载只需在 Root 管理器模块卡片点击 **卸载（Uninstall）** 并重启设备；
+   - 模块所有配置文件均收敛于 `/data/adb/modules/bootvine/` 目录内，运行期日志仅写入内存文件系统 `/dev/bootvine.log`，卸载重启后 `/data` 分区**零残留文件**。
 
 ---
 

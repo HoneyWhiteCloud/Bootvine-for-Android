@@ -17,9 +17,10 @@ use bootvine_android::{
     android_config::FullAndroidConfig,
     android_vocabulary::android_vocabulary,
     boot_events::{
-        AndroidEvent, extract_boot_origin_with_options, parse_boot_kpi_line, parse_bootprof_line,
-        parse_boottime_properties, parse_kmsg_or_dmesg_line, parse_monotonic_logcat_line,
-        parse_phoenix_line, parse_wallclock_logcat_lines,
+        AndroidEvent, decode_utf8_lines, extract_boot_origin_with_options, parse_boot_kpi_line,
+        parse_bootprof_line, parse_boottime_properties, parse_kmsg_or_dmesg_line,
+        parse_monotonic_logcat_line, parse_phoenix_line, parse_wallclock_logcat_lines,
+        supplement_props_from_partitions,
     },
     compat_probe::{
         BootvineTier, UiLang, format_human_report, format_json_report,
@@ -507,10 +508,7 @@ fn run_command_stdout(program: &str, args: &[&str]) -> String {
     Command::new(program)
         .args(args)
         .output()
-        .map_or_else(
-            |_| String::new(),
-            |out| String::from_utf8(out.stdout).unwrap_or_default(),
-        )
+        .map_or_else(|_| String::new(), |out| decode_utf8_lines(&out.stdout))
 }
 
 fn discover_enabled_ksu_modules(modules_root: &Path) -> Vec<AndroidEvent> {
@@ -779,7 +777,8 @@ fn glyphs_for(nerd_icons: bool) -> Glyphs {
 
 fn read_origin_from_system(props_text: &str, cfg: &FullAndroidConfig) -> BootOrigin {
     let uname = run_command_stdout("/system/bin/uname", &["-r"]);
-    extract_boot_origin_with_options(props_text, uname.trim(), &cfg.android.origin)
+    let effective_props = supplement_props_from_partitions(props_text);
+    extract_boot_origin_with_options(&effective_props, uname.trim(), &cfg.android.origin)
 }
 
 fn poll_incremental_file(
@@ -1189,8 +1188,14 @@ fn collect_recorded_boot_events(
             root_prefix.join(rel)
         }
     };
-    let props_text = fs::read_to_string(joined("props.txt"))
-        .unwrap_or_else(|_| run_command_stdout("/system/bin/getprop", &[]));
+    let props_text = fs::read_to_string(joined("props.txt")).unwrap_or_else(|_| {
+        let raw = run_command_stdout("/system/bin/getprop", &[]);
+        if root_prefix == Path::new("/") {
+            supplement_props_from_partitions(&raw)
+        } else {
+            raw
+        }
+    });
     let uname_text = fs::read_to_string(joined("uname.txt"))
         .unwrap_or_else(|_| run_command_stdout("/system/bin/uname", &["-r"]));
     let origin =
@@ -1429,8 +1434,14 @@ fn main() -> ExitCode {
         RunMode::ProbeJson => {
             let report = probe_live_compatibility_with_lang(&module_dir, &config, explicit_lang);
             let mut stdout = io::stdout();
-            let _ = write!(stdout, "{}", format_json_report(&report, &config));
-            ExitCode::SUCCESS
+            let output = format_json_report(&report, &config);
+            match stdout.write_all(output.as_bytes()).and_then(|()| stdout.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("[bootvine] probe-json: {err}");
+                    ExitCode::FAILURE
+                }
+            }
         }
     }
 }

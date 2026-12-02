@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{fmt::Write as _, fs, str::from_utf8, time::Duration};
 
 use bootvine_screen::boot_model::boot_origin::BootOrigin;
 
@@ -665,6 +665,165 @@ pub fn parse_boottime_properties(props_text: &str, max_boot_window: Duration) ->
         .collect()
 }
 
+const SYSTEM_BUILD_PROP_PATHS: &[&str] = &["/system/build.prop", "/system/etc/build.prop"];
+
+const PARTITION_BUILD_PROP_PATHS: &[&str] = &[
+    "/system/build.prop",
+    "/system/etc/build.prop",
+    "/system_ext/etc/build.prop",
+    "/product/etc/build.prop",
+    "/mi_ext/etc/build.prop",
+    "/odm/etc/build.prop",
+    "/vendor/build.prop",
+];
+
+#[must_use]
+pub fn decode_utf8_lines(bytes: &[u8]) -> String {
+    if let Ok(valid) = from_utf8(bytes) {
+        return valid.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for raw_line in bytes.split(|&b| b == b'\n') {
+        if let Ok(valid_line) = from_utf8(raw_line) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(valid_line);
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn format_build_prop_as_getprop(build_prop_text: &str) -> String {
+    let mut out = String::new();
+    for line in build_prop_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "[{key}]: [{val}]");
+    }
+    out
+}
+
+#[must_use]
+pub fn read_system_build_prop_sdk() -> Option<String> {
+    let mut fallback_build_sdk = None;
+    for path in SYSTEM_BUILD_PROP_PATHS {
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        let content = decode_utf8_lines(&bytes);
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            if key == "ro.system.build.version.sdk" {
+                return Some(val.to_owned());
+            }
+            if key == "ro.build.version.sdk" && fallback_build_sdk.is_none() {
+                fallback_build_sdk = Some(val.to_owned());
+            }
+        }
+    }
+    fallback_build_sdk
+}
+
+fn is_placeholder_model(val: &str) -> bool {
+    val.eq_ignore_ascii_case("android") || val.eq_ignore_ascii_case("unknown")
+}
+
+#[must_use]
+pub fn is_masked_or_incomplete_getprop(props_text: &str) -> bool {
+    if props_text.trim().is_empty() {
+        return true;
+    }
+    let mut sdk = None;
+    let mut model = None;
+    let mut market = None;
+    for line in props_text.lines() {
+        let Some((k, v)) = line.trim().split_once("]: [") else {
+            continue;
+        };
+        let key = k.strip_prefix('[').unwrap_or(k);
+        let val = v.strip_suffix(']').unwrap_or(v).trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "ro.build.version.sdk" => sdk = val.parse::<u32>().ok(),
+            "ro.product.model" if !is_placeholder_model(val) => model = Some(val),
+            "ro.product.marketname" if !is_placeholder_model(val) => market = Some(val),
+            _ => {}
+        }
+    }
+    sdk.is_none_or(|n| n < 29) || (model.is_none() && market.is_none())
+}
+
+#[must_use]
+pub fn merge_unmasked_build_props(props_text: &str, build_prop_dump: &str) -> String {
+    if build_prop_dump.trim().is_empty() {
+        return props_text.to_owned();
+    }
+    let mut merged = String::with_capacity(build_prop_dump.len() + props_text.len() + 2);
+    merged.push_str(build_prop_dump);
+    if !merged.ends_with('\n') {
+        merged.push('\n');
+    }
+    for line in props_text.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once("]: [") {
+            let key = k.strip_prefix('[').unwrap_or(k);
+            let val = v.strip_suffix(']').unwrap_or(v).trim();
+            // Skip HyperOS privacy-masking / anti-tracking placeholder properties
+            // so real partition build.prop values placed earlier stay authoritative.
+            if (key == "ro.build.version.sdk" && val == "21")
+                || (key == "ro.build.version.release" && val == "6.0.1")
+                || ((key == "ro.product.model" || key == "ro.product.marketname")
+                    && is_placeholder_model(val))
+            {
+                continue;
+            }
+        }
+        merged.push_str(line);
+        merged.push('\n');
+    }
+    merged
+}
+
+#[must_use]
+pub fn supplement_props_from_partitions(props_text: &str) -> String {
+    if !is_masked_or_incomplete_getprop(props_text) {
+        return props_text.to_owned();
+    }
+    let mut dump = String::new();
+    for path in PARTITION_BUILD_PROP_PATHS {
+        if let Ok(bytes) = fs::read(path) {
+            let content = decode_utf8_lines(&bytes);
+            dump.push_str(&format_build_prop_as_getprop(&content));
+        }
+    }
+    merge_unmasked_build_props(props_text, &dump)
+}
+
 #[derive(Default)]
 struct ParsedOriginProps {
     model: Option<String>,
@@ -693,19 +852,49 @@ fn collect_origin_props(props_text: &str) -> ParsedOriginProps {
             continue;
         }
         match key {
-            "ro.product.model" => out.model = Some(value.to_owned()),
+            "ro.product.model" if !is_placeholder_model(value) => {
+                out.model = Some(value.to_owned());
+            }
+            "ro.product.odm.model"
+            | "ro.product.product.model"
+            | "ro.product.vendor.model"
+            | "ro.product.system.model"
+                if out.model.is_none() && !is_placeholder_model(value) =>
+            {
+                out.model = Some(value.to_owned());
+            }
             "ro.product.marketname"
+            | "ro.product.odm.marketname"
+            | "ro.product.product.marketname"
+            | "ro.product.vendor.marketname"
+            | "ro.product.system.marketname"
             | "ro.vendor.oplus.market.name"
             | "ro.config.marketing_name"
             | "ro.vivo.market.name"
-                if out.market_name.is_none() =>
+                if out.market_name.is_none() && !is_placeholder_model(value) =>
             {
                 out.market_name = Some(value.to_owned());
             }
-            "ro.product.brand" => out.brand = Some(value.to_owned()),
+            "ro.product.brand" if !is_placeholder_model(value) => {
+                out.brand = Some(value.to_owned());
+            }
+            "ro.product.odm.brand"
+            | "ro.product.product.brand"
+            | "ro.product.vendor.brand"
+            | "ro.product.system.brand"
+                if out.brand.is_none() && !is_placeholder_model(value) =>
+            {
+                out.brand = Some(value.to_owned());
+            }
             "ro.build.display.id" => out.display_id = Some(value.to_owned()),
             "ro.build.version.release" => out.android_release = Some(value.to_owned()),
+            "ro.system.build.version.release" if out.android_release.is_none() => {
+                out.android_release = Some(value.to_owned());
+            }
             "ro.mi.os.version.name" => out.hyperos_name = Some(value.to_owned()),
+            "ro.mi.os.version.incremental" if out.hyperos_name.is_none() => {
+                out.hyperos_name = Some(value.to_owned());
+            }
             "ro.miui.ui.version.name" => out.miui_name = Some(value.to_owned()),
             "ro.vivo.os.build.display.id" => out.vivo_os_display = Some(value.to_owned()),
             "ro.build.version.oneui" => out.oneui_ver = Some(value.to_owned()),
@@ -995,6 +1184,26 @@ mod tests {
         assert_eq!(
             mi_origin.system.as_deref(),
             Some("Xiaomi HyperOS OS2.0.102.0.VOBCNXM")
+        );
+    }
+
+    #[test]
+    fn recovers_origin_when_hyperos_masks_getprop_and_preserves_valid_utf8_lines() {
+        let masked_getprop =
+            "[ro.product.model]: [Android]\n[ro.build.version.release]: [6.0.1]\n[ro.build.version.sdk]: [21]\n";
+        assert!(is_masked_or_incomplete_getprop(masked_getprop));
+
+        let raw_build_prop = "# Partition props\nro.system.build.version.sdk=37\nro.system.build.version.release=17\nro.product.odm.brand=Xiaomi\nro.product.odm.model=2410DPN6CC\nro.product.odm.marketname=Xiaomi 15 Pro\nro.mi.os.version.name=OS4.0.4.0\n";
+        let converted = format_build_prop_as_getprop(raw_build_prop);
+        let merged = merge_unmasked_build_props(masked_getprop, &converted);
+        let origin = extract_boot_origin(&merged, "6.6.118-android15");
+        assert_eq!(origin.host, "Xiaomi 15 Pro (2410DPN6CC)");
+        assert_eq!(origin.system.as_deref(), Some("Xiaomi HyperOS OS4.0.4.0"));
+
+        let mixed_bytes = b"[ro.good.one]: [ok]\n[ro.bad]: [\xff\xfe]\n[ro.good.two]: [37]";
+        assert_eq!(
+            decode_utf8_lines(mixed_bytes),
+            "[ro.good.one]: [ok]\n[ro.good.two]: [37]"
         );
     }
 }

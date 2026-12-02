@@ -3,6 +3,7 @@ name: Sync KernelSU update.json
 on:
   release:
     types: [published, edited]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -14,7 +15,10 @@ concurrency:
 
 jobs:
   sync-update-json:
-    if: github.event_name == 'workflow_dispatch' || (!github.event.release.draft && !github.event.release.prerelease)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_call' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main branch
@@ -22,6 +26,9 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          # Optional: configure secret RELEASE_SYNC_TOKEN (PAT or GitHub App token added
+          # to main branch Ruleset bypass list) when strict PR-only rulesets are enabled.
+          token: ${{ secrets.RELEASE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Sync update.json and CHANGELOG.md from latest GitHub Release
         env:
@@ -156,4 +163,7 @@ jobs:
           git add update.json CHANGELOG.md
           git commit -m "chore(release): sync update.json for ${VERSION} [skip ci]"
           git pull --rebase -X theirs origin main
-          git push origin HEAD:main
+          if ! git push origin HEAD:main; then
+            echo "::warning::Direct push to 'main' was blocked by Branch Rulesets. Configure RELEASE_SYNC_TOKEN in Secrets (added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md."
+            exit 0
+          fi

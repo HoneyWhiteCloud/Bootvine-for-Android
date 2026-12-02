@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  ANDROID_NDK_VERSION: "28.2.13676358"
+  ANDROID_PLATFORM_VERSION: "android-36"
+  ANDROID_BUILD_TOOLS_VERSION: "36.0.0"
+  NERD_FONTS_VERSION: "v3.3.0"
+
+jobs:
+  # ============================================================================
+  # Job 1: Shell / Line-Ending Audit, Rust Clippy Pedantic Gate & Unit Tests
+  # ============================================================================
+  lint-and-test:
+    name: Static Checks & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify LF line endings on shell & module scripts
+        run: |
+          echo "Checking shell scripts and module metadata for CRLF (\r)..."
+          if grep -rn $'\r' \
+            scripts/*.sh \
+            packaging/ksu-module/*.sh \
+            packaging/ksu-module/module.prop \
+            packaging/ksu-module/config.toml \
+            packaging/ksu-module/META-INF/com/google/android/update-binary \
+            packaging/ksu-module/META-INF/com/google/android/updater-script; then
+            echo "::error::CRLF line endings detected in Android/Linux scripts! Please convert to LF."
+            exit 1
+          fi
+
+      - name: Run ShellCheck on build & Root module scripts
+        run: |
+          shellcheck --version
+          # Build scripts use standard Bash
+          shellcheck --shell=bash --severity=warning scripts/*.sh
+          # Root module scripts run inside BusyBox ash / Android mksh with Magisk installer globals
+          shellcheck --shell=sh --severity=warning \
+            -e SC1091,SC2018,SC2019,SC2034,SC2148,SC2153,SC2154,SC2155,SC3043 \
+            packaging/ksu-module/*.sh \
+            packaging/ksu-module/META-INF/com/google/android/update-binary
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "host-lint"
+
+      - name: Check Rust formatting (advisory)
+        run: |
+          if ! cargo fmt --all -- --check; then
+            echo "::warning::Rust formatting differs from rustfmt defaults (run 'cargo fmt --all' locally)."
+          fi
+
+      - name: Run Cargo Clippy (strict workspace lints, zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+  # ============================================================================
+  # Job 2: Multi-ABI Android NDK Cross-Compilation & Module Packaging Smoke Test
+  # ============================================================================
+  build-android:
+    name: Android Cross-Compile & Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, Build-Tools & NDK ${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+
+          PACKAGES=()
+          [ -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}" ] || PACKAGES+=("platforms;${ANDROID_PLATFORM_VERSION}")
+          [ -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS_VERSION}" ] || PACKAGES+=("build-tools;${ANDROID_BUILD_TOOLS_VERSION}")
+          [ -d "$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" ] || PACKAGES+=("ndk;${ANDROID_NDK_VERSION}")
+
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK components: ${PACKAGES[*]}"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" --install "${PACKAGES[@]}"
+          fi
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Rust Android targets
+        run: |
+          rustup show active-toolchain
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android
+
+      - name: Cache Cargo cross-compilation artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "android-multi-abi"
+
+      - name: Cache Nerd Font asset
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bootvine-fonts
+          key: nerd-font-jetbrainsmono-${{ env.NERD_FONTS_VERSION }}
+
+      - name: Prepare Nerd Font & compile SurfaceHost DEX jar
+        run: bash ./scripts/prepare-ci-assets.sh
+
+      - name: Build multi-ABI binaries & flashable KSU/Magisk module ZIPs
+        run: bash ./scripts/build-android-module.sh
+
+      - name: Verify ELF binaries, 16KB page alignment & ZIP layout
+        run: |
+          READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          for target in aarch64-linux-android x86_64-linux-android; do
+            bin_path="target/$target/release/bootvine-android"
+            echo "Inspecting 64-bit binary $bin_path for 16KB (0x4000) page alignment..."
+            if ! "$READELF" -l "$bin_path" | grep -E 'LOAD.*0x0*4000[[:space:]]*$'; then
+              echo "::error::$bin_path is missing 16KB (0x4000) LOAD segment alignment!"
+              "$READELF" -l "$bin_path"
+              exit 1
+            fi
+          done
+
+          VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
+          for suffix in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+            zip_file="dist/bootvine-android-${VERSION}-${suffix}.zip"
+            [ -s "$zip_file" ] || { echo "::error::Missing package: $zip_file"; exit 1; }
+            unzip -t "$zip_file" >/dev/null
+            for entry in module.prop config.toml customize.sh post-fs-data.sh action.sh bin/bootvine-surface.jar fonts/bootvine-mono.ttf webroot/index.html; do
+              unzip -l "$zip_file" "$entry" >/dev/null || { echo "::error::$zip_file missing $entry"; exit 1; }
+            done
+          done
+
+          (cd dist && sha256sum bootvine-android-*.zip > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Upload CI module artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootvine-module-ci-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          retention-days: 7

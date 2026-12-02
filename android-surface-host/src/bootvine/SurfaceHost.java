@@ -19,6 +19,7 @@ import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -718,6 +719,44 @@ public final class SurfaceHost {
         return null;
     }
 
+    private static int resolveEffectiveSdkInt() {
+        int sdk = android.os.Build.VERSION.SDK_INT;
+        String[] paths = new String[]{"/system/build.prop", "/system/etc/build.prop"};
+        int fallbackBuildSdk = 0;
+        for (String path : paths) {
+            File f = new File(path);
+            if (!f.isFile() || !f.canRead()) {
+                continue;
+            }
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                        continue;
+                    }
+                    int eq = trimmed.indexOf('=');
+                    if (eq <= 0) {
+                        continue;
+                    }
+                    String key = trimmed.substring(0, eq).trim();
+                    String val = trimmed.substring(eq + 1).trim();
+                    if ("ro.system.build.version.sdk".equals(key)) {
+                        int parsed = Integer.parseInt(val);
+                        if (parsed > sdk) {
+                            return parsed;
+                        }
+                    } else if ("ro.build.version.sdk".equals(key) && fallbackBuildSdk == 0) {
+                        fallbackBuildSdk = Integer.parseInt(val);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return Math.max(sdk, fallbackBuildSdk);
+    }
+
     private static OverlayResources createTopOverlay(int width, int height, boolean isOpaque) throws Exception {
         SurfaceControl.Builder builder = new SurfaceControl.Builder()
                 .setName("BootvineOverlay");
@@ -732,7 +771,7 @@ public final class SurfaceHost {
         Constructor<?> bbqTwoArgCtor = null;
         Method bbqUpdateMethod = null;
         Method bbqCreateSurfaceMethod = null;
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
+        if (resolveEffectiveSdkInt() >= 31) {
             try {
                 findMethod(builder.getClass(), "setBLASTLayer");
                 bbqClass = Class.forName("android.graphics.BLASTBufferQueue");

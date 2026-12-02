@@ -4,7 +4,6 @@ use std::{
     fs,
     path::Path,
     process::Command,
-    str::from_utf8,
     time::Duration,
 };
 
@@ -12,7 +11,10 @@ use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
     android_config::{EditionMode, FullAndroidConfig},
-    boot_events::{extract_boot_origin, has_kernel_timestamp, parse_boottime_properties},
+    boot_events::{
+        decode_utf8_lines, extract_boot_origin, has_kernel_timestamp, parse_boottime_properties,
+        read_system_build_prop_sdk, supplement_props_from_partitions,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +129,7 @@ pub struct SystemMetadata {
     pub detected_lang: String,
     pub arch: String,
     pub sdk_int: u32,
+    pub sdk_diagnostics: String,
     pub android_release: String,
     pub host_label: String,
     pub rom_label: String,
@@ -181,7 +184,52 @@ fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
     if !out.status.success() && out.stdout.is_empty() {
         return None;
     }
-    from_utf8(&out.stdout).ok().map(str::to_owned)
+    Some(decode_utf8_lines(&out.stdout))
+}
+
+struct SdkReadings<'a> {
+    installer: Option<&'a str>,
+    build_prop: Option<&'a str>,
+    system: Option<&'a str>,
+    build: Option<&'a str>,
+    dump: Option<&'a str>,
+}
+
+fn resolve_sdk(inp: &SdkReadings<'_>) -> (u32, String) {
+    let readings = [
+        ("installer_api", inp.installer),
+        ("system_build_prop", inp.build_prop),
+        ("ro.system.build.version.sdk", inp.system),
+        ("ro.build.version.sdk", inp.build),
+        ("getprop_dump_sdk", inp.dump),
+    ];
+    let mut preferred_supported = None;
+    let mut fallback_any = None;
+    let mut diagnostics = String::new();
+    for (source, raw) in readings {
+        let value = raw.unwrap_or_default().trim();
+        let parsed = value
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0 && !value.starts_with('+'));
+        let label = match parsed {
+            Some(level) => {
+                fallback_any.get_or_insert((level, source));
+                if level >= 29 {
+                    preferred_supported.get_or_insert((level, source));
+                }
+                value
+            }
+            None if value.is_empty() => "-",
+            None => "invalid",
+        };
+        let _ = write!(diagnostics, "{source}={label} ");
+    }
+    let (level, source) = preferred_supported
+        .or(fallback_any)
+        .unwrap_or((0, "unknown"));
+    let _ = write!(diagnostics, "source={source}");
+    (level, diagnostics)
 }
 
 fn lookup_prop(props_text: &str, key: &str) -> Option<String> {
@@ -469,10 +517,11 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
     let arch_ok = is_supported_android_arch(inp.arch);
     let sdk_ok = inp.sdk_int >= 29;
     let layer_tag = if inp.sdk_int >= 33 { "BLAST" } else { "Legacy" };
-    let sdk_detail = format!(
-        "Android {} (SDK {}, {layer_tag})",
-        inp.android_release, inp.sdk_int
-    );
+    let sdk_label = if inp.sdk_int == 0 {
+        tr(lang, "无法判定 SDK", "無法判定 SDK", "Cannot determine SDK").to_owned()
+    } else {
+        format!("SDK {} ({layer_tag})", inp.sdk_int)
+    };
 
     let app_process_ok = Path::new("/system/bin/app_process").exists();
     let services_jar_ok = Path::new("/system/framework/services.jar").exists();
@@ -497,10 +546,10 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
             id: "sdk_supported",
             category: FeatureCategory::System,
             name: tr(lang, "Android 图形 API", "Android 圖形 API", "Android Graphics API").to_owned(),
-            short_name: format!("SDK {} ({layer_tag})", inp.sdk_int),
+            short_name: sdk_label.clone(),
             supported: sdk_ok,
             required: true,
-            detail: sdk_detail,
+            detail: format!("Android {} ({sdk_label})", inp.android_release),
         },
         FeatureCheck {
             id: "surface_host_deps",
@@ -753,14 +802,35 @@ pub fn probe_live_compatibility_with_lang(
         .map_or_else(|| env::consts::ARCH.to_owned(), |s| s.trim().to_owned());
     let uname_r = run_cmd("/system/bin/uname", &["-r"])
         .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned());
-    let props_text = run_cmd("/system/bin/getprop", &[]).unwrap_or_default();
+    let raw_props = run_cmd("/system/bin/getprop", &[]).unwrap_or_default();
+    let props_text = supplement_props_from_partitions(&raw_props);
     let lang = detect_system_language(&props_text, explicit_lang);
     let origin = extract_boot_origin(&props_text, &uname_r);
 
-    let sdk_int = lookup_prop(&props_text, "ro.build.version.sdk")
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    let android_release = lookup_prop(&props_text, "ro.build.version.release")
+    let installer_sdk = env::var("BOOTVINE_INSTALLER_API").ok();
+    let build_prop_sdk = read_system_build_prop_sdk();
+    let system_sdk = run_cmd("/system/bin/getprop", &["ro.system.build.version.sdk"]);
+    let build_sdk = run_cmd("/system/bin/getprop", &["ro.build.version.sdk"]);
+    let dump_sdk = lookup_prop(&raw_props, "ro.build.version.sdk");
+    let (sdk_int, sdk_diagnostics) = resolve_sdk(&SdkReadings {
+        installer: installer_sdk.as_deref(),
+        build_prop: build_prop_sdk.as_deref(),
+        system: system_sdk.as_deref(),
+        build: build_sdk.as_deref(),
+        dump: dump_sdk.as_deref(),
+    });
+    let android_release = lookup_prop(&props_text, "ro.system.build.version.release")
+        .or_else(|| lookup_prop(&props_text, "ro.build.version.release"))
+        .or_else(|| {
+            run_cmd("/system/bin/getprop", &["ro.system.build.version.release"])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            run_cmd("/system/bin/getprop", &["ro.build.version.release"])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty() && (s != "6.0.1" || sdk_int < 29))
+        })
         .unwrap_or_else(|| "unknown".to_owned());
     let root_provider = detect_root_provider();
     let selinux_mode = detect_selinux_mode();
@@ -801,6 +871,7 @@ pub fn probe_live_compatibility_with_lang(
             detected_lang: lang.code().to_owned(),
             arch,
             sdk_int,
+            sdk_diagnostics,
             android_release,
             host_label: origin.host,
             rom_label: origin.system.unwrap_or_else(|| "Android".to_owned()),
@@ -869,8 +940,9 @@ pub fn format_human_report(report: &CompatReport) -> String {
         "{}: {} (SDK {})",
         tr(lang, "系统", "系統", "System"),
         report.meta.rom_label,
-        report.meta.sdk_int
+        if report.meta.sdk_int == 0 { "?".to_owned() } else { report.meta.sdk_int.to_string() }
     );
+    let _ = writeln!(out, "SDK: {}", report.meta.sdk_diagnostics);
     let _ = writeln!(
         out,
         "{}: {}",
@@ -946,10 +1018,20 @@ fn write_json_meta_and_checks(out: &mut String, report: &CompatReport) {
     out.push_str("  \"meta\": {\n");
     let _ = writeln!(
         out,
+        "    \"module_version\": \"v{}\",",
+        json_escape(env!("CARGO_PKG_VERSION"))
+    );
+    let _ = writeln!(
+        out,
         "    \"detected_lang\": \"{}\", \"arch\": \"{}\", \"sdk_int\": {},",
         json_escape(&m.detected_lang),
         json_escape(&m.arch),
         m.sdk_int
+    );
+    let _ = writeln!(
+        out,
+        "    \"sdk_diagnostics\": \"{}\",",
+        json_escape(&m.sdk_diagnostics)
     );
     let _ = writeln!(
         out,
@@ -1123,6 +1205,30 @@ fn format_json_string_array(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_sdk_preferring_supported_levels_over_masked_fallbacks() {
+        for (installer, build_prop, system, build, dump, level, source) in [
+            ("37", "37", "21", "21", "21", 37, "installer_api"),
+            ("21", "37", "21", "21", "21", 37, "system_build_prop"),
+            ("", "", "37", "21", "21", 37, "ro.system.build.version.sdk"),
+            ("invalid", "", "0", "29\n", "21", 29, "ro.build.version.sdk"),
+            ("", "", "", "", "29", 29, "getprop_dump_sdk"),
+            ("28", "28", "28", "28", "28", 28, "installer_api"),
+            ("", "27", "", "27", "", 27, "system_build_prop"),
+            ("0", "", "", "bad", "", 0, "unknown"),
+        ] {
+            let (sdk, log) = resolve_sdk(&SdkReadings {
+                installer: Some(installer),
+                build_prop: Some(build_prop),
+                system: Some(system),
+                build: Some(build),
+                dump: Some(dump),
+            });
+            assert_eq!(sdk, level);
+            assert!(log.ends_with(&format!("source={source}")));
+        }
+    }
 
     #[test]
     fn maps_locale_tags_to_simplified_traditional_and_english() {

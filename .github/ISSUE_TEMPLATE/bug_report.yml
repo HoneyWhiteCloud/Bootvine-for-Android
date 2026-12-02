@@ -1,0 +1,125 @@
+name: 🐛 Bug 反馈 / Bug Report
+description: 提交冷启动显示异常、刷入失败、多厂商探针不识别或 WebUI 问题 / Report boot display, installer, probe, or WebUI issues
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！为快速定位底层兼容性差异，请尽量完整填写下方环境信息。
+        > 💡 **快捷提示**：如果设备能正常开机，可直接打开模块 **WebUI -> 兼容性检测 -> 一键复制反馈报告** 粘贴到下方；若遇到卡开机问题，请先参考 [README 救砖与恢复指南](https://github.com/HoneyWhiteCloud/Bootvine-for-Android#卡开机救砖与卸载恢复指南) 禁用模块后再提取日志。
+
+  - type: input
+    id: module_version
+    attributes:
+      label: 模块版本与刷入包类型 / Module Version & Package
+      description: 请填写刷入的版本号及包名后缀（例如 universal 或 arm64-v8a）
+      placeholder: "v0.2.4 (bootvine-android-v0.2.4-universal.zip)"
+    validations:
+      required: true
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 设备型号与处理器 / Device Model & SoC
+      description: 手机/平板具体型号与芯片平台（若为模拟器/容器环境如 AndVM 也请注明）
+      placeholder: "OnePlus 13 (Snapdragon 8 Elite) / Redmi K70 (Dimensity / Snapdragon)"
+    validations:
+      required: true
+
+  - type: input
+    id: android_rom
+    attributes:
+      label: Android 版本与 ROM 系统 / Android & ROM Version
+      description: Android 大版本、SDK 级别及厂商系统版本号
+      placeholder: "Android 16 (SDK 36) / ColorOS 16.0.0.500"
+    validations:
+      required: true
+
+  - type: input
+    id: kernel_version
+    attributes:
+      label: 内核版本与页大小 / Kernel Version & Page Size
+      description: 可通过 uname -r 查看，若是自编译内核或 16KB 页大小镜像请特别注明
+      placeholder: "6.6.50-android15-8-gxxxx (4KB page size, 自编译 / 官方 GKI)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: root_solution
+    attributes:
+      label: Root 方案 / Root Solution
+      options:
+        - KernelSU
+        - KernelSU Next
+        - BakaSU
+        - SukiSU / SukiSU-Ultra
+        - APatch
+        - Magisk (Official)
+        - Magisk Alpha / Kitsune
+        - Other (请在下方版本号栏注明)
+    validations:
+      required: true
+
+  - type: input
+    id: manager_version
+    attributes:
+      label: Root 管理器版本（及 WebUI 宿主） / Manager Version
+      placeholder: "KernelSU v1.0.5 (12080) / WebUI X / MMRL"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: problem_scope
+    attributes:
+      label: 问题发生环节 / Affected Stage
+      options:
+        - 冷启动开机画布无显示 / 画面异常 (Cold-boot SurfaceHost)
+        - 卡开机 / 黑屏无法进桌面 (Boot hang / Black screen)
+        - 刷入预检报错 / 音量键无法确认 (customize.sh installer)
+        - 手动点击运行或预览异常 (Action / Live Preview)
+        - 多厂商探针未命中 / 运行档位降级异常 (Vendor Probes / Tier)
+        - MD3 WebUI 界面或保存配置异常 (WebUI)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps_to_reproduce
+    attributes:
+      label: 复现步骤与实际表现 / Steps to Reproduce & Actual Behavior
+      description: 请清晰描述操作步骤、画面表现（如花屏、字号突变、某阶段卡住等）及预期结果
+      placeholder: |
+        1. 在管理器刷入 universal 包并重启手机；
+        2. 开机第一阶段显示正常，进入第二阶段分辨率切换后……
+        3. 实际表现：……
+    validations:
+      required: true
+
+  - type: textarea
+    id: compat_report
+    attributes:
+      label: WebUI 兼容性报告（可选） / Compatibility Report
+      description: 可粘贴 WebUI「一键复制测试反馈报告」内容，或 `/data/adb/modules/bootvine/compat-report.json`
+      render: json
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志 / Diagnostic Logs (/dev/bootvine.log · dmesg · logcat)
+      description: |
+        请尽量附上日志（开机后未断电前执行 `adb shell su -c "cat /dev/bootvine.log"`；若刷入失败请附上管理器安装输出日志；若涉内核/画布崩溃可附 `dmesg | grep -iE "bootvine|surface"` 或 `logcat -d | grep -i bootvine`）
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Pre-submission Checklist
+      options:
+        - label: 我已检索现有 Issues，确认这不是重复提交的问题 / I have searched existing issues to avoid duplicates.
+          required: true
+        - label: 我已检查并隐去日志中的设备序列号等个人敏感信息 / I have redacted any sensitive personal info from logs.
+          required: true

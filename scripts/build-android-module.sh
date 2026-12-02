@@ -8,11 +8,13 @@ cd "$REPO_ROOT"
 
 VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
 if [ -z "$VERSION" ]; then
-  VERSION="v0.2.3"
+  echo "Missing module version" >&2
+  exit 1
 fi
 VERSION_CODE="$(grep -E '^versionCode=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
 if ! printf '%s' "$VERSION_CODE" | grep -Eq '^[0-9]+$'; then
-  VERSION_CODE="230"
+  echo "Invalid module versionCode" >&2
+  exit 1
 fi
 
 if [[ "$REPO_ROOT" == /mnt/* ]]; then
@@ -154,6 +156,13 @@ for f in \
   sed -i 's/\r$//' "$f"
 done
 
+if [ ! -s "packaging/ksu-module/fonts/bootvine-mono.ttf" ]; then
+  SKIP_SURFACE_HOST_BUILD=1 bash "$SCRIPT_DIR/prepare-ci-assets.sh"
+fi
+if [ ! -s "target/surface-host/bootvine-surface.jar" ]; then
+  ANDROID_SDK_ROOT="$SDK_ROOT" bash "$SCRIPT_DIR/prepare-ci-assets.sh"
+fi
+
 cp target/surface-host/bootvine-surface.jar "$STAGE_BASE/bin/bootvine-surface.jar"
 cp packaging/ksu-module/fonts/bootvine-mono.ttf "$STAGE_BASE/fonts/bootvine-mono.ttf"
 chmod 0755 "$STAGE_BASE/post-fs-data.sh" "$STAGE_BASE/action.sh" "$STAGE_BASE/customize.sh"
@@ -165,7 +174,7 @@ package_single_abi() {
   local ksu_arch="$2"
   local rust_target="$3"
   local pkg_stage
-  pkg_stage="$(mktemp -d /tmp/bootvine-pkg-${abi_suffix}.XXXXXX)"
+  pkg_stage="$(mktemp -d "/tmp/bootvine-pkg-${abi_suffix}.XXXXXX")"
 
   cp -a "$STAGE_BASE/." "$pkg_stage/"
   cp "$CARGO_TARGET_DIR/$rust_target/release/bootvine-android" "$pkg_stage/bin/bootvine-android"
@@ -209,12 +218,16 @@ package_universal() {
 }
 
 package_single_abi "arm64-v8a"   "arm64" "aarch64-linux-android"
+if [[ "${1:-}" == "--local-test" ]]; then
+  package_universal
+  exit 0
+fi
 package_single_abi "armeabi-v7a" "arm"   "armv7-linux-androideabi"
 package_single_abi "x86_64"      "x64"   "x86_64-linux-android"
 package_single_abi "x86"         "x86"   "i686-linux-android"
 package_universal
 
-cat > "$REPO_ROOT/update.json" <<EOF
+cat > "$REPO_ROOT/dist/update.json" <<EOF
 {
   "version": "${VERSION}",
   "versionCode": ${VERSION_CODE},
@@ -222,4 +235,6 @@ cat > "$REPO_ROOT/update.json" <<EOF
   "changelog": "https://raw.githubusercontent.com/HoneyWhiteCloud/Bootvine-for-Android/main/CHANGELOG.md"
 }
 EOF
-cp "$REPO_ROOT/update.json" "$REPO_ROOT/dist/update.json"
+if [[ "${1:-}" == "--sync-update-json" ]]; then
+  cp "$REPO_ROOT/dist/update.json" "$REPO_ROOT/update.json"
+fi

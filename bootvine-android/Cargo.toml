@@ -10,7 +10,7 @@ name = "bootvine-android"
 readme = "../README.md"
 repository = "https://codeberg.org/wvhulle/bootvine"
 rust-version = "1.91"
-version = "0.2.3"
+version = "0.2.4-rc.1"
 
 [lints]
 workspace = true
