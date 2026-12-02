@@ -1,12 +1,12 @@
 # Changelog / 更新日志
 
-## v0.2.4-rc.1
+## v0.2.4
 
 ### 修复与改进 / Bug Fixes & Improvements
-- **修复 HyperOS 4.0 / KernelSU-Next 等环境下因 `getprop` 隐私拦截返回 `Android 6.0.1 (SDK 21)` 导致刷入预检失败的问题（#5）**：新增多源 SDK 判定链（`BOOTVINE_INSTALLER_API`、直读 `/system/build.prop`、`ro.system.build.version.sdk`、`ro.build.version.sdk`）与 `sdk_diagnostics` 溯源日志，优先采信有效 `SDK >= 29` 读值；同时在 `boot_events` 与 `SurfaceHost` 补充 Treble 分区 `build.prop` 兜底及逐行 UTF-8 容错解码，恢复真实机型与 HyperOS 版本号展示并确保 `BLASTBufferQueue` 正常启用。
-- **加固安装器探针异常处理与 WebUI 诊断展示**：`customize.sh` 明确区分探针异常退出码与硬性依赖不足，采用临时文件校验后原子写入 `compat-report.json`；`probe-json` 补齐标准输出刷写校验与动态模块版本号同步，移除 WebUI 前端 `sdk_int || 36` 硬编码回退误判。
-- **工程化 CI/CD 流水线、仓库瘦身与文档体系完善**：将 `2.57 MB` Nerd Font 字体改为构建期按需拉取缓存（`prepare-ci-assets.sh`），新增多架构交叉编译与 `16KB` 页对齐门禁（`ci.yml`）、标签驱动自动发版与 `update.json` 回写工作流（`release.yml` / `sync-update-json.yml`）、Issue/PR 模板、项目治理指南（`docs/GOVERNANCE.md`）及卡开机救砖恢复文档。
-- **Installer Probe & CI/CD (EN)**: Resolved false `Android 6.0.1 (SDK 21)` pre-install failures under HyperOS privacy masking / KernelSU-Next (#5) via multi-source SDK & partition `build.prop` fallback, hardened `customize.sh` / `probe-json` error handling, slimmed tracked binary font assets via cached CI fetch, and added multi-ABI CI (`16KB` page-alignment verification) + automated tag-release workflows.
+- **修复 HyperOS 4.0 / KernelSU-Next 等环境下因 `getprop` 隐私拦截返回 `Android 6.0.1 (SDK 21)` 导致刷入预检失败的问题（#5）**：新增多源 SDK 判定链（`BOOTVINE_INSTALLER_API`、直读 `/system/build.prop`、`ro.system.build.version.sdk`、`ro.build.version.sdk`）与 `sdk_diagnostics` 溯源日志，优先采信有效 `SDK >= 29` 读值；同时按 `odm -> vendor -> product -> system` 优先级补齐 Treble 分区 `build.prop` 兜底与逐行 UTF-8 容错解码，过滤 `missi` / `qssi` 等共享镜像占位名并准确还原真实机型代号（如 `haotian`）与完整 HyperOS 版本号。
+- **加固安装器探针异常处理与 WebUI 诊断展示**：`customize.sh` 明确区分探针异常退出码与硬性依赖不足，采用临时文件校验后原子写入 `compat-report.json`；`probe-json` 补齐标准输出刷写校验与动态模块版本号同步，移除 WebUI 前端 `sdk_int || 36` 硬编码回退误判，并在 `SurfaceHost` 补齐 SDK 兜底。
+- **工程化 CI/CD 流水线、仓库瘦身与三语文档完善**：将 `2.57 MB` Nerd Font 字体改为构建期按需拉取缓存（`prepare-ci-assets.sh`），新增多架构交叉编译与 `16KB` 页对齐门禁（`ci.yml`）、标签驱动自动发版与 `update.json` 回写工作流（`release.yml` / `sync-update-json.yml`）、臺灣繁體中文说明（`README_TW.md`）、Issue/PR 模板、项目治理指南（`docs/GOVERNANCE.md`）及卡开机救砖恢复文档。
+- **Installer Probe & CI/CD (EN)**: Resolved false `Android 6.0.1 (SDK 21)` pre-install failures under HyperOS privacy masking / KernelSU-Next (#5) via multi-source SDK & hardware-first (`odm`/`vendor`) partition `build.prop` fallback (filtering shared-image placeholders like `missi`), hardened `customize.sh` / `probe-json` error handling, added Traditional Chinese (`README_TW.md`), and introduced multi-ABI CI (`16KB` alignment verification) + automated release workflows.
 
 ---
 

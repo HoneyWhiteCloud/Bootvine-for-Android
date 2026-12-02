@@ -667,14 +667,21 @@ pub fn parse_boottime_properties(props_text: &str, max_boot_window: Duration) ->
 
 const SYSTEM_BUILD_PROP_PATHS: &[&str] = &["/system/build.prop", "/system/etc/build.prop"];
 
+// Ordered from most hardware-specific to generic shared system image,
+// matching Android init's RO_PRODUCT_PROPS_DEFAULT_SOURCE_ORDER so ODM/vendor
+// identifiers win over shared GSI/MiSSI/QSSI/MSSI placeholders on /system.
 const PARTITION_BUILD_PROP_PATHS: &[&str] = &[
+    "/odm/etc/build.prop",
+    "/odm/build.prop",
+    "/my_manifest/build.prop",
+    "/my_product/build.prop",
+    "/vendor/etc/build.prop",
+    "/vendor/build.prop",
+    "/mi_ext/etc/build.prop",
+    "/product/etc/build.prop",
+    "/system_ext/etc/build.prop",
     "/system/build.prop",
     "/system/etc/build.prop",
-    "/system_ext/etc/build.prop",
-    "/product/etc/build.prop",
-    "/mi_ext/etc/build.prop",
-    "/odm/etc/build.prop",
-    "/vendor/build.prop",
 ];
 
 #[must_use]
@@ -747,8 +754,17 @@ pub fn read_system_build_prop_sdk() -> Option<String> {
     fallback_build_sdk
 }
 
-fn is_placeholder_model(val: &str) -> bool {
-    val.eq_ignore_ascii_case("android") || val.eq_ignore_ascii_case("unknown")
+fn is_placeholder_identifier(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "android" | "unknown" | "generic" | "mainline" | "missi" | "qssi" | "mssi" | "essi" | "ssi" | "gsi"
+    ) || lower.starts_with("missi_")
+        || lower.starts_with("qssi_")
+        || lower.starts_with("mssi_")
+        || lower.starts_with("essi_")
+        || lower.starts_with("gsi_")
+        || lower.starts_with("aosp_")
 }
 
 #[must_use]
@@ -770,8 +786,8 @@ pub fn is_masked_or_incomplete_getprop(props_text: &str) -> bool {
         }
         match key {
             "ro.build.version.sdk" => sdk = val.parse::<u32>().ok(),
-            "ro.product.model" if !is_placeholder_model(val) => model = Some(val),
-            "ro.product.marketname" if !is_placeholder_model(val) => market = Some(val),
+            "ro.product.model" if !is_placeholder_identifier(val) => model = Some(val),
+            "ro.product.marketname" if !is_placeholder_identifier(val) => market = Some(val),
             _ => {}
         }
     }
@@ -793,12 +809,14 @@ pub fn merge_unmasked_build_props(props_text: &str, build_prop_dump: &str) -> St
         if let Some((k, v)) = trimmed.split_once("]: [") {
             let key = k.strip_prefix('[').unwrap_or(k);
             let val = v.strip_suffix(']').unwrap_or(v).trim();
-            // Skip HyperOS privacy-masking / anti-tracking placeholder properties
+            // Skip HyperOS privacy-masking / shared-image placeholder properties
             // so real partition build.prop values placed earlier stay authoritative.
             if (key == "ro.build.version.sdk" && val == "21")
                 || (key == "ro.build.version.release" && val == "6.0.1")
-                || ((key == "ro.product.model" || key == "ro.product.marketname")
-                    && is_placeholder_model(val))
+                || ((key == "ro.product.model"
+                    || key == "ro.product.marketname"
+                    || key == "ro.product.device")
+                    && is_placeholder_identifier(val))
             {
                 continue;
             }
@@ -827,6 +845,7 @@ pub fn supplement_props_from_partitions(props_text: &str) -> String {
 #[derive(Default)]
 struct ParsedOriginProps {
     model: Option<String>,
+    device: Option<String>,
     market_name: Option<String>,
     brand: Option<String>,
     display_id: Option<String>,
@@ -852,47 +871,77 @@ fn collect_origin_props(props_text: &str) -> ParsedOriginProps {
             continue;
         }
         match key {
-            "ro.product.model" if !is_placeholder_model(value) => {
+            "ro.product.model" if !is_placeholder_identifier(value) => {
                 out.model = Some(value.to_owned());
             }
             "ro.product.odm.model"
-            | "ro.product.product.model"
+            | "ro.product.my_manifest.model"
             | "ro.product.vendor.model"
+            | "ro.product.product.model"
+            | "ro.product.system_ext.model"
             | "ro.product.system.model"
-                if out.model.is_none() && !is_placeholder_model(value) =>
+                if out.model.is_none() && !is_placeholder_identifier(value) =>
             {
                 out.model = Some(value.to_owned());
             }
+            "ro.product.device" if !is_placeholder_identifier(value) => {
+                out.device = Some(value.to_owned());
+            }
+            "ro.product.odm.device"
+            | "ro.product.my_manifest.device"
+            | "ro.product.vendor.device"
+            | "ro.product.product.device"
+            | "ro.product.system_ext.device"
+            | "ro.product.system.device"
+            | "ro.build.product"
+                if out.device.is_none() && !is_placeholder_identifier(value) =>
+            {
+                out.device = Some(value.to_owned());
+            }
             "ro.product.marketname"
             | "ro.product.odm.marketname"
-            | "ro.product.product.marketname"
+            | "ro.product.my_manifest.marketname"
             | "ro.product.vendor.marketname"
+            | "ro.product.product.marketname"
+            | "ro.product.system_ext.marketname"
             | "ro.product.system.marketname"
             | "ro.vendor.oplus.market.name"
             | "ro.config.marketing_name"
             | "ro.vivo.market.name"
-                if out.market_name.is_none() && !is_placeholder_model(value) =>
+                if out.market_name.is_none() && !is_placeholder_identifier(value) =>
             {
                 out.market_name = Some(value.to_owned());
             }
-            "ro.product.brand" if !is_placeholder_model(value) => {
+            "ro.product.brand" if !is_placeholder_identifier(value) => {
                 out.brand = Some(value.to_owned());
             }
             "ro.product.odm.brand"
-            | "ro.product.product.brand"
+            | "ro.product.my_manifest.brand"
             | "ro.product.vendor.brand"
+            | "ro.product.product.brand"
+            | "ro.product.system_ext.brand"
             | "ro.product.system.brand"
-                if out.brand.is_none() && !is_placeholder_model(value) =>
+                if out.brand.is_none() && !is_placeholder_identifier(value) =>
             {
                 out.brand = Some(value.to_owned());
             }
             "ro.build.display.id" => out.display_id = Some(value.to_owned()),
-            "ro.build.version.release" => out.android_release = Some(value.to_owned()),
-            "ro.system.build.version.release" if out.android_release.is_none() => {
+            "ro.system.build.version.release" => out.android_release = Some(value.to_owned()),
+            "ro.build.version.release" if out.android_release.is_none() => {
                 out.android_release = Some(value.to_owned());
             }
-            "ro.mi.os.version.name" => out.hyperos_name = Some(value.to_owned()),
-            "ro.mi.os.version.incremental" if out.hyperos_name.is_none() => {
+            "ro.mi.os.version.incremental"
+                if value.starts_with("OS")
+                    && out
+                        .hyperos_name
+                        .as_deref()
+                        .is_none_or(|cur| value.len() > cur.len()) =>
+            {
+                out.hyperos_name = Some(value.to_owned());
+            }
+            "ro.mi.os.version.name" | "ro.mi.os.version.incremental"
+                if out.hyperos_name.is_none() =>
+            {
                 out.hyperos_name = Some(value.to_owned());
             }
             "ro.miui.ui.version.name" => out.miui_name = Some(value.to_owned()),
@@ -915,23 +964,40 @@ fn format_friendly_host(p: &ParsedOriginProps) -> String {
     {
         return "OnePlus 13 (CPH2653)".to_owned();
     }
-    match (p.market_name.as_deref(), p.model.as_deref()) {
-        (Some(market), Some(model)) if !market.eq_ignore_ascii_case(model) => {
-            format!("{market} ({model})")
-        }
-        (Some(market), _) => market.to_owned(),
-        (None, Some(model)) => {
+    let is_mi_family = p.brand.as_deref().is_some_and(|b| {
+        b.eq_ignore_ascii_case("xiaomi")
+            || b.eq_ignore_ascii_case("redmi")
+            || b.eq_ignore_ascii_case("poco")
+    });
+    let distinct_from_market =
+        |cand: &str| p.market_name.as_deref().is_none_or(|mk| !mk.eq_ignore_ascii_case(cand));
+    let preferred_code = if is_mi_family {
+        p.device
+            .as_deref()
+            .filter(|d| distinct_from_market(d))
+            .or_else(|| p.model.as_deref().filter(|m| distinct_from_market(m)))
+    } else {
+        p.model
+            .as_deref()
+            .filter(|m| distinct_from_market(m))
+            .or_else(|| p.device.as_deref().filter(|d| distinct_from_market(d)))
+    };
+
+    match (p.market_name.as_deref(), preferred_code) {
+        (Some(market), Some(code)) => format!("{market} ({code})"),
+        (Some(market), None) => market.to_owned(),
+        (None, Some(code)) => {
             if let Some(brand) = p.brand.as_deref()
-                && !model.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase())
+                && !code.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase())
                 && !brand.eq_ignore_ascii_case("android")
             {
                 let mut chars = brand.chars();
                 let pretty_brand = chars.next().map_or_else(String::new, |first| {
                     format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
                 });
-                format!("{pretty_brand} {model}")
+                format!("{pretty_brand} {code}")
             } else {
-                model.to_owned()
+                code.to_owned()
             }
         }
         (None, None) => "Android".to_owned(),
@@ -1190,15 +1256,31 @@ mod tests {
     #[test]
     fn recovers_origin_when_hyperos_masks_getprop_and_preserves_valid_utf8_lines() {
         let masked_getprop =
-            "[ro.product.model]: [Android]\n[ro.build.version.release]: [6.0.1]\n[ro.build.version.sdk]: [21]\n";
+            "[ro.product.model]: [missi]\n[ro.product.device]: [missi]\n[ro.build.version.release]: [6.0.1]\n[ro.build.version.sdk]: [21]\n";
         assert!(is_masked_or_incomplete_getprop(masked_getprop));
 
-        let raw_build_prop = "# Partition props\nro.system.build.version.sdk=37\nro.system.build.version.release=17\nro.product.odm.brand=Xiaomi\nro.product.odm.model=2410DPN6CC\nro.product.odm.marketname=Xiaomi 15 Pro\nro.mi.os.version.name=OS4.0.4.0\n";
+        let raw_build_prop = concat!(
+            "# ODM hardware props\n",
+            "ro.product.odm.brand=Xiaomi\n",
+            "ro.product.odm.device=haotian\n",
+            "ro.product.odm.model=2410DPN6CC\n",
+            "ro.product.odm.marketname=Xiaomi 15 Pro\n",
+            "# MiSSI shared system props\n",
+            "ro.product.system.model=missi\n",
+            "ro.product.system.device=missi\n",
+            "ro.system.build.version.sdk=37\n",
+            "ro.system.build.version.release=17\n",
+            "ro.mi.os.version.name=OS4.0\n",
+            "ro.mi.os.version.incremental=OS4.0.4.0.WOBCNXM\n",
+        );
         let converted = format_build_prop_as_getprop(raw_build_prop);
         let merged = merge_unmasked_build_props(masked_getprop, &converted);
         let origin = extract_boot_origin(&merged, "6.6.118-android15");
-        assert_eq!(origin.host, "Xiaomi 15 Pro (2410DPN6CC)");
-        assert_eq!(origin.system.as_deref(), Some("Xiaomi HyperOS OS4.0.4.0"));
+        assert_eq!(origin.host, "Xiaomi 15 Pro (haotian)");
+        assert_eq!(
+            origin.system.as_deref(),
+            Some("Xiaomi HyperOS OS4.0.4.0.WOBCNXM")
+        );
 
         let mixed_bytes = b"[ro.good.one]: [ok]\n[ro.bad]: [\xff\xfe]\n[ro.good.two]: [37]";
         assert_eq!(
