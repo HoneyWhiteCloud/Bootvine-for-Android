@@ -151,19 +151,94 @@ jobs:
                   print(f"Prepended {version} release notes to CHANGELOG.md")
           PY
 
-      - name: Commit and push updated manifest
+      - name: Commit and push updated manifest (GitHub-signed via GraphQL API)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           if git diff --quiet -- update.json CHANGELOG.md; then
             echo "update.json and CHANGELOG.md are already up to date."
             exit 0
           fi
-          VERSION="$(python3 -c 'import json; print(json.load(open("update.json"))["version"])')"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add update.json CHANGELOG.md
-          git commit -m "chore(release): sync update.json for ${VERSION} [skip ci]"
-          git pull --rebase -X theirs origin main
-          if ! git push origin HEAD:main; then
-            echo "::warning::Direct push to 'main' was blocked by Branch Rulesets. Configure RELEASE_SYNC_TOKEN in Secrets (added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md."
-            exit 0
-          fi
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+
+          repo = os.environ["REPO"]
+          version = json.loads(pathlib.Path("update.json").read_text(encoding="utf-8"))["version"]
+
+          changed_files: list[dict[str, str]] = []
+          for rel_path in ("update.json", "CHANGELOG.md"):
+              res = subprocess.run(["git", "diff", "--quiet", "--", rel_path])
+              if res.returncode != 0:
+                  encoded = base64.b64encode(pathlib.Path(rel_path).read_bytes()).decode("ascii")
+                  changed_files.append({"path": rel_path, "contents": encoded})
+
+          if not changed_files:
+              print("No file diffs detected; skipping commit.")
+              sys.exit(0)
+
+          query = """
+          mutation($input: CreateCommitOnBranchInput!) {
+            createCommitOnBranch(input: $input) {
+              commit { oid url }
+            }
+          }
+          """
+
+          for attempt in (1, 2):
+              ref_raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/git/ref/heads/main"],
+                  text=True,
+              )
+              head_oid = json.loads(ref_raw)["object"]["sha"]
+              payload = {
+                  "query": query,
+                  "variables": {
+                      "input": {
+                          "branch": {
+                              "repositoryNameWithOwner": repo,
+                              "branchName": "main",
+                          },
+                          "message": {
+                              "headline": f"chore(release): sync update.json for {version} [skip ci]",
+                          },
+                          "fileChanges": {
+                              "additions": changed_files,
+                          },
+                          "expectedHeadOid": head_oid,
+                      }
+                  },
+              }
+
+              proc = subprocess.run(
+                  ["gh", "api", "graphql", "--input", "-"],
+                  input=json.dumps(payload),
+                  text=True,
+                  capture_output=True,
+              )
+              if proc.returncode == 0:
+                  resp = json.loads(proc.stdout or "{}")
+                  if not resp.get("errors"):
+                      commit_info = resp["data"]["createCommitOnBranch"]["commit"]
+                      print(f"Created verified commit {commit_info['oid']}: {commit_info['url']}")
+                      sys.exit(0)
+                  err_detail = json.dumps(resp["errors"], ensure_ascii=False)
+              else:
+                  err_detail = (proc.stderr or proc.stdout).strip()
+
+              if attempt == 1 and "expectedHeadOid" in err_detail:
+                  print(f"HEAD advanced concurrently, retrying once ({err_detail})...")
+                  continue
+
+              print(
+                  f"::warning::GraphQL commit to 'main' was blocked ({err_detail}). "
+                  "If PR-only branch rulesets are active, configure RELEASE_SYNC_TOKEN in Secrets "
+                  "(added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md."
+              )
+              sys.exit(0)
+          PY

@@ -31,9 +31,10 @@
 
 > [!IMPORTANT]
 > **Rulesets 与 `update.json` 自动回写的联动说明**：
-> 开启「要求 PR 合并」后，GitHub 默认的 `GITHUB_TOKEN` 直接推送 `main` 会被 Ruleset 拦截（[sync-update-json.yml](../.github/workflows/sync-update-json.yml) 已内置容错告警，不会导致发版失败）。若希望正式版发布后自动免审回写 `update.json`，请执行以下两步：
-> 1. 在上述 Ruleset 顶部的 **Bypass list** 点击 `Add bypass` -> 添加 **`Repository admin`**（模式设为 `Always allow`）；
-> 2. 在个人 **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens** 生成一枚仅限当前仓库 `Contents: Read and write` 权限的 Token，存入仓库 **Settings -> Secrets and variables -> Actions**，命名为 **`RELEASE_SYNC_TOKEN`**。
+> - **若仅开启「Require signed commits（要求签名提交）」**：[sync-update-json.yml](../.github/workflows/sync-update-json.yml) 已通过 GitHub GraphQL `createCommitOnBranch` 接口提交，由 GitHub 官方自动附上 `Verified` 签名，**使用默认 `GITHUB_TOKEN` 即可直接自动回写，无需额外配置 Token**。
+> - **若同时开启「Require a pull request before merging（强制要求 PR 合并）」**：默认 `GITHUB_TOKEN` 直接写 `main` 会被 PR 规则拦截；此时若仍希望正式版发布后自动免审回写 `update.json`，请执行以下两步：
+>   1. 在上述 Ruleset 顶部的 **Bypass list** 点击 `Add bypass` -> 添加 **`Repository admin`**（模式设为 `Always allow`）；
+>   2. 在个人 **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens** 生成一枚仅限当前仓库 `Contents: Read and write` 权限的 Token，存入仓库 **Settings -> Secrets and variables -> Actions**，命名为 **`RELEASE_SYNC_TOKEN`**。
 
 ---
 
