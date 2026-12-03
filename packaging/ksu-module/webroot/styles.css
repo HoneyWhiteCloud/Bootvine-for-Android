@@ -360,7 +360,7 @@ p {
 .md-main {
   max-width: 720px;
   margin: 0 auto;
-  padding: 12px 14px calc(156px + var(--inset-bottom));
+  padding: 12px 14px calc(100px + var(--inset-bottom));
 }
 
 .tab-view {

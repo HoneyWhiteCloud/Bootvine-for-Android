@@ -288,7 +288,17 @@ jobs:
                       flags=re.DOTALL,
                   ).strip()
                   tag_body_only = body
-                  tag_notes = f"{subj}\n\n{body}".strip() if body else subj
+                  is_generic_title = bool(
+                      re.fullmatch(
+                          rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(tag)}",
+                          subj,
+                          re.IGNORECASE,
+                      )
+                  )
+                  if body and is_generic_title:
+                      tag_notes = body
+                  else:
+                      tag_notes = f"{subj}\n\n{body}".strip() if body else subj
 
           # 2. Read matching section in CHANGELOG.md (if present)
           changelog_notes = ""
