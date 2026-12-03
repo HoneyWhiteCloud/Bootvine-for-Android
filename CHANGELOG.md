@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.2.6-rc.1
+
+### 新增特性与体验升级 / Highlights & UX Upgrades
+- **新增「莫奈取色（Monet Auto）」开机画布动态配色（`theme = "monet"`）**：`bootvine-android` 在 Stage 1 冷启动与桌面预览阶段直接读取系统安全配置（兼容明文 XML 与 Android 12+ `ABX0` 二进制格式的 `settings_secure.xml` 及 `settings` 回退）提取设备壁纸莫奈种子色，配合 `config.toml` 的 `monet-seed` 兜底，更换壁纸后无需重开 WebUI 即可在下次开机自动生成高对比度 OLED 专属色板（含主副色阶推导与完成/运行/报错语义色相和谐偏移）；WebUI 画布主题栏同步新增实时三色环芯片与 `#RRGGBB` 徽章联动。
+- **重构 Android Material 3 原生级页面切换动效与零延迟触控响应**：WebUI 升级为 `100dvh` 独立滚动 `Scaffold` 架构，四大页面常驻预挂载（切换零 DOM 重排），消除点击后数百毫秒的首帧延迟；引入 Jetpack Compose M3 临界阻尼空间弹簧曲线（`linear(...)`）、GPU 合成层共享轴过渡（窄屏水平 X 轴 / 宽屏侧栏垂直 Y 轴）、半途连点平滑接力与有界触控水波纹（MD3 Ripple）。
+- **宽屏 / 平板 / 折叠屏自适应布局与全量 TUI 预览面板**：`>=768px` 自动切换左侧固定 MD3 `NavigationRail` 侧边导航栏与右上角悬浮外观气泡面板；`>=840px` 四大标签页全面采用双栏卡片工作台，左侧预览完整还原 `bootvine-screen` 多列服务树、异常诊断面板、按比例缩放的慢任务甘特图（含阶段分界虚线）与汇总底栏，并通过弹性间距与右侧设置栏自动等高对齐。
+- **界面细节打磨与简/繁/英三语词条同步**：画布预览卡片新增「仅供配色参考，非实际预览效果」副标题注记；精简顶栏 `.app-subtitle` 运行版本展示，移除冗余括号英文标注，完整同步简中、繁中、英文国际化翻译。
+- **Monet Boot Canvas & Responsive MD3 WebUI (EN)**: Added dynamic Monet boot canvas theme (`theme = "monet"` / `monet-seed`) with zero-blocking Stage 1 `settings_secure.xml` (`ABX0`/XML) seed extraction and hue-harmonized OLED palette generation; upgraded WebUI to a zero-reflow `100dvh` Material 3 `Scaffold` with critically-damped spring Shared-Axis X/Y transitions and MD3 ripples; added wide-screen `NavigationRail` + two-pane workbench with full proportional Gantt TUI preview, equal-height card alignment, preview reference subtitle, and cleaner localized `.app-subtitle` tier labels.
+
+---
+
 ## v0.2.5
 
 ### Highlights / 更新内容

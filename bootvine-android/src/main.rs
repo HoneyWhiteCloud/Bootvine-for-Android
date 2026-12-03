@@ -14,7 +14,7 @@ use std::{
 };
 
 use bootvine_android::{
-    android_config::FullAndroidConfig,
+    android_config::{FullAndroidConfig, ThemePreset, probe_system_monet_rgb},
     android_vocabulary::android_vocabulary,
     boot_events::{
         AndroidEvent, decode_utf8_lines, extract_boot_origin_with_options, parse_boot_kpi_line,
@@ -33,7 +33,7 @@ use bootvine_android::{
 use bootvine_screen::{
     boot_model::{BootState, Phase, boot_origin::BootOrigin},
     boot_view::{BootView, project_boot},
-    screen_settings::font_glyphs::Glyphs,
+    screen_settings::{color_scheme::Colors, font_glyphs::Glyphs},
 };
 use clap::{Parser, ValueEnum};
 use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
@@ -75,10 +75,8 @@ const ZYGOTE_RC_CANDIDATES: &[&str] = &[
     "/vendor/etc/init/hw/init.zygote32.rc",
 ];
 
-const INIT_ENVIRON_RC_CANDIDATES: &[&str] = &[
-    "/system/etc/init/hw/init.environ.rc",
-    "/init.environ.rc",
-];
+const INIT_ENVIRON_RC_CANDIDATES: &[&str] =
+    &["/system/etc/init/hw/init.environ.rc", "/init.environ.rc"];
 
 const PASSTHROUGH_ZYGOTE_ENV_KEYS: &[&str] = &[
     "ANDROID_ROOT",
@@ -524,9 +522,7 @@ fn discover_enabled_ksu_modules(modules_root: &Path) -> Vec<AndroidEvent> {
         let Some(folder_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if folder_name == "bootvine"
-            || dir.join("disable").exists()
-            || dir.join("remove").exists()
+        if folder_name == "bootvine" || dir.join("disable").exists() || dir.join("remove").exists()
         {
             continue;
         }
@@ -550,7 +546,11 @@ fn discover_enabled_ksu_modules(modules_root: &Path) -> Vec<AndroidEvent> {
 }
 
 fn drain_dev_kmsg_backlog(events: &mut Vec<AndroidEvent>) {
-    let Ok(fd) = open("/dev/kmsg", OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()) else {
+    let Ok(fd) = open(
+        "/dev/kmsg",
+        OFlags::RDONLY | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) else {
         return;
     };
     let mut buf = [0u8; 8192];
@@ -616,8 +616,7 @@ fn spawn_live_logcat_watcher(sender: Sender<AndroidEvent>, allow_vendor_probe: b
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(event) = parse_monotonic_logcat_line(&line) {
-                        if !allow_vendor_probe
-                            && matches!(event, AndroidEvent::VendorProbe { .. })
+                        if !allow_vendor_probe && matches!(event, AndroidEvent::VendorProbe { .. })
                         {
                             continue;
                         }
@@ -737,19 +736,25 @@ fn fit_origin_for_columns(origin: &BootOrigin, cols: u16) -> BootOrigin {
     }
 }
 
+fn resolve_runtime_colors(cfg: &FullAndroidConfig, allow_settings_cmd: bool) -> Colors {
+    let detected_monet = (cfg.display.theme == ThemePreset::Monet)
+        .then(|| probe_system_monet_rgb(allow_settings_cmd))
+        .flatten();
+    cfg.resolved_colors_with_monet(detected_monet)
+}
+
 fn render_frame_buffer(
     state: &BootState,
     origin: &BootOrigin,
     cfg: &FullAndroidConfig,
+    colors: Colors,
     glyphs: &Glyphs,
     now: Duration,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
 ) -> Buffer {
     let area = Rect::new(0, 0, cols, rows);
     let mut buffer = Buffer::empty(area);
     let projection = project_boot(state, &cfg.screen.timing, now);
-    let colors = cfg.resolved_colors();
     let compact_cols = cfg.display.column_layout.use_compact_for_width(cols);
     let fitted_origin = fit_origin_for_columns(origin, cols);
     let view = BootView {
@@ -803,11 +808,8 @@ fn poll_incremental_file(
 }
 
 fn poll_new_vendor_probe_events(offsets: &mut ProbeCursors) -> Vec<AndroidEvent> {
-    let mut events = poll_incremental_file(
-        "/proc/phoenix",
-        &mut offsets.phoenix,
-        parse_phoenix_line,
-    );
+    let mut events =
+        poll_incremental_file("/proc/phoenix", &mut offsets.phoenix, parse_phoenix_line);
     events.extend(poll_incremental_file(
         "/proc/bootprof",
         &mut offsets.bootprof,
@@ -831,12 +833,7 @@ fn is_sys_boot_completed() -> bool {
 
 fn initialize_live_boot_state(
     cfg: &FullAndroidConfig,
-) -> (
-    BootState,
-    AndroidBootSynthesizer,
-    BootOrigin,
-    ProbeCursors,
-) {
+) -> (BootState, AndroidBootSynthesizer, BootOrigin, ProbeCursors) {
     let vocabulary = android_vocabulary();
     let mut state = BootState::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
@@ -969,6 +966,7 @@ fn try_open_live_surface(
 struct LiveLoopContext<'a> {
     module_dir: &'a Path,
     cfg: &'a FullAndroidConfig,
+    colors: Colors,
     origin: &'a BootOrigin,
     hard_deadline: Duration,
 }
@@ -993,9 +991,7 @@ fn drive_live_render_loop(
 
         if state.is_complete() {
             let finished_mark = *completed_at.get_or_insert(now);
-            if now
-                .checked_sub(finished_mark)
-                .unwrap_or(Duration::ZERO)
+            if now.checked_sub(finished_mark).unwrap_or(Duration::ZERO)
                 >= ctx.cfg.screen.timing.keep_final_frame_for
             {
                 break;
@@ -1022,10 +1018,10 @@ fn drive_live_render_loop(
                 state,
                 ctx.origin,
                 ctx.cfg,
+                ctx.colors,
                 &glyphs,
                 now,
-                active_surface.cols,
-                active_surface.rows,
+                (active_surface.cols, active_surface.rows),
             );
             let packet = encode_frame_diff(previous_buffer.as_ref(), &current_buffer);
             if let Err(err) = active_surface.send_frame(&packet) {
@@ -1091,9 +1087,11 @@ fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
     }
     log_live_milestone("SurfaceFlinger ready; entering render loop");
 
+    let colors = resolve_runtime_colors(cfg, false);
     let ctx = LiveLoopContext {
         module_dir,
         cfg,
+        colors,
         origin: &origin,
         hard_deadline,
     };
@@ -1124,7 +1122,10 @@ fn append_recorded_vendor_probes(
         }
     }
     for (rel_path, parser) in [
-        ("proc/bootprof", parse_bootprof_line as fn(&str) -> Option<AndroidEvent>),
+        (
+            "proc/bootprof",
+            parse_bootprof_line as fn(&str) -> Option<AndroidEvent>,
+        ),
         ("sys/kernel/boot_kpi/kpi_values", parse_boot_kpi_line),
     ] {
         if let Ok(text) = fs::read_to_string(joined(rel_path)) {
@@ -1274,6 +1275,7 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
     }
 
     let mut surface = SurfaceSession::spawn(module_dir, cfg)?;
+    let colors = resolve_runtime_colors(cfg, true);
     let glyphs = glyphs_for(surface.nerd_icons);
     let mut previous_buffer: Option<Buffer> = None;
 
@@ -1310,7 +1312,10 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
             cursor += 1;
         }
 
-        if synth.is_stage_one() && simulated_now >= basic_stage_two_mark && simulated_now < end_boot_ts {
+        if synth.is_stage_one()
+            && simulated_now >= basic_stage_two_mark
+            && simulated_now < end_boot_ts
+        {
             for change in synth.advance_basic_stage_two(simulated_now) {
                 state.apply(change);
             }
@@ -1327,10 +1332,10 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
             &state,
             &origin,
             cfg,
+            colors,
             &glyphs,
             display_now,
-            surface.cols,
-            surface.rows,
+            (surface.cols, surface.rows),
         );
         let packet = encode_frame_diff(previous_buffer.as_ref(), &current_buffer);
         if surface.send_frame(&packet).is_err() {
@@ -1366,14 +1371,15 @@ fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result
             state.apply(change);
         }
     }
+    let colors = resolve_runtime_colors(cfg, root_prefix == Path::new("/"));
     let buffer = render_frame_buffer(
         &state,
         &origin,
         cfg,
+        colors,
         &Glyphs::default(),
         end_boot_ts,
-        cfg.display.columns.max(48),
-        40,
+        (cfg.display.columns.max(48), 40),
     );
     let mut stdout = io::stdout();
     for row in 0..buffer.area.height {
@@ -1435,7 +1441,10 @@ fn main() -> ExitCode {
             let report = probe_live_compatibility_with_lang(&module_dir, &config, explicit_lang);
             let mut stdout = io::stdout();
             let output = format_json_report(&report, &config);
-            match stdout.write_all(output.as_bytes()).and_then(|()| stdout.flush()) {
+            match stdout
+                .write_all(output.as_bytes())
+                .and_then(|()| stdout.flush())
+            {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("[bootvine] probe-json: {err}");

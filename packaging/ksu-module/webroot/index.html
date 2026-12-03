@@ -22,7 +22,7 @@
         <div class="app-title-wrap">
           <div class="app-title-line">
             <h1 class="app-title" data-i18n="app_title">Bootvine</h1>
-            <span class="md-badge tabular" id="moduleVersionPill">v0.2.4</span>
+            <span class="md-badge tabular" id="moduleVersionPill">v0.2.6-rc.1</span>
           </div>
           <p class="app-subtitle" id="headerDeviceSub">...</p>
         </div>
@@ -218,12 +218,16 @@
 
     <!-- TAB 2: Display & Theme -->
     <section class="tab-view" id="panel-display" aria-labelledby="nav-display">
-      <article class="md-card">
+      <article class="md-card md-sticky-pane">
         <div class="card-header">
-          <h3 class="card-title" data-i18n="card_tui_preview">开机画布配色实时预览</h3>
+          <div class="card-title-group">
+            <h3 class="card-title" data-i18n="card_tui_preview">开机画布配色实时预览</h3>
+            <p class="card-subtitle" data-i18n="hint_tui_preview">仅供配色参考，非实际预览效果</p>
+          </div>
           <span class="md-chip" id="previewThemeName">Tokyo Night</span>
         </div>
         <div class="tui-mock" id="tuiMock">
+          <!-- Header: Origin segments + total boot clock -->
           <div class="tui-header">
             <div class="tui-segments">
               <span class="tui-seg seg-host" id="mockHostSeg">OnePlus 13</span>
@@ -232,24 +236,131 @@
             </div>
             <span class="tui-total tabular">17.8s</span>
           </div>
+
+          <!-- Stage 1 summary -->
           <div class="tui-stage">
-            <span class="tui-ok">✓</span>
-            <span class="tui-muted">Stage 1 · Native Init</span>
-            <span class="tui-ok tabular">9.4s</span>
+            <span class="tui-branch">├─</span>
+            <span class="tui-soft">Stage 1</span>
+            <span class="tui-ok">✓ done in <span class="tabular">9.4s</span></span>
+            <span class="tui-muted tui-wide-inline">│ 28 units</span>
           </div>
-          <div class="tui-tree">
-            <div class="tui-row"><span class="tui-branch">├─</span> <span class="tui-ok">✓</span> <span class="tui-target">phase-100.target</span></div>
-            <div class="tui-row"><span class="tui-branch">│  └─</span> <span class="tui-run">◐</span> <span class="tui-fg">APK &amp; APEX Package Scan</span> <span class="tui-time tabular">1.42s</span></div>
-            <div class="tui-row"><span class="tui-branch">└─</span> <span class="tui-wait">⏸</span> <span class="tui-soft">boot-done.target</span></div>
+
+          <!-- Stage 2 header + Dependency waiting tree -->
+          <div class="tui-tree" id="tuiTreeSection">
+            <div class="tui-tree-head tui-wide-grid">
+              <span><span class="tui-branch">└─</span> <strong class="tui-phase-cur">Stage 2</strong> <span class="tui-phase-cur tabular">8.4s</span></span>
+              <span class="tui-col-meta tui-muted">Kind</span>
+              <span class="tui-col-meta tui-muted">Description</span>
+              <span class="tui-col-run tui-muted">Running</span>
+            </div>
+
+            <div class="tui-tree-row">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;├─</span> <span class="tui-ok">✓</span> <span class="tui-target">phase-100.target</span></span>
+              <span class="tui-col-meta tui-muted">target</span>
+              <span class="tui-col-meta tui-muted">Bootstrap &amp; Package Manager</span>
+              <span class="tui-col-run tabular"></span>
+            </div>
+
+            <div class="tui-tree-row tui-wide-only">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;├─</span> <span class="tui-phase-cur">◆</span> <strong class="tui-phase-cur">phase-200.target</strong></span>
+              <span class="tui-col-meta tui-muted">target</span>
+              <span class="tui-col-meta tui-muted">Core &amp; System Services</span>
+              <span class="tui-col-run tabular"></span>
+            </div>
+
+            <div class="tui-tree-row tui-wide-only">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─</span> <span class="tui-ok">✓</span> <span class="tui-muted">ActivityManagerService</span></span>
+              <span class="tui-col-meta tui-muted">service</span>
+              <span class="tui-col-meta tui-muted">Activity &amp; process lifecycle</span>
+              <span class="tui-col-run tabular"></span>
+            </div>
+
+            <div class="tui-tree-row">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─</span> <span class="tui-run">◐</span> <span class="tui-fg">APK &amp; APEX Package Scan</span></span>
+              <span class="tui-col-meta tui-muted">scope</span>
+              <span class="tui-col-meta tui-muted">/system, /product, /data/app</span>
+              <span class="tui-col-run tui-time tabular">1.42s</span>
+            </div>
+
+            <div class="tui-tree-row tui-wide-only">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─</span> <span class="tui-wait">⏸</span> <span class="tui-soft">WindowManagerService</span></span>
+              <span class="tui-col-meta tui-muted">service</span>
+              <span class="tui-col-meta tui-muted">Display &amp; input compositor</span>
+              <span class="tui-col-run tabular"></span>
+            </div>
+
+            <div class="tui-tree-row">
+              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;└─</span> <span class="tui-wait">◇</span> <span class="tui-target">boot-done.target</span></span>
+              <span class="tui-col-meta tui-muted">target</span>
+              <span class="tui-col-meta tui-muted">Android Boot Completed</span>
+              <span class="tui-col-run tabular"></span>
+            </div>
           </div>
-          <div class="tui-timeline">
-            <div class="tui-rule">╭─ <strong class="tui-tl-title">Timeline</strong> ──────────────</div>
-            <div class="tui-bar-row"><span>PackageManager</span><span class="tui-bar bar-ok">━━━━━━━━━</span></div>
-            <div class="tui-bar-row"><span>Zygote Preload</span><span class="tui-bar bar-run">━━━━━━╸</span></div>
+
+          <!-- Failures diagnostics panel (wide preview, respects show_failures) -->
+          <div class="tui-failures tui-wide-only" id="tuiFailuresSection">
+            <div class="tui-section-rule">
+              <span class="tui-rule-corner">╭─</span>
+              <strong class="tui-fail-title">Failures</strong>
+              <span class="tui-rule-line"></span>
+            </div>
+            <div class="tui-fail-item">
+              <span class="tui-err">×</span>
+              <strong class="tui-err">vendor.qti.dsp-hal</strong>
+              <span class="tui-fg">exited with status 1</span>
+            </div>
+            <div class="tui-fail-log tui-soft">&nbsp;&nbsp;&nbsp;init: service 'vendor.dsp-hal' (pid 1048) exited</div>
+          </div>
+
+          <!-- Slowest-runs Gantt Timeline panel -->
+          <div class="tui-timeline" id="tuiTimelineSection">
+            <div class="tui-section-rule">
+              <span class="tui-rule-corner">╭─</span>
+              <strong class="tui-tl-title">Timeline</strong>
+              <span class="tui-rule-line"></span>
+            </div>
+
+            <!-- Compact 2-row summary for narrow phones (< 840px) -->
+            <div class="tui-tl-compact">
+              <div class="tui-bar-row"><span>✓ Zygote64 Preload</span><span class="tui-bar bar-ok">━━━━━━━━━ 3.9s</span></div>
+              <div class="tui-bar-row"><span>► PackageManager</span><span class="tui-bar bar-run">───━━━━━━╸ 1.4s</span></div>
+            </div>
+
+            <!-- Full proportional Gantt Timeline chart for wide screens (>= 840px) -->
+            <div class="tui-tl-full tui-wide-only">
+              <div class="tui-gantt-head">
+                <span class="tui-gantt-label-spacer"></span>
+                <div class="tui-gantt-axis tabular">
+                  <span style="--pos: 0%">Kernel</span>
+                  <span style="--pos: 22.22%">4s</span>
+                  <span style="--pos: 44.44%">8s</span>
+                  <span style="--pos: 66.67%">12s</span>
+                  <span style="--pos: 88.89%">16s</span>
+                  <span style="--pos: 100%" class="axis-end">18s</span>
+                </div>
+              </div>
+              <div class="tui-gantt-body" id="tuiGanttRows"></div>
+            </div>
+          </div>
+
+          <!-- Bottom Ruled Tally Footer -->
+          <div class="tui-footer tui-wide-only" id="tuiFooterSection">
+            <span class="tui-muted">∑</span>
+            <span class="tui-run">► <span class="tabular">2</span> running</span>
+            <span class="tui-muted">│</span>
+            <span class="tui-ok">✓ <span class="tabular" id="tuiDoneCount">38</span> done</span>
+            <span class="tui-muted">│</span>
+            <span class="tui-wait">⏸ <span class="tabular">4</span> waiting</span>
+            <span class="tui-muted">│</span>
+            <span class="tui-err" id="tuiFailedTally">× <span class="tabular">1</span> failed</span>
           </div>
         </div>
 
         <div class="theme-chip-list" id="themeGrid">
+          <button type="button" class="md-filter-chip" data-theme="monet" id="chipThemeMonet">
+            <span class="swatch swatch-monet" id="monetCanvasSwatch" style="--c1:#8ba0ef;--c2:#c595ec;--c3:#7ad99b"></span>
+            <span data-i18n="theme_monet_auto">莫奈取色</span>
+          </button>
           <button type="button" class="md-filter-chip active" data-theme="tokyo-night">
             <span class="swatch" style="--c1:#7aa2f7;--c2:#bb9af7;--c3:#9ece6a"></span>
             <span>Tokyo Night</span>
@@ -281,197 +392,201 @@
         </div>
       </article>
 
-      <article class="md-card">
-        <div class="card-header">
-          <h3 class="card-title" data-i18n="card_typography">字号密度、直屏适配与图标</h3>
-        </div>
-
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgColumns" data-i18n="label_columns">终端网格列数（字号缩放）</label>
-            <span class="md-val-badge tabular" id="valColumns">68</span>
+      <div class="md-col-stack">
+        <article class="md-card">
+          <div class="card-header">
+            <h3 class="card-title" data-i18n="card_typography">字号密度、直屏适配与图标</h3>
           </div>
-          <input type="range" class="md-slider" id="cfgColumns" min="48" max="116" step="2" value="68" />
-          <p class="md-hint" data-i18n="hint_columns"></p>
-        </div>
 
-        <div class="md-field">
-          <label class="md-block-label" for="cfgColumnLayout" data-i18n="label_col_layout">树状表列数布局（直屏/宽屏适配）</label>
-          <select id="cfgColumnLayout" class="md-select">
-            <option value="auto" data-i18n="col_layout_auto"></option>
-            <option value="compact" data-i18n="col_layout_compact"></option>
-            <option value="multi" data-i18n="col_layout_multi"></option>
-          </select>
-        </div>
-
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgLineHeight" data-i18n="label_line_height">文字行高比例</label>
-            <span class="md-val-badge tabular" id="valLineHeight">104%</span>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgColumns" data-i18n="label_columns">终端网格列数（字号缩放）</label>
+              <span class="md-val-badge tabular" id="valColumns">68</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgColumns" min="48" max="116" step="2" value="68" />
+            <p class="md-hint" data-i18n="hint_columns"></p>
           </div>
-          <input type="range" class="md-slider" id="cfgLineHeight" min="94" max="140" step="2" value="104" />
-        </div>
 
-        <div class="md-field">
-          <label class="md-block-label" for="cfgNerdIcons" data-i18n="label_nerd_icons">图标与符号风格</label>
-          <select id="cfgNerdIcons" class="md-select">
-            <option value="auto" data-i18n="nerd_auto"></option>
-            <option value="always" data-i18n="nerd_always"></option>
-            <option value="never" data-i18n="nerd_never"></option>
-          </select>
-        </div>
-      </article>
+          <div class="md-field">
+            <label class="md-block-label" for="cfgColumnLayout" data-i18n="label_col_layout">树状表列数布局（直屏/宽屏适配）</label>
+            <select id="cfgColumnLayout" class="md-select">
+              <option value="auto" data-i18n="col_layout_auto"></option>
+              <option value="compact" data-i18n="col_layout_compact"></option>
+              <option value="multi" data-i18n="col_layout_multi"></option>
+            </select>
+          </div>
 
-      <article class="md-card">
-        <div class="card-header">
-          <h3 class="card-title" data-i18n="card_backdrop_margins">背景遮罩、淡出与安全边距</h3>
-        </div>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgLineHeight" data-i18n="label_line_height">文字行高比例</label>
+              <span class="md-val-badge tabular" id="valLineHeight">104%</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgLineHeight" min="94" max="140" step="2" value="104" />
+          </div>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgBgOpacity" data-i18n="label_bg_opacity">画布背景不透明度</label>
-            <span class="md-val-badge tabular" id="valBgOpacity">100%</span>
+          <div class="md-field">
+            <label class="md-block-label" for="cfgNerdIcons" data-i18n="label_nerd_icons">图标与符号风格</label>
+            <select id="cfgNerdIcons" class="md-select">
+              <option value="auto" data-i18n="nerd_auto"></option>
+              <option value="always" data-i18n="nerd_always"></option>
+              <option value="never" data-i18n="nerd_never"></option>
+            </select>
           </div>
-          <input type="range" class="md-slider" id="cfgBgOpacity" min="40" max="100" step="5" value="100" />
-          <p class="md-hint" data-i18n="hint_bg_opacity"></p>
-        </div>
+        </article>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgFadeMs" data-i18n="label_fade_ms">进桌面平滑淡出时长</label>
-            <span class="md-val-badge tabular" id="valFadeMs">420 ms</span>
+        <article class="md-card">
+          <div class="card-header">
+            <h3 class="card-title" data-i18n="card_backdrop_margins">背景遮罩、淡出与安全边距</h3>
           </div>
-          <input type="range" class="md-slider" id="cfgFadeMs" min="0" max="1500" step="30" value="420" />
-        </div>
 
-        <div class="adaptive-inputs">
-          <div class="md-input-box">
-            <label for="cfgPadTop" data-i18n="label_pad_top">顶部边距 (px, 0=自动)</label>
-            <input type="number" class="md-input tabular" id="cfgPadTop" min="0" max="400" value="0" />
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgBgOpacity" data-i18n="label_bg_opacity">画布背景不透明度</label>
+              <span class="md-val-badge tabular" id="valBgOpacity">100%</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgBgOpacity" min="40" max="100" step="5" value="100" />
+            <p class="md-hint" data-i18n="hint_bg_opacity"></p>
           </div>
-          <div class="md-input-box">
-            <label for="cfgPadBottom" data-i18n="label_pad_bottom">底部边距 (px, 0=自动)</label>
-            <input type="number" class="md-input tabular" id="cfgPadBottom" min="0" max="400" value="0" />
+
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgFadeMs" data-i18n="label_fade_ms">进桌面平滑淡出时长</label>
+              <span class="md-val-badge tabular" id="valFadeMs">420 ms</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgFadeMs" min="0" max="1500" step="30" value="420" />
           </div>
-          <div class="md-input-box">
-            <label for="cfgPadX" data-i18n="label_pad_x">左右边距 (px, 0=自动)</label>
-            <input type="number" class="md-input tabular" id="cfgPadX" min="0" max="240" value="0" />
+
+          <div class="adaptive-inputs">
+            <div class="md-input-box">
+              <label for="cfgPadTop" data-i18n="label_pad_top">顶部边距 (px, 0=自动)</label>
+              <input type="number" class="md-input tabular" id="cfgPadTop" min="0" max="400" value="0" />
+            </div>
+            <div class="md-input-box">
+              <label for="cfgPadBottom" data-i18n="label_pad_bottom">底部边距 (px, 0=自动)</label>
+              <input type="number" class="md-input tabular" id="cfgPadBottom" min="0" max="400" value="0" />
+            </div>
+            <div class="md-input-box">
+              <label for="cfgPadX" data-i18n="label_pad_x">左右边距 (px, 0=自动)</label>
+              <input type="number" class="md-input tabular" id="cfgPadX" min="0" max="240" value="0" />
+            </div>
           </div>
-        </div>
-        <p class="md-hint" data-i18n="hint_margins"></p>
-      </article>
+          <p class="md-hint" data-i18n="hint_margins"></p>
+        </article>
+      </div>
     </section>
 
     <!-- TAB 3: Runtime & Probes -->
     <section class="tab-view" id="panel-runtime" aria-labelledby="nav-runtime">
-      <article class="md-card">
-        <div class="card-header">
-          <h3 class="card-title" data-i18n="card_core_strategy">核心运行策略与数据源</h3>
-        </div>
-
-        <label class="md-switch-row" for="cfgEnabledOnBoot">
-          <div class="switch-text">
-            <strong data-i18n="toggle_boot_title"></strong>
-            <span data-i18n="toggle_boot_desc"></span>
+      <div class="md-col-stack">
+        <article class="md-card">
+          <div class="card-header">
+            <h3 class="card-title" data-i18n="card_core_strategy">核心运行策略与数据源</h3>
           </div>
-          <input type="checkbox" id="cfgEnabledOnBoot" checked />
-          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
-        </label>
 
-        <div class="md-field">
-          <label class="md-block-label" for="cfgEditionMode" data-i18n="label_edition_mode"></label>
-          <select id="cfgEditionMode" class="md-select">
-            <option value="auto" data-i18n="ed_auto"></option>
-            <option value="full" data-i18n="ed_full"></option>
-            <option value="advanced" data-i18n="ed_advanced"></option>
-            <option value="basic" data-i18n="ed_basic"></option>
-          </select>
-        </div>
+          <label class="md-switch-row" for="cfgEnabledOnBoot">
+            <div class="switch-text">
+              <strong data-i18n="toggle_boot_title"></strong>
+              <span data-i18n="toggle_boot_desc"></span>
+            </div>
+            <input type="checkbox" id="cfgEnabledOnBoot" checked />
+            <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+          </label>
 
-        <label class="md-switch-row" for="cfgEnableKmsg">
-          <div class="switch-text">
-            <strong data-i18n="toggle_kmsg_title"></strong>
-            <span data-i18n="toggle_kmsg_desc"></span>
+          <div class="md-field">
+            <label class="md-block-label" for="cfgEditionMode" data-i18n="label_edition_mode"></label>
+            <select id="cfgEditionMode" class="md-select">
+              <option value="auto" data-i18n="ed_auto"></option>
+              <option value="full" data-i18n="ed_full"></option>
+              <option value="advanced" data-i18n="ed_advanced"></option>
+              <option value="basic" data-i18n="ed_basic"></option>
+            </select>
           </div>
-          <input type="checkbox" id="cfgEnableKmsg" checked />
-          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
-        </label>
 
-        <label class="md-switch-row" for="cfgEnableLogcat">
-          <div class="switch-text">
-            <strong data-i18n="toggle_logcat_title"></strong>
-            <span data-i18n="toggle_logcat_desc"></span>
-          </div>
-          <input type="checkbox" id="cfgEnableLogcat" checked />
-          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
-        </label>
+          <label class="md-switch-row" for="cfgEnableKmsg">
+            <div class="switch-text">
+              <strong data-i18n="toggle_kmsg_title"></strong>
+              <span data-i18n="toggle_kmsg_desc"></span>
+            </div>
+            <input type="checkbox" id="cfgEnableKmsg" checked />
+            <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+          </label>
 
-        <label class="md-switch-row" for="cfgEnableVendorProbe">
-          <div class="switch-text">
-            <strong data-i18n="toggle_probe_title"></strong>
-            <span data-i18n="toggle_probe_desc"></span>
-          </div>
-          <input type="checkbox" id="cfgEnableVendorProbe" checked />
-          <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
-        </label>
-      </article>
+          <label class="md-switch-row" for="cfgEnableLogcat">
+            <div class="switch-text">
+              <strong data-i18n="toggle_logcat_title"></strong>
+              <span data-i18n="toggle_logcat_desc"></span>
+            </div>
+            <input type="checkbox" id="cfgEnableLogcat" checked />
+            <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+          </label>
 
-      <article class="md-card">
-        <div class="card-header">
-          <h3 class="card-title" data-i18n="card_timing_fps">帧率、预览倍速与时间阈值</h3>
-        </div>
+          <label class="md-switch-row" for="cfgEnableVendorProbe">
+            <div class="switch-text">
+              <strong data-i18n="toggle_probe_title"></strong>
+              <span data-i18n="toggle_probe_desc"></span>
+            </div>
+            <input type="checkbox" id="cfgEnableVendorProbe" checked />
+            <span class="md-switch" aria-hidden="true"><span class="md-thumb"></span></span>
+          </label>
+        </article>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgFps" data-i18n="label_fps"></label>
-            <span class="md-val-badge tabular" id="valFps">60 FPS</span>
+        <article class="md-card">
+          <div class="card-header">
+            <h3 class="card-title" data-i18n="card_timing_fps">帧率、预览倍速与时间阈值</h3>
           </div>
-          <input type="range" class="md-slider" id="cfgFps" min="20" max="120" step="10" value="60" />
-        </div>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgPreviewSpeed" data-i18n="label_preview_speed"></label>
-            <span class="md-val-badge tabular" id="valPreviewSpeed">2.5x</span>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgFps" data-i18n="label_fps"></label>
+              <span class="md-val-badge tabular" id="valFps">60 FPS</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgFps" min="20" max="120" step="10" value="60" />
           </div>
-          <input type="range" class="md-slider" id="cfgPreviewSpeed" min="0.5" max="6.0" step="0.5" value="2.5" />
-        </div>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgKeepFinished" data-i18n="label_keep_finished"></label>
-            <span class="md-val-badge tabular" id="valKeepFinished">1600 ms</span>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgPreviewSpeed" data-i18n="label_preview_speed"></label>
+              <span class="md-val-badge tabular" id="valPreviewSpeed">2.5x</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgPreviewSpeed" min="0.5" max="6.0" step="0.5" value="2.5" />
           </div>
-          <input type="range" class="md-slider" id="cfgKeepFinished" min="400" max="5000" step="200" value="1600" />
-        </div>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgHideShorter" data-i18n="label_hide_shorter"></label>
-            <span class="md-val-badge tabular" id="valHideShorter">250 ms</span>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgKeepFinished" data-i18n="label_keep_finished"></label>
+              <span class="md-val-badge tabular" id="valKeepFinished">1600 ms</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgKeepFinished" min="400" max="5000" step="200" value="1600" />
           </div>
-          <input type="range" class="md-slider" id="cfgHideShorter" min="50" max="1500" step="50" value="250" />
-        </div>
 
-        <div class="md-field">
-          <div class="md-field-head">
-            <label for="cfgKeepFinal" data-i18n="label_keep_final"></label>
-            <span class="md-val-badge tabular" id="valKeepFinal">2000 ms</span>
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgHideShorter" data-i18n="label_hide_shorter"></label>
+              <span class="md-val-badge tabular" id="valHideShorter">250 ms</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgHideShorter" min="50" max="1500" step="50" value="250" />
           </div>
-          <input type="range" class="md-slider" id="cfgKeepFinal" min="500" max="6000" step="250" value="2000" />
-        </div>
 
-        <div class="adaptive-inputs">
-          <div class="md-input-box">
-            <label for="cfgSfWait" data-i18n="label_sf_wait"></label>
-            <input type="number" class="md-input tabular" id="cfgSfWait" min="10" max="90" value="35" />
+          <div class="md-field">
+            <div class="md-field-head">
+              <label for="cfgKeepFinal" data-i18n="label_keep_final"></label>
+              <span class="md-val-badge tabular" id="valKeepFinal">2000 ms</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgKeepFinal" min="500" max="6000" step="250" value="2000" />
           </div>
-          <div class="md-input-box">
-            <label for="cfgMaxLive" data-i18n="label_max_live"></label>
-            <input type="number" class="md-input tabular" id="cfgMaxLive" min="20" max="300" value="90" />
+
+          <div class="adaptive-inputs">
+            <div class="md-input-box">
+              <label for="cfgSfWait" data-i18n="label_sf_wait"></label>
+              <input type="number" class="md-input tabular" id="cfgSfWait" min="10" max="90" value="35" />
+            </div>
+            <div class="md-input-box">
+              <label for="cfgMaxLive" data-i18n="label_max_live"></label>
+              <input type="number" class="md-input tabular" id="cfgMaxLive" min="20" max="300" value="90" />
+            </div>
           </div>
-        </div>
-      </article>
+        </article>
+      </div>
 
       <article class="md-card">
         <div class="card-header">

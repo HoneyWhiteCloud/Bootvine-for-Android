@@ -1,4 +1,4 @@
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, process::Command, time::Duration};
 
 use bootvine_screen::{
     boot_view::PanelOptions,
@@ -36,11 +36,15 @@ impl EditionMode {
     }
 }
 
+pub const DEFAULT_MONET_RGB: (u8, u8, u8) = (0x4f, 0x63, 0xac);
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemePreset {
     #[default]
     TokyoNight,
+    #[serde(alias = "monet-auto")]
+    Monet,
     CatppuccinMocha,
     GruvboxDark,
     Nord,
@@ -55,6 +59,7 @@ impl ThemePreset {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TokyoNight => "tokyo-night",
+            Self::Monet => "monet",
             Self::CatppuccinMocha => "catppuccin-mocha",
             Self::GruvboxDark => "gruvbox-dark",
             Self::Nord => "nord",
@@ -67,8 +72,14 @@ impl ThemePreset {
 
     #[must_use]
     pub fn palette(self) -> Colors {
+        self.palette_with_monet(DEFAULT_MONET_RGB)
+    }
+
+    #[must_use]
+    pub fn palette_with_monet(self, monet_rgb: (u8, u8, u8)) -> Colors {
         match self {
             Self::TokyoNight | Self::Custom => Colors::tokyo_night(),
+            Self::Monet => build_monet_colors(monet_rgb),
             Self::CatppuccinMocha => build_palette(PaletteSeed {
                 bg: Color::Rgb(0x1e, 0x1e, 0x2e),
                 fg: Color::Rgb(0xcd, 0xd6, 0xf4),
@@ -247,6 +258,212 @@ const fn build_palette(s: PaletteSeed) -> Colors {
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_six_hex_bytes(six: &[u8]) -> Option<(u8, u8, u8)> {
+    if six.len() != 6 {
+        return None;
+    }
+    let r = (hex_nibble(six[0])? << 4) | hex_nibble(six[1])?;
+    let g = (hex_nibble(six[2])? << 4) | hex_nibble(six[3])?;
+    let b = (hex_nibble(six[4])? << 4) | hex_nibble(six[5])?;
+    Some((r, g, b))
+}
+
+#[must_use]
+pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    let bytes = trimmed.as_bytes();
+    match bytes.len() {
+        6 => parse_six_hex_bytes(bytes),
+        8 => parse_six_hex_bytes(&bytes[2..8]),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn format_rgb_hex(rgb: (u8, u8, u8)) -> String {
+    format!("#{0:02x}{1:02x}{2:02x}", rgb.0, rgb.1, rgb.2)
+}
+
+#[must_use]
+pub fn extract_monet_rgb_from_bytes(bytes: &[u8]) -> Option<(u8, u8, u8)> {
+    const KEYS: [&[u8]; 2] = [
+        b"android.theme.customization.system_palette",
+        b"android.theme.customization.accent_color",
+    ];
+    for key in KEYS {
+        if bytes.len() <= key.len() {
+            continue;
+        }
+        for (idx, window) in bytes.windows(key.len()).enumerate() {
+            if window != key {
+                continue;
+            }
+            let start = idx + key.len();
+            let end = (start + 64).min(bytes.len());
+            let tail = &bytes[start..end];
+            let mut run_start: Option<usize> = None;
+            for (offset, &ch) in tail.iter().enumerate() {
+                if ch.is_ascii_hexdigit() {
+                    if run_start.is_none() {
+                        run_start = Some(offset);
+                    }
+                } else if let Some(s_idx) = run_start {
+                    let hex_slice = &tail[s_idx..offset];
+                    if hex_slice.len() == 6 {
+                        return parse_six_hex_bytes(hex_slice);
+                    }
+                    if hex_slice.len() == 8 {
+                        return parse_six_hex_bytes(&hex_slice[2..8]);
+                    }
+                    run_start = None;
+                }
+            }
+            if let Some(s_idx) = run_start {
+                let hex_slice = &tail[s_idx..];
+                if hex_slice.len() == 6 {
+                    return parse_six_hex_bytes(hex_slice);
+                }
+                if hex_slice.len() == 8 {
+                    return parse_six_hex_bytes(&hex_slice[2..8]);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[must_use]
+pub fn probe_system_monet_rgb(allow_settings_cmd: bool) -> Option<(u8, u8, u8)> {
+    for candidate in [
+        "/data/system/users/0/settings_secure.xml",
+        "/data/system_de/0/settings_secure.xml",
+    ] {
+        if let Ok(bytes) = fs::read(candidate)
+            && let Some(rgb) = extract_monet_rgb_from_bytes(&bytes)
+        {
+            return Some(rgb);
+        }
+    }
+    if allow_settings_cmd
+        && let Ok(out) = Command::new("/system/bin/settings")
+            .args(["get", "secure", "theme_customization_overlay_packages"])
+            .output()
+        && let Some(rgb) = extract_monet_rgb_from_bytes(&out.stdout)
+    {
+        return Some(rgb);
+    }
+    None
+}
+
+fn rgb_to_hsl(red: u8, green: u8, blue: u8) -> (f64, f64, f64) {
+    let rf = f64::from(red) / 255.0;
+    let gf = f64::from(green) / 255.0;
+    let bf = f64::from(blue) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let light = f64::midpoint(max, min);
+    let delta = max - min;
+    if delta <= 1e-6 {
+        return (0.0, 0.0, light * 100.0);
+    }
+    let sat = if light > 0.5 {
+        delta / (2.0 - max - min)
+    } else {
+        delta / (max + min)
+    };
+    let hue = if (max - rf).abs() <= 1e-6 {
+        let seg = (gf - bf) / delta;
+        (if gf < bf { seg + 6.0 } else { seg }) * 60.0
+    } else if (max - gf).abs() <= 1e-6 {
+        ((bf - rf) / delta + 2.0) * 60.0
+    } else {
+        ((rf - gf) / delta + 4.0) * 60.0
+    };
+    (hue.rem_euclid(360.0), sat * 100.0, light * 100.0)
+}
+
+fn hsl_color(raw_hue: f64, s_pct: f64, l_pct: f64) -> Color {
+    let hue = raw_hue.rem_euclid(360.0);
+    let sat = (s_pct / 100.0).clamp(0.0, 1.0);
+    let light = (l_pct / 100.0).clamp(0.0, 1.0);
+    let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let second = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let offset = light - chroma / 2.0;
+    let (r1, g1, b1) = if hue < 60.0 {
+        (chroma, second, 0.0)
+    } else if hue < 120.0 {
+        (second, chroma, 0.0)
+    } else if hue < 180.0 {
+        (0.0, chroma, second)
+    } else if hue < 240.0 {
+        (0.0, second, chroma)
+    } else if hue < 300.0 {
+        (second, 0.0, chroma)
+    } else {
+        (chroma, 0.0, second)
+    };
+    let to_u8 = |val: f64| -> u8 {
+        let scaled = ((val + offset) * 255.0).clamp(0.0, 255.0).round();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "channel is clamped to 0.0..=255.0 before rounding"
+        )]
+        let byte = scaled as u8;
+        byte
+    };
+    Color::Rgb(to_u8(r1), to_u8(g1), to_u8(b1))
+}
+
+fn harmonize_hue(design_hue: f64, seed_hue: f64, amount: f64, max_shift: f64) -> f64 {
+    let diff = (seed_hue - design_hue + 540.0).rem_euclid(360.0) - 180.0;
+    (design_hue + (diff * amount).clamp(-max_shift, max_shift)).rem_euclid(360.0)
+}
+
+#[must_use]
+pub fn build_monet_colors(rgb: (u8, u8, u8)) -> Colors {
+    let (h, s, _) = rgb_to_hsl(rgb.0, rgb.1, rgb.2);
+    let (p_sat, s_sat, n_sat, ok_sat, warn_sat, err_sat) = if s < 8.0 {
+        (12.0, 10.0, 4.0, 46.0, 68.0, 68.0)
+    } else {
+        let ps = (s + 16.0).clamp(54.0, 86.0);
+        let ss = (ps * 0.86).clamp(44.0, 78.0);
+        let ns = (ps * 0.22).clamp(10.0, 20.0);
+        (ps, ss, ns, 62.0, 86.0, 82.0)
+    };
+
+    let sec_hue = (h + 44.0).rem_euclid(360.0);
+    let acc_hue = (h - 28.0).rem_euclid(360.0);
+    let teal_hue = harmonize_hue(176.0, h, 0.28, 28.0);
+    let ok_hue = harmonize_hue(136.0, h, 0.20, 20.0);
+    let warn_hue = harmonize_hue(32.0, h, 0.20, 20.0);
+    let err_hue = harmonize_hue(350.0, h, 0.18, 18.0);
+
+    build_palette(PaletteSeed {
+        bg: hsl_color(h, n_sat, 7.0),
+        fg: hsl_color(h, n_sat, 91.0),
+        soft_fg: hsl_color(h, n_sat + 4.0, 74.0),
+        muted: hsl_color(h, n_sat + 6.0, 47.0),
+        line: hsl_color(h, n_sat + 6.0, 27.0),
+        primary: hsl_color(h, p_sat, 76.0),
+        secondary: hsl_color(sec_hue, s_sat, 77.0),
+        accent: hsl_color(acc_hue, p_sat, 78.0),
+        teal: hsl_color(teal_hue, (p_sat * 0.78).clamp(38.0, 68.0), 73.0),
+        ok: hsl_color(ok_hue, ok_sat, 72.0),
+        warn: hsl_color(warn_hue, warn_sat, 74.0),
+        err: hsl_color(err_hue, err_sat, 73.0),
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum IconMode {
@@ -421,10 +638,11 @@ impl ColumnLayout {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct DisplayConfig {
     pub theme: ThemePreset,
+    pub monet_seed: String,
     pub columns: u16,
     pub column_layout: ColumnLayout,
     pub pad_top: u16,
@@ -440,6 +658,7 @@ impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreset::TokyoNight,
+            monet_seed: String::new(),
             columns: 68,
             column_layout: ColumnLayout::Auto,
             pad_top: 0,
@@ -456,6 +675,7 @@ impl Default for DisplayConfig {
 impl DisplayConfig {
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        self.monet_seed = parse_hex_rgb(&self.monet_seed).map_or_else(String::new, format_rgb_hex);
         self.columns = self.columns.clamp(44, 128);
         self.pad_top = self.pad_top.min(400);
         self.pad_bottom = self.pad_bottom.min(400);
@@ -586,9 +806,19 @@ impl FullAndroidConfig {
 
     #[must_use]
     pub fn resolved_colors(&self) -> Colors {
+        self.resolved_colors_with_monet(None)
+    }
+
+    #[must_use]
+    pub fn resolved_colors_with_monet(&self, detected_monet: Option<(u8, u8, u8)>) -> Colors {
         match &self.screen.colors {
             ColorChoice::Configured(explicit) => **explicit,
-            ColorChoice::Automatic => self.display.theme.palette(),
+            ColorChoice::Automatic => {
+                let fallback_rgb = detected_monet
+                    .or_else(|| parse_hex_rgb(&self.display.monet_seed))
+                    .unwrap_or(DEFAULT_MONET_RGB);
+                self.display.theme.palette_with_monet(fallback_rgb)
+            }
         }
     }
 }
@@ -691,5 +921,43 @@ show-failures = false
         assert_eq!(parsed.display.bg_opacity, 90);
         assert_eq!(parsed.panels.max_timeline_runs, 8);
         assert!(!parsed.panels.show_failures);
+    }
+
+    #[test]
+    fn parses_monet_theme_and_extracts_system_palette_from_xml_and_json() {
+        let monet_toml = r##"
+[display]
+theme = "monet"
+monet-seed = "#FF2B7A5B"
+"##;
+        let parsed = FullAndroidConfig::parse_toml_str(monet_toml);
+        assert_eq!(parsed.display.theme, ThemePreset::Monet);
+        assert_eq!(parsed.display.monet_seed, "#2b7a5b");
+
+        let alias_toml = "[display]\ntheme = \"monet-auto\"\n";
+        assert_eq!(
+            FullAndroidConfig::parse_toml_str(alias_toml).display.theme,
+            ThemePreset::Monet
+        );
+
+        let json_bytes =
+            br#"{"android.theme.customization.system_palette":"4f63ac","_applied_timestamp":1}"#;
+        assert_eq!(
+            extract_monet_rgb_from_bytes(json_bytes),
+            Some((0x4f, 0x63, 0xac))
+        );
+
+        let xml_bytes = br#"<setting name="theme_customization_overlay_packages" value="{&quot;android.theme.customization.accent_color&quot;:&quot;ff2b7a5b&quot;}" />"#;
+        assert_eq!(
+            extract_monet_rgb_from_bytes(xml_bytes),
+            Some((0x2b, 0x7a, 0x5b))
+        );
+
+        let emerald = parsed.resolved_colors_with_monet(None);
+        let sakura = parsed.resolved_colors_with_monet(Some((0xd4, 0x58, 0x7a)));
+        assert_ne!(
+            emerald.header.host_background,
+            sakura.header.host_background
+        );
     }
 }

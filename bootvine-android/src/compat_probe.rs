@@ -10,7 +10,7 @@ use std::{
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
-    android_config::{EditionMode, FullAndroidConfig},
+    android_config::{EditionMode, FullAndroidConfig, format_rgb_hex, probe_system_monet_rgb},
     boot_events::{
         decode_utf8_lines, extract_boot_origin, has_kernel_timestamp, parse_boottime_properties,
         read_system_build_prop_sdk, supplement_props_from_partitions,
@@ -142,6 +142,7 @@ pub struct SystemMetadata {
     pub printk_devkmsg: String,
     pub boottime_count: usize,
     pub log_file_present: bool,
+    pub monet_seed: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -835,6 +836,7 @@ pub fn probe_live_compatibility_with_lang(
     let root_provider = detect_root_provider();
     let selinux_mode = detect_selinux_mode();
     let display_resolution = detect_display_resolution(lang);
+    let monet_seed = probe_system_monet_rgb(true).map_or_else(String::new, format_rgb_hex);
 
     let (hard_requirements_met, mut checks) = probe_system_section(&SystemProbeInputs {
         lang,
@@ -884,6 +886,7 @@ pub fn probe_live_compatibility_with_lang(
             printk_devkmsg,
             boottime_count: dev_out.boottime_count,
             log_file_present: Path::new("/dev/bootvine.log").exists(),
+            monet_seed,
         },
         core,
         probes,
@@ -1056,10 +1059,11 @@ fn write_json_meta_and_checks(out: &mut String, report: &CompatReport) {
     );
     let _ = writeln!(
         out,
-        "    \"printk_devkmsg\": \"{}\", \"boottime_count\": {}, \"log_file_present\": {}",
+        "    \"printk_devkmsg\": \"{}\", \"boottime_count\": {}, \"log_file_present\": {}, \"monet_seed\": \"{}\"",
         json_escape(&m.printk_devkmsg),
         m.boottime_count,
-        m.log_file_present
+        m.log_file_present,
+        json_escape(&m.monet_seed)
     );
     out.push_str("  },\n  \"checks\": [\n");
     for (idx, item) in report.checks.iter().enumerate() {
@@ -1129,8 +1133,9 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
     );
     let _ = writeln!(
         out,
-        "    \"theme\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
+        "    \"theme\": \"{}\", \"monet_seed\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
         d.theme.as_str(),
+        json_escape(&d.monet_seed),
         d.columns,
         d.column_layout.as_str(),
         d.pad_top,
