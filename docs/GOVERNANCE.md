@@ -8,9 +8,13 @@
 
 首次启用本套流水线与治理规则时，请在 GitHub 仓库网页端依次完成以下配置：
 
-### 1. 开启 Actions 读写权限
-进入 **Settings -> Actions -> General -> Workflow permissions**：
-- 勾选 **`Read and write permissions`** 并点击 **Save**（允许 [release.yml](../.github/workflows/release.yml) 自动发布 GitHub Release，并允许 [sync-update-json.yml](../.github/workflows/sync-update-json.yml) 在正式版发布后回写 `update.json` 与 `CHANGELOG.md`）。
+### 1. 开启 Actions 读写权限与 Release 不可变性
+1. 进入 **Settings -> General -> Releases**：
+   - 勾选 **`Enable release immutability`** 并点击 **Save**（`modules.kernelsu.org` 官方模块仓库强制要求所有收录 Release 必须为 `immutable: true`）。
+2. 进入 **Settings -> Actions -> General -> Workflow permissions**：
+   - 勾选 **`Read and write permissions`** 并点击 **Save**（允许 [release.yml](../.github/workflows/release.yml) 自动发布不可变 GitHub Release，并允许 [sync-update-json.yml](../.github/workflows/sync-update-json.yml) 在正式版发布后回写 `update.json` 与 `CHANGELOG.md`）。
+3. 登录 **[KernelSU 开发者门户（developers.kernelsu.org）](https://developers.kernelsu.org)**：
+   - 点击 **安装 / 配置 App**，将官方只读校验 GitHub App（`KernelSU Modules`）授权至当前仓库，用于接收自动同步与 `KernelSU Modules` Check Run 报告。
 
 ### 2. 配置 `main` 分支保护规则集（Rulesets）
 进入 **Settings -> Rules -> Rulesets -> New ruleset -> New branch ruleset**：
@@ -59,17 +63,17 @@
   - `feat(probe): add Qualcomm boot_kpi milestone parser`
   - `fix(surface-host): guard DisplayToken reflection on Android 11`
 
-### 3. 标签驱动发版流程（Tag -> Release -> `update.json`）
-[release.yml](../.github/workflows/release.yml) 会在推送 `v*` 标签时自动同步 `module.prop`、`webroot/index.html` 与 `bootvine-android/Cargo.toml` 版本号，并按公式计算递增整数 `versionCode`：
-- **正式版标签（`vX.Y.Z`，其中 `Y < 100`、`Z < 10`）**：`versionCode = X * 10000 + Y * 100 + Z * 10`（例如 `v0.2.4 -> 240`、`v0.3.0 -> 300`；当补丁号达到 `.9` 后下一版本应进位至 `Y + 1`），自动发布正式 Release 并触发 `update.json` 在线更新源同步。
-- **预发布标签（`vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`，其中 `N` 为 `1..3`）**：自动映射至上一正式版与目标正式版之间的预留区间（如 `v0.2.5-alpha.1 -> 241`、`-beta.1 -> 244`、`-rc.1 -> 247`），**自动勾选 GitHub `Pre-release`**，不会修改 `main` 分支上的稳定版 `update.json`。
+### 3. 标签驱动不可变发版流程（Tag -> Immutable Release -> `modules.kernelsu.org` & `update.json`）
+[release.yml](../.github/workflows/release.yml) 集成官方发布 Action `KernelSU-Modules/tools/actions/module-release`，在推送 `v*` 标签时自动同步 `module.prop`、`webroot/index.html` 与 `bootvine-android/Cargo.toml` 版本号，按公式计算全局单调递增的整数 `versionCode`，并通过 **Draft -> 上传单一通用包 `bootvine-<versionCode>-<version>.zip` -> 发布锁定为 Immutable Release** 流程完成发版：
+- **手动预检（Dry-Run）**：发版前可在 GitHub Actions 页面手动触发 `Release` 工作流（保持 `dry_run: true`，可选填入拟发版本号如 `v0.2.5`），在不创建 Release、不消耗不可变版本号的前提下完整校验 [module.yaml](../module.yaml)、[STORE.md](./STORE.md)、`module.prop` 与 ZIP 结构。
+- **正式版标签（`vX.Y.Z`，其中 `Y < 100`、`Z < 10`）**：`versionCode = X * 10000 + Y * 100 + Z * 10`（例如 `v0.2.5 -> 250`、`v0.3.0 -> 300`；当补丁号达到 `.9` 后下一版本应进位至 `Y + 1`），自动发布正式不可变 Release，几分钟内同步至 `modules.kernelsu.org` 并触发 `update.json` 在线更新源回写。
+- **预发布标签（`vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`，其中 `N` 为 `1..3`）**：自动映射至上一正式版与目标正式版之间的预留区间（如 `v0.2.5-alpha.1 -> 241`、`-beta.1 -> 244`、`-rc.1 -> 247`），**自动勾选 GitHub `Pre-release`**（注意：RC 同样计入官方 `versionCode` 最高水位线，切勿倒退版本号），不会修改稳定版渠道或 `main` 分支上的 `update.json`。
 
 ```bash
-# 1. （推荐）先在 main 更新 CHANGELOG.md 中对应版本的说明并合入
-# 2. 创建签名标签并推送，自动触发全架构构建、SHA256SUMS 生成与发版：
+# 创建附带更新说明的附注/签名标签（多个 -m 单行写法同时兼容 Windows CMD / PowerShell / Bash）：
 git checkout main && git pull --ff-only
-git tag -s v0.2.4 -m "Release v0.2.4"
-git push origin v0.2.4
+git tag -a v0.2.5 -m "v0.2.5" -m "- Adapt metadata & immutable release workflow for KernelSU Modules" -m "- Auto-proceed on in-place upgrades and preserve config.toml"
+git push origin v0.2.5
 ```
 
 ---

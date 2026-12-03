@@ -6,16 +6,21 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Dry-run precheck only (validate module.yaml, module.prop & ZIP without publishing)"
+        required: false
+        default: true
+        type: boolean
       tag:
-        description: "Existing Git tag to build & publish (e.g. v0.2.4 or v0.2.5-rc.1)"
-        required: true
+        description: "Optional version tag to simulate (dry-run) or publish (e.g. v0.2.5 or v0.2.5-rc.1)"
+        required: false
         type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -27,108 +32,147 @@ env:
 
 jobs:
   # ============================================================================
-  # Job 1: Sync Tag Version -> Release Build -> Strip Check -> GitHub Release
+  # Job 1: Sync Tag Version -> Build Universal ZIP -> KernelSU Precheck & Immutable Release
   # ============================================================================
   release:
-    name: Build & Publish GitHub Release
+    name: Build & Publish Immutable Release
     runs-on: ubuntu-latest
     outputs:
-      tag_name: ${{ steps.meta.outputs.tag_name }}
+      tag_name: ${{ steps.meta.outputs.release_tag }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
     steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: ${{ (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.tag) || '' }}
           fetch-depth: 0
 
-      - name: Parse tag, compute versionCode & sync module/Cargo versions
+      - name: Resolve release mode, compute versionCode & sync module/Cargo versions
         id: meta
         env:
-          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           python3 - <<'PY'
           import os
           import pathlib
           import re
 
-          tag = os.environ["RAW_TAG"].strip()
-          m = re.match(
-              r"^v(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
-              r"(?:-(?P<pre>alpha|beta|rc)(?:\.(?P<prenum>\d+))?)?$",
-              tag,
-          )
-          if not m:
-              raise SystemExit(
-                  f"Unsupported tag format: {tag!r}. Expected vX.Y.Z or vX.Y.Z-(alpha|beta|rc)[.N]"
-              )
+          event_name = os.environ["EVENT_NAME"].strip()
+          ref_name = os.environ["REF_NAME"].strip()
+          input_tag = os.environ["INPUT_TAG"].strip()
+          dry_run = (event_name == "workflow_dispatch") and (os.environ["INPUT_DRY_RUN"] == "true")
 
-          maj = int(m.group("maj"))
-          minor = int(m.group("min"))
-          pat = int(m.group("pat"))
-          pre = m.group("pre")
-          prenum = int(m.group("prenum") or "1")
-          if minor >= 100 or pat >= 10:
-              raise SystemExit(
-                  f"Tag {tag!r} exceeds versionCode slot bounds (minor must be < 100 and patch must be < 10; bump minor version instead)."
-              )
-          if pre is not None and not (1 <= prenum <= 3):
-              raise SystemExit(
-                  f"Pre-release sequence .{prenum} in {tag!r} must be between 1 and 3 to avoid versionCode collisions."
-              )
-
-          base_code = maj * 10000 + minor * 100 + pat * 10
-          if pre is None:
-              is_prerelease = False
-              version_code = base_code
-          else:
-              is_prerelease = True
-              offsets = {"alpha": -9, "beta": -6, "rc": -3}
-              version_code = base_code + offsets[pre] + (prenum - 1)
-              if version_code <= 0:
-                  raise SystemExit(f"Computed versionCode {version_code} must be positive")
-
-          cargo_version = tag[1:]  # strip leading 'v'
-
-          # 1. Sync packaging/ksu-module/module.prop
           prop_path = pathlib.Path("packaging/ksu-module/module.prop")
           prop_text = prop_path.read_text(encoding="utf-8")
-          prop_text = re.sub(r"(?m)^version=.*$", f"version={tag}", prop_text)
-          prop_text = re.sub(r"(?m)^versionCode=.*$", f"versionCode={version_code}", prop_text)
-          prop_path.write_text(prop_text, encoding="utf-8", newline="\n")
 
-          # 2. Sync packaging/ksu-module/webroot/index.html version badge
-          html_path = pathlib.Path("packaging/ksu-module/webroot/index.html")
-          html_text = html_path.read_text(encoding="utf-8")
-          html_text, html_count = re.subn(
-              r'(<span[^>]*\bid="moduleVersionPill"[^>]*>)[^<]*(</span>)',
-              rf"\g<1>{tag}\g<2>",
-              html_text,
-              count=1,
+          if event_name == "push":
+              raw_tag = ref_name
+              release_tag = raw_tag
+          else:
+              if not dry_run and not input_tag:
+                  raise SystemExit(
+                      "Publishing via workflow_dispatch (dry_run=false) requires specifying an existing v* tag."
+                  )
+              raw_tag = input_tag
+              release_tag = input_tag
+
+          if raw_tag:
+              m = re.match(
+                  r"^v(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
+                  r"(?:-(?P<pre>alpha|beta|rc)(?:\.(?P<prenum>\d+))?)?$",
+                  raw_tag,
+              )
+              if not m:
+                  raise SystemExit(
+                      f"Unsupported tag format: {raw_tag!r}. Expected vX.Y.Z or vX.Y.Z-(alpha|beta|rc)[.N]"
+                  )
+
+              maj = int(m.group("maj"))
+              minor = int(m.group("min"))
+              pat = int(m.group("pat"))
+              pre = m.group("pre")
+              prenum = int(m.group("prenum") or "1")
+              if minor >= 100 or pat >= 10:
+                  raise SystemExit(
+                      f"Tag {raw_tag!r} exceeds versionCode slot bounds (minor must be < 100 and patch must be < 10; bump minor version instead)."
+                  )
+              if pre is not None and not (1 <= prenum <= 3):
+                  raise SystemExit(
+                      f"Pre-release sequence .{prenum} in {raw_tag!r} must be between 1 and 3 to avoid versionCode collisions."
+                  )
+
+              base_code = maj * 10000 + minor * 100 + pat * 10
+              if pre is None:
+                  is_prerelease = False
+                  version_code = base_code
+              else:
+                  is_prerelease = True
+                  offsets = {"alpha": -9, "beta": -6, "rc": -3}
+                  version_code = base_code + offsets[pre] + (prenum - 1)
+                  if version_code <= 0:
+                      raise SystemExit(f"Computed versionCode {version_code} must be positive")
+
+              module_version = raw_tag
+              cargo_version = raw_tag[1:]  # strip leading 'v'
+
+              # 1. Sync packaging/ksu-module/module.prop
+              prop_text = re.sub(r"(?m)^version=.*$", f"version={module_version}", prop_text)
+              prop_text = re.sub(r"(?m)^versionCode=.*$", f"versionCode={version_code}", prop_text)
+              prop_path.write_text(prop_text, encoding="utf-8", newline="\n")
+
+              # 2. Sync packaging/ksu-module/webroot/index.html version badge
+              html_path = pathlib.Path("packaging/ksu-module/webroot/index.html")
+              html_text = html_path.read_text(encoding="utf-8")
+              html_text, html_count = re.subn(
+                  r'(<span[^>]*\bid="moduleVersionPill"[^>]*>)[^<]*(</span>)',
+                  rf"\g<1>{module_version}\g<2>",
+                  html_text,
+                  count=1,
+              )
+              if html_count != 1:
+                  raise SystemExit("Failed to update moduleVersionPill in packaging/ksu-module/webroot/index.html")
+              html_path.write_text(html_text, encoding="utf-8", newline="\n")
+
+              # 3. Sync bootvine-android/Cargo.toml package version
+              cargo_path = pathlib.Path("bootvine-android/Cargo.toml")
+              cargo_text = cargo_path.read_text(encoding="utf-8")
+              cargo_text, count = re.subn(
+                  r'(?m)^version\s*=\s*"[^"]+"',
+                  f'version = "{cargo_version}"',
+                  cargo_text,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("Failed to update version in bootvine-android/Cargo.toml")
+              cargo_path.write_text(cargo_text, encoding="utf-8", newline="\n")
+          else:
+              # Tagless dry-run precheck: read current version & versionCode from module.prop
+              vm = re.search(r"(?m)^version=(.+)$", prop_text)
+              cm = re.search(r"(?m)^versionCode=(\d+)$", prop_text)
+              if not vm or not cm:
+                  raise SystemExit("Missing version or versionCode in packaging/ksu-module/module.prop")
+              module_version = vm.group(1).strip()
+              version_code = int(cm.group(1).strip())
+              is_prerelease = "-" in module_version
+
+          safe_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", module_version).strip("._-")[:64] or "unknown"
+          expected_asset = f"bootvine-{version_code}-{safe_ver}.zip"
+
+          print(
+              f"Release metadata: version={module_version}, versionCode={version_code}, "
+              f"tag={release_tag or '(none)'}, prerelease={is_prerelease}, dry_run={dry_run}, asset={expected_asset}"
           )
-          if html_count != 1:
-              raise SystemExit("Failed to update moduleVersionPill in packaging/ksu-module/webroot/index.html")
-          html_path.write_text(html_text, encoding="utf-8", newline="\n")
-
-          # 3. Sync bootvine-android/Cargo.toml package version
-          cargo_path = pathlib.Path("bootvine-android/Cargo.toml")
-          cargo_text = cargo_path.read_text(encoding="utf-8")
-          cargo_text, count = re.subn(
-              r'(?m)^version\s*=\s*"[^"]+"',
-              f'version = "{cargo_version}"',
-              cargo_text,
-              count=1,
-          )
-          if count != 1:
-              raise SystemExit("Failed to update version in bootvine-android/Cargo.toml")
-          cargo_path.write_text(cargo_text, encoding="utf-8", newline="\n")
-
-          print(f"Synced release metadata: tag={tag}, cargo={cargo_version}, versionCode={version_code}, prerelease={is_prerelease}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"tag_name={tag}\n")
-              out.write(f"cargo_version={cargo_version}\n")
+              out.write(f"module_version={module_version}\n")
+              out.write(f"release_tag={release_tag}\n")
               out.write(f"version_code={version_code}\n")
+              out.write(f"expected_asset={expected_asset}\n")
               out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
+              out.write(f"dry_run={'true' if dry_run else 'false'}\n")
           PY
 
       - name: Set up JDK 17
@@ -182,14 +226,15 @@ jobs:
       - name: Prepare Nerd Font & compile SurfaceHost DEX jar
         run: bash ./scripts/prepare-ci-assets.sh
 
-      - name: Build multi-ABI Release packages
+      - name: Build multi-ABI universal module ZIP
         run: bash ./scripts/build-android-module.sh
 
-      - name: Strip verification, generate SHA256SUMS & build summary
+      - name: Verify stripped ELF binaries & compose release notes (annotated tag -> CHANGELOG -> git log)
         env:
-          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          MODULE_VERSION: ${{ steps.meta.outputs.module_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          EXPECTED_ASSET: ${{ steps.meta.outputs.expected_asset }}
         run: |
           for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
             bin_path="target/$target/release/bootvine-android"
@@ -199,78 +244,97 @@ jobs:
             }
           done
 
-          (
-            cd dist
-            sha256sum \
-              "bootvine-android-${TAG_NAME}-universal.zip" \
-              "bootvine-android-${TAG_NAME}-arm64-v8a.zip" \
-              "bootvine-android-${TAG_NAME}-armeabi-v7a.zip" \
-              "bootvine-android-${TAG_NAME}-x86_64.zip" \
-              "bootvine-android-${TAG_NAME}-x86.zip" \
-              > SHA256SUMS
-          )
-
-          {
-            echo "## Release Build Summary (\`${TAG_NAME}\`)"
-            echo "- **versionCode**: \`${VERSION_CODE}\`"
-            echo "- **Pre-release**: \`${IS_PRERELEASE}\`"
-            echo ""
-            echo "### SHA256SUMS"
-            echo '```text'
-            cat dist/SHA256SUMS
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Compose release notes from CHANGELOG.md or git log
-        env:
-          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          REPO: ${{ github.repository }}
-        run: |
           python3 - <<'PY'
+          import hashlib
           import os
           import pathlib
           import re
           import subprocess
 
-          tag = os.environ["TAG_NAME"]
+          mod_ver = os.environ["MODULE_VERSION"]
+          tag = os.environ["RELEASE_TAG"].strip()
           vcode = os.environ["VERSION_CODE"]
-          repo = os.environ["REPO"]
+          expected_asset = os.environ["EXPECTED_ASSET"]
 
-          notes = ""
+          uni_zip = pathlib.Path(f"dist/bootvine-android-{mod_ver}-universal.zip")
+          if not uni_zip.is_file():
+              raise SystemExit(f"Missing universal module package: {uni_zip}")
+          sha256 = hashlib.sha256(uni_zip.read_bytes()).hexdigest()
+
+          # 1. Read annotated tag message if `git tag -a` / `git tag -s` was pushed
+          tag_notes = ""
+          tag_body_only = ""
+          if tag:
+              obj_type = subprocess.run(
+                  ["git", "for-each-ref", f"refs/tags/{tag}", "--format=%(objecttype)"],
+                  text=True,
+                  capture_output=True,
+              ).stdout.strip()
+              if obj_type == "tag":
+                  subj = subprocess.run(
+                      ["git", "for-each-ref", f"refs/tags/{tag}", "--format=%(contents:subject)"],
+                      text=True,
+                      capture_output=True,
+                  ).stdout.strip()
+                  body = subprocess.run(
+                      ["git", "for-each-ref", f"refs/tags/{tag}", "--format=%(contents:body)"],
+                      text=True,
+                      capture_output=True,
+                  ).stdout
+                  body = re.sub(
+                      r"-----BEGIN (?:PGP|SSH) SIGNATURE-----.*?-----END (?:PGP|SSH) SIGNATURE-----",
+                      "",
+                      body,
+                      flags=re.DOTALL,
+                  ).strip()
+                  tag_body_only = body
+                  tag_notes = f"{subj}\n\n{body}".strip() if body else subj
+
+          # 2. Read matching section in CHANGELOG.md (if present)
+          changelog_notes = ""
           changelog_path = pathlib.Path("CHANGELOG.md")
+          lookup_ver = tag or mod_ver
           if changelog_path.is_file():
               text = changelog_path.read_text(encoding="utf-8")
               pattern = re.compile(
-                  rf"^##\s+\[?{re.escape(tag)}\]?\s*$\n(.*?)(?=^##\s+|\Z)",
+                  rf"^##\s+\[?{re.escape(lookup_ver)}\]?\s*$\n(.*?)(?=^##\s+|\Z)",
                   re.MULTILINE | re.DOTALL,
               )
               m = pattern.search(text)
               if m:
-                  notes = m.group(1).strip()
-                  notes = re.sub(r"\n---\s*$", "", notes).strip()
+                  changelog_notes = re.sub(r"\n---\s*$", "", m.group(1).strip()).strip()
 
-          if not notes:
+          # Prefer multi-line annotated tag message; if annotated tag only has a generic
+          # "Release vX.Y.Z" subject, use CHANGELOG.md when available, else annotated tag subject.
+          generic_subject = bool(
+              tag_notes
+              and not tag_body_only
+              and re.fullmatch(rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(lookup_ver)}", tag_notes, re.IGNORECASE)
+          )
+          if tag_notes and (tag_body_only or not generic_subject or not changelog_notes):
+              notes = tag_notes
+          elif changelog_notes:
+              notes = changelog_notes
+          else:
               tags = subprocess.check_output(
                   ["git", "tag", "--sort=-creatordate"], text=True
               ).splitlines()
-              prev_tag = next((t for t in tags if t.strip() and t.strip() != tag), "")
-              rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
-              commits = subprocess.check_output(
+              prev_tag = next((t for t in tags if t.strip() and t.strip() != lookup_ver), "")
+              rev_range = f"{prev_tag}..{lookup_ver}" if (prev_tag and tag) else "HEAD~5..HEAD"
+              proc = subprocess.run(
                   ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s (%h)"],
                   text=True,
-              ).strip()
-              notes = "### 更新内容 / What's Changed\n" + (commits or f"- Release {tag}")
+                  capture_output=True,
+              )
+              commits = proc.stdout.strip()
+              notes = "### Highlights / 更新内容\n" + (commits or f"- Release {lookup_ver}")
 
-          checksums = pathlib.Path("dist/SHA256SUMS").read_text(encoding="utf-8").strip()
           footer = (
               f"\n\n---\n\n"
-              f"## 📦 刷入说明 / Installation (`versionCode={vcode}`)\n\n"
-              f"- **推荐下载 / Recommended**: `bootvine-android-{tag}-universal.zip`（四合一通用包，自动适配 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）\n"
-              f"- **按需精简包 / Per-ABI ZIPs**: 若需最小包体积，可按本机架构下载对应独立包（如主流 64 位手机选择 `arm64-v8a`）\n"
-              f"- **刷入流程**: 在 KernelSU / BakaSU / SukiSU / APatch / Magisk 管理器中选择刷入，查看预检报告后在 30 秒内按 **【音量+】** 确认安装（升级自动保留 `config.toml`）\n\n"
-              f"### 🔐 SHA-256 校验值 / Checksums\n\n"
-              f"```text\n{checksums}\n```\n"
+              f"## 📦 Installation / 刷入说明 (`versionCode={vcode}`)\n\n"
+              f"- **Package**: `{expected_asset}` (4-in-1 universal ZIP for `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`, extracts native ABI only)\n"
+              f"- **SHA-256**: `{sha256}`\n"
+              f"- **Install / Upgrade**: Install via **KernelSU Modules** (or select ZIP manually in KernelSU / APatch / Magisk). Fresh installs prompt for **[Volume +]** within 30s; upgrades proceed automatically and preserve `config.toml`.\n"
           )
 
           pathlib.Path("dist/RELEASE_NOTES.md").write_text(
@@ -278,29 +342,44 @@ jobs:
           )
           PY
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      # Prechecks module.yaml + universal ZIP with the official @kernelsu-modules/validator,
+      # then publishes via draft -> single asset upload -> immutable release verification.
+      - name: Validate & publish immutable KernelSU module release
+        id: ksu_release
+        uses: KernelSU-Modules/tools/actions/module-release@424471eacf6c0bd00e8e3708980f6b1882b5bf33
         with:
-          tag_name: ${{ steps.meta.outputs.tag_name }}
-          name: "Bootvine for Android ${{ steps.meta.outputs.tag_name }}"
-          body_path: dist/RELEASE_NOTES.md
-          draft: false
-          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
-          fail_on_unmatched_files: true
-          files: |
-            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-universal.zip
-            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-arm64-v8a.zip
-            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-armeabi-v7a.zip
-            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-x86_64.zip
-            dist/bootvine-android-${{ steps.meta.outputs.tag_name }}-x86.zip
-            dist/SHA256SUMS
+          zip: dist/bootvine-android-${{ steps.meta.outputs.module_version }}-universal.zip
+          manifest: module.yaml
+          tag: ${{ steps.meta.outputs.release_tag }}
+          name: ${{ steps.meta.outputs.release_tag && format('Bootvine for Android {0}', steps.meta.outputs.release_tag) || '' }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          release-notes-file: dist/RELEASE_NOTES.md
+          require-immutable: true
+          dry-run: ${{ steps.meta.outputs.dry_run }}
+
+      # Pass action outputs through env: (never interpolate untrusted strings directly into run:)
+      - name: Record release summary
+        env:
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          ASSET_NAME: ${{ steps.ksu_release.outputs.asset-name }}
+          SHA256: ${{ steps.ksu_release.outputs.sha256 }}
+          RELEASE_URL: ${{ steps.ksu_release.outputs.release-url }}
+          VERSION_CODE: ${{ steps.ksu_release.outputs.version-code }}
+        run: |
+          echo "Asset: ${ASSET_NAME} (versionCode=${VERSION_CODE})"
+          echo "SHA-256: ${SHA256}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "Dry-run precheck completed cleanly; no GitHub Release was published."
+          else
+            echo "Immutable Release URL: ${RELEASE_URL}"
+          fi
 
   # ============================================================================
-  # Job 2: Sync update.json & CHANGELOG.md on main (Stable Releases Only)
+  # Job 2: Sync update.json & CHANGELOG.md on main (Published Stable Releases Only)
   # ============================================================================
   sync-update-manifest:
     name: Sync KernelSU update.json (Stable Only)
     needs: release
-    if: needs.release.outputs.is_prerelease == 'false'
+    if: needs.release.outputs.dry_run == 'false' && needs.release.outputs.is_prerelease == 'false'
     uses: ./.github/workflows/sync-update-json.yml
     secrets: inherit

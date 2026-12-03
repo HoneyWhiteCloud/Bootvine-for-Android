@@ -70,9 +70,21 @@ fi
 
 chmod 0755 "$PROBE_DIR/bin/bootvine-android"
 
+INSTALLER_API="${API:-$(getprop ro.build.version.sdk 2>/dev/null)}"
+export BOOTVINE_INSTALLER_API="$INSTALLER_API"
+[ -n "${KSU:-}" ] && export KSU
+[ -n "${KSU_VER:-}" ] && export KSU_VER
+[ -n "${KSU_VER_CODE:-}" ] && export KSU_VER_CODE
+[ -n "${KSU_KERNEL_VER_CODE:-}" ] && export KSU_KERNEL_VER_CODE
+[ -n "${APATCH:-}" ] && export APATCH
+[ -n "${APATCH_VER:-}" ] && export APATCH_VER
+[ -n "${APATCH_VER_CODE:-}" ] && export APATCH_VER_CODE
+[ -n "${MAGISK_VER:-}" ] && export MAGISK_VER
+[ -n "${MAGISK_VER_CODE:-}" ] && export MAGISK_VER_CODE
+
 ui_print "$(msg '- 正在扫描内核与机型特性...' '- 正在掃描核心與機型特性...' '- Scanning kernel & device probes...')"
 PROBE_EXIT=0
-PROBE_REPORT="$(BOOTVINE_INSTALLER_API="${API:-}" "$PROBE_DIR/bin/bootvine-android" --mode probe --lang "$UI_LANG" --module-dir "$PROBE_DIR" 2>&1)" || PROBE_EXIT=$?
+PROBE_REPORT="$("$PROBE_DIR/bin/bootvine-android" --mode probe --lang "$UI_LANG" --module-dir "$PROBE_DIR" 2>&1)" || PROBE_EXIT=$?
 
 if [ -n "$PROBE_REPORT" ]; then
   printf '%s\n' "$PROBE_REPORT" | while IFS= read -r line; do
@@ -88,13 +100,18 @@ if [ "$PROBE_EXIT" -ne 0 ]; then
   abort "$(msg '! 不满足硬性运行依赖，已中止' '! 不滿足硬性執行依賴，已中止' '! Hard requirements not met; aborted')"
 fi
 
-ui_print " "
-ui_print "------------------------------"
-ui_print "$(msg '请用音量键确认是否安装模块:' '請用音量鍵確認是否安裝模組:' 'Confirm installation with Volume keys:')"
-ui_print "$(msg ' [音量+] 同意并继续安装' ' [音量+] 同意並繼續安裝' ' [Vol +] Confirm & Install')"
-ui_print "$(msg ' [音量-] 放弃并退出安装' ' [音量-] 放棄並退出安裝' ' [Vol -] Cancel & Exit')"
-ui_print "$(msg ' (30秒超时未按键自动退出)' ' (30秒逾時未按鍵自動退出)' ' (Auto-exits after 30s timeout)')"
-ui_print "------------------------------"
+rm -rf "$PROBE_DIR"
+
+INSTALLED_MOD_DIR="${NVBASE:-/data/adb}/modules/${MODID:-bootvine}"
+IS_UPGRADE=0
+if [ -d "$INSTALLED_MOD_DIR" ] && [ ! -f "$INSTALLED_MOD_DIR/remove" ]; then
+  IS_UPGRADE=1
+fi
+
+has_hardware_volume_keys() {
+  [ -x /system/bin/getevent ] || return 1
+  /system/bin/getevent -lp 2>/dev/null | grep -Eq 'KEY_VOLUMEUP|0073'
+}
 
 wait_for_volume_decision() {
   local stream="$TMPDIR/bootvine_vol.stream"
@@ -139,24 +156,36 @@ wait_for_volume_decision() {
   echo "$decision"
 }
 
-USER_CHOICE="$(wait_for_volume_decision)"
-rm -rf "$PROBE_DIR"
+ui_print " "
+if [ "$IS_UPGRADE" -eq 1 ]; then
+  ui_print "$(msg '- 检测到已安装旧版，覆盖升级自动继续...' '- 偵測到已安裝舊版，覆蓋升級自動繼續...' '- Existing installation detected, upgrading automatically...')"
+elif ! has_hardware_volume_keys; then
+  ui_print "$(msg '- 未检测到实体音量键，已自动确认安装...' '- 未偵測到實體音量鍵，已自動確認安裝...' '- No physical Volume keys detected, proceeding automatically...')"
+else
+  ui_print "------------------------------"
+  ui_print "$(msg '请用音量键确认是否安装模块:' '請用音量鍵確認是否安裝模組:' 'Confirm installation with Volume keys:')"
+  ui_print "$(msg ' [音量+] 同意并继续安装' ' [音量+] 同意並繼續安裝' ' [Vol +] Confirm & Install')"
+  ui_print "$(msg ' [音量-] 放弃并退出安装' ' [音量-] 放棄並退出安裝' ' [Vol -] Cancel & Exit')"
+  ui_print "$(msg ' (30秒超时未按键自动退出)' ' (30秒逾時未按鍵自動退出)' ' (Auto-exits after 30s timeout)')"
+  ui_print "------------------------------"
 
-case "$USER_CHOICE" in
-  UP)
-    ui_print "$(msg '- [音量+] 确认安装，正在释放文件...' '- [音量+] 確認安裝，正在釋放檔案...' '- [Vol +] Confirmed, extracting files...')"
-    ;;
-  DOWN)
-    abort "$(msg '! [音量-] 已取消并退出安装' '! [音量-] 已取消並退出安裝' '! [Vol -] Installation cancelled by user')"
-    ;;
-  *)
-    abort "$(msg '! 30秒超时未操作，已自动退出' '! 30秒逾時未操作，已自動退出' '! Timed out after 30s; installation aborted')"
-    ;;
-esac
+  USER_CHOICE="$(wait_for_volume_decision)"
+  case "$USER_CHOICE" in
+    UP)
+      ui_print "$(msg '- [音量+] 确认安装，正在释放文件...' '- [音量+] 確認安裝，正在釋放檔案...' '- [Vol +] Confirmed, extracting files...')"
+      ;;
+    DOWN)
+      abort "$(msg '! [音量-] 已取消并退出安装' '! [音量-] 已取消並退出安裝' '! [Vol -] Installation cancelled by user')"
+      ;;
+    *)
+      abort "$(msg '! 30秒超时未操作，已自动退出' '! 30秒逾時未操作，已自動退出' '! Timed out after 30s; installation aborted')"
+      ;;
+  esac
+fi
 
 OLD_CFG_BACKUP="$TMPDIR/old_bootvine_config.toml"
-if [ -f "/data/adb/modules/bootvine/config.toml" ]; then
-  cp -f "/data/adb/modules/bootvine/config.toml" "$OLD_CFG_BACKUP"
+if [ -f "$INSTALLED_MOD_DIR/config.toml" ]; then
+  cp -f "$INSTALLED_MOD_DIR/config.toml" "$OLD_CFG_BACKUP"
 fi
 
 unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2 || abort "$(msg '! 解压失败' '! 解壓失敗' '! Failed to extract module files')"
@@ -182,7 +211,7 @@ set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 
 REPORT_TMP="$MODPATH/compat-report.json.tmp"
-if BOOTVINE_INSTALLER_API="${API:-}" "$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$REPORT_TMP" &&
+if "$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$REPORT_TMP" &&
    [ -s "$REPORT_TMP" ] && mv -f "$REPORT_TMP" "$MODPATH/compat-report.json"; then
   set_perm "$MODPATH/compat-report.json" 0 0 0644
 else

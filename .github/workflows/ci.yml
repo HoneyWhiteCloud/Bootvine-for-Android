@@ -36,13 +36,15 @@ jobs:
         run: |
           echo "Checking shell scripts and module metadata for CRLF (\r)..."
           if grep -rn $'\r' \
+            module.yaml \
+            docs/STORE.md \
             scripts/*.sh \
             packaging/ksu-module/*.sh \
             packaging/ksu-module/module.prop \
             packaging/ksu-module/config.toml \
             packaging/ksu-module/META-INF/com/google/android/update-binary \
             packaging/ksu-module/META-INF/com/google/android/updater-script; then
-            echo "::error::CRLF line endings detected in Android/Linux scripts! Please convert to LF."
+            echo "::error::CRLF line endings detected in Android/Linux scripts or metadata! Please convert to LF."
             exit 1
           fi
 
@@ -145,6 +147,7 @@ jobs:
         run: bash ./scripts/build-android-module.sh
 
       - name: Verify ELF binaries, 16KB page alignment & ZIP layout
+        id: pkg_meta
         run: |
           READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
@@ -159,6 +162,7 @@ jobs:
           done
 
           VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           for suffix in arm64-v8a armeabi-v7a x86_64 x86 universal; do
             zip_file="dist/bootvine-android-${VERSION}-${suffix}.zip"
             [ -s "$zip_file" ] || { echo "::error::Missing package: $zip_file"; exit 1; }
@@ -169,6 +173,13 @@ jobs:
           done
 
           (cd dist && sha256sum bootvine-android-*.zip > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Precheck module.yaml & universal ZIP with KernelSU Modules validator (dry-run)
+        uses: KernelSU-Modules/tools/actions/module-release@424471eacf6c0bd00e8e3708980f6b1882b5bf33
+        with:
+          zip: dist/bootvine-android-${{ steps.pkg_meta.outputs.version }}-universal.zip
+          manifest: module.yaml
+          dry-run: true
 
       - name: Upload CI module artifacts
         uses: actions/upload-artifact@v4

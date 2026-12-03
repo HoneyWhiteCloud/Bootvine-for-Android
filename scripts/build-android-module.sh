@@ -227,11 +227,15 @@ package_single_abi "x86_64"      "x64"   "x86_64-linux-android"
 package_single_abi "x86"         "x86"   "i686-linux-android"
 package_universal
 
+SAFE_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[^A-Za-z0-9._-]+/_/g; s/^[._-]+//; s/[._-]+$//' | cut -c1-64)"
+[ -z "$SAFE_VERSION" ] && SAFE_VERSION="unknown"
+RELEASE_ASSET_NAME="bootvine-${VERSION_CODE}-${SAFE_VERSION}.zip"
+
 cat > "$REPO_ROOT/dist/update.json" <<EOF
 {
   "version": "${VERSION}",
   "versionCode": ${VERSION_CODE},
-  "zipUrl": "https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases/download/${VERSION}/bootvine-android-${VERSION}-universal.zip",
+  "zipUrl": "https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases/download/${VERSION}/${RELEASE_ASSET_NAME}",
   "changelog": "https://raw.githubusercontent.com/HoneyWhiteCloud/Bootvine-for-Android/main/CHANGELOG.md"
 }
 EOF

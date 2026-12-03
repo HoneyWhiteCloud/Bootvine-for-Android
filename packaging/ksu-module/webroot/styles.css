@@ -45,8 +45,17 @@
   --shape-full: 999px;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --inset-top: var(--window-inset-top, env(safe-area-inset-top, 0px));
-  --inset-bottom: var(--window-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --inset-top: max(
+    var(--bootvine-inset-top-floor, 0px),
+    var(--window-inset-top, 0px),
+    var(--safe-area-inset-top, 0px),
+    env(safe-area-inset-top, 0px)
+  );
+  --inset-bottom: max(
+    var(--window-inset-bottom, 0px),
+    var(--safe-area-inset-bottom, 0px),
+    env(safe-area-inset-bottom, 0px)
+  );
 }
 
 :root[data-scheme="light"] {

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/KernelSU-Modules/tools/main/schemas/module.schema.json
+schemaVersion: 1
+id: bootvine
+name: Bootvine for Android
+summary: Structured boot dependency tree, multi-vendor boot probes, and Material You WebUI configurator on a mountless SurfaceFlinger overlay
+description: docs/STORE.md
+license: GPL-3.0-or-later
+homepage: https://github.com/HoneyWhiteCloud/Bootvine-for-Android
+support: https://github.com/HoneyWhiteCloud/Bootvine-for-Android/issues
+tags:
+  - system
+  - tools
+  - webui
+  - diagnostics
+  - boot
+metamodule: false
+
+authors:
+  - name: HoneyWhiteCloud
+    url: https://github.com/HoneyWhiteCloud
+
+compatibility:
+  androidMinApi: 29
+  architectures:
+    - arm64-v8a
+    - armeabi-v7a
+    - x86_64
+    - x86
+
+release:
+  assetPattern: "bootvine-*.zip"

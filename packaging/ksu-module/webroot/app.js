@@ -1205,13 +1205,50 @@
     });
   }
 
+  function setupEdgeToEdgeInsets() {
+    const root = document.documentElement;
+    let portraitTopFloorPx = 0;
+
+    const syncTopFloor = () => {
+      const isPortrait = window.innerHeight >= window.innerWidth;
+      if (!isPortrait) {
+        root.style.setProperty("--bootvine-inset-top-floor", "0px");
+        return;
+      }
+      const rawTop =
+        root.style.getPropertyValue("--safe-area-inset-top") ||
+        getComputedStyle(root).getPropertyValue("--window-inset-top");
+      const parsed = parseFloat(rawTop);
+      if (Number.isFinite(parsed) && parsed > portraitTopFloorPx) {
+        portraitTopFloorPx = parsed;
+      }
+      if (portraitTopFloorPx > 0) {
+        root.style.setProperty("--bootvine-inset-top-floor", `${portraitTopFloorPx}px`);
+      }
+    };
+
+    const observer = new MutationObserver(syncTopFloor);
+    observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+    window.addEventListener("resize", syncTopFloor, { passive: true });
+    syncTopFloor();
+
+    if (typeof window.ksu === "undefined") return;
+    try {
+      // Prefer MD3 edge-to-edge mode (keeps status bar visible and avoids BakaSU's
+      // 0px top-inset drop when systemBars are hidden without displayCutout union).
+      if (typeof window.ksu.enableEdgeToEdge === "function") {
+        window.ksu.enableEdgeToEdge(true);
+      } else if (typeof window.ksu.enableInsets === "function") {
+        window.ksu.enableInsets(true);
+      } else if (typeof window.ksu.fullScreen === "function") {
+        window.ksu.fullScreen(true);
+      }
+    } catch (_) {}
+  }
+
   document.addEventListener("DOMContentLoaded", async () => {
     isNativeBridge = detectNativeBridge();
-    if (typeof window.ksu !== "undefined" && typeof window.ksu.fullScreen === "function") {
-      try {
-        window.ksu.fullScreen(true);
-      } catch (_) {}
-    }
+    setupEdgeToEdgeInsets();
 
     bindUi();
     applyStaticTranslations();
