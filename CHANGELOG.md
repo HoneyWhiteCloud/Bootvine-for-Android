@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## v0.2.5
+
+### Highlights / 更新内容
+- feat(ksu-module): adapt metadata and immutable release workflow for KernelSU Modules (da96088)
+- ci(update): sign manifest sync commits via GraphQL API and bump update.json to v0.2.4 (81d1771)
+
+---
+
 ## v0.2.4
 
 ### 修复与改进 / Bug Fixes & Improvements
