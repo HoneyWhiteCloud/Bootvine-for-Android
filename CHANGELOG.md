@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v0.2.6-rc.2
+
+### 界面与交互升级 / UI & UX Refinements
+- **导航栏升级为 Material 3 Expressive 悬浮胶囊栏（Floating Capsule Dock）**：移除贴边通栏样式，移动端（`<768px`）改为底部居中悬浮跑道胶囊，宽屏/平板/桌面端（`>=768px`）改为左侧垂直居中的紧凑纵向悬浮胶囊（移除通高侧栏背景墙与分割线，顶栏与双栏工作台像素级对齐）；叠加毛玻璃背景模糊（`backdrop-filter`）、深浅双模式分层阴影与 `1px` 半透明轮廓线。
+- **同心圆角选中胶囊与全胶囊触控水波纹**：子标签项采用严格同心圆角（`R_outer = R_inner + 6px`）均匀贴合外胶囊弧度，保留弹簧展开动效并将有界 MD3 水波纹扩展至整颗子胶囊。
+- **Floating Capsule Navigation Dock (EN)**: Transformed `.md-nav-bar` from an edge-to-edge bar into a Material 3 Expressive floating stadium capsule (centered horizontal dock on `<768px` and floating vertical dock on `>=768px` with pixel-aligned top bar and workspace), featuring frosted backdrop blur, concentric active pills (`R_outer = R_inner + 6px`), and full-pill MD3 touch ripples.
+
+---
+
 ## v0.2.6-rc.1
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades
