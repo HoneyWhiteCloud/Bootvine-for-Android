@@ -15,6 +15,8 @@
     })();
   </script>
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./css/boot-report.css" />
+  <link rel="stylesheet" href="./css/tui-simulator.css" />
 </head>
 <body>
   <!-- MD3 Startup Loading & Timeout Rescue Overlay -->
@@ -369,138 +371,52 @@
       <article class="md-card md-sticky-pane">
         <div class="card-header">
           <div class="card-title-group">
-            <h3 class="card-title" data-i18n="card_tui_preview">开机画布配色实时预览</h3>
-            <p class="card-subtitle" data-i18n="hint_tui_preview">仅供配色参考，非实际预览效果</p>
+            <h3 class="card-title" data-i18n="card_tui_preview">真机比例画布实时预览</h3>
+            <p class="card-subtitle tabular" id="simSpecSub">1080×2376 · 68×42 · 竖屏</p>
           </div>
           <span class="md-chip" id="previewThemeName">Tokyo Night</span>
         </div>
-        <div class="tui-mock" id="tuiMock">
-          <!-- Header: Origin segments + total boot clock -->
-          <div class="tui-header">
-            <div class="tui-segments">
-              <span class="tui-seg seg-host" id="mockHostSeg">OnePlus 13</span>
-              <span class="tui-seg seg-os" id="mockOsSeg">ColorOS 16</span>
-              <span class="tui-seg seg-kernel" id="mockKernelSeg">Linux 6.6</span>
-            </div>
-            <span class="tui-total tabular">17.8s</span>
-          </div>
 
-          <!-- Stage 1 summary -->
-          <div class="tui-stage">
-            <span class="tui-branch">├─</span>
-            <span class="tui-soft">Stage 1</span>
-            <span class="tui-ok">✓ done in <span class="tabular">9.4s</span></span>
-            <span class="tui-muted tui-wide-inline">│ 28 units</span>
-          </div>
+        <div class="tui-sim-toolbar">
+          <button type="button" class="tui-sim-btn" id="btnSimRotate" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            <span data-sim-rotate-label data-i18n="sim_orient_auto">跟随真机</span>
+          </button>
 
-          <!-- Stage 2 header + Dependency waiting tree -->
-          <div class="tui-tree" id="tuiTreeSection">
-            <div class="tui-tree-head tui-wide-grid">
-              <span><span class="tui-branch">└─</span> <strong class="tui-phase-cur">Stage 2</strong> <span class="tui-phase-cur tabular">8.4s</span></span>
-              <span class="tui-col-meta tui-muted">Kind</span>
-              <span class="tui-col-meta tui-muted">Description</span>
-              <span class="tui-col-run tui-muted">Running</span>
-            </div>
+          <button type="button" class="tui-sim-btn" id="btnSimScaleMode" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+            <span data-sim-scale-label data-i18n="sim_scale_fit">等比适配</span>
+          </button>
 
-            <div class="tui-tree-row">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;├─</span> <span class="tui-ok">✓</span> <span class="tui-target">phase-100.target</span></span>
-              <span class="tui-col-meta tui-muted">target</span>
-              <span class="tui-col-meta tui-muted">Bootstrap &amp; Package Manager</span>
-              <span class="tui-col-run tabular"></span>
-            </div>
+          <button type="button" class="tui-sim-btn" id="btnSimFade">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+            <span data-i18n="sim_btn_fade">预览淡出</span>
+          </button>
 
-            <div class="tui-tree-row tui-wide-only">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;├─</span> <span class="tui-phase-cur">◆</span> <strong class="tui-phase-cur">phase-200.target</strong></span>
-              <span class="tui-col-meta tui-muted">target</span>
-              <span class="tui-col-meta tui-muted">Core &amp; System Services</span>
-              <span class="tui-col-run tabular"></span>
-            </div>
+          <!-- @DEMO_START -->
+          <select id="selSimDemoRes" class="md-select tui-sim-demo-select" aria-label="Demo Screen Size">
+            <option value="1080x2376">1080×2376 (Phone)</option>
+            <option value="1440x3168">1440×3168 (QHD+)</option>
+            <option value="1600x2560">1600×2560 (Portrait Tablet)</option>
+            <option value="2560x1600">2560×1600 (Landscape Tablet)</option>
+          </select>
+          <!-- @DEMO_END -->
+        </div>
 
-            <div class="tui-tree-row tui-wide-only">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─</span> <span class="tui-ok">✓</span> <span class="tui-muted">ActivityManagerService</span></span>
-              <span class="tui-col-meta tui-muted">service</span>
-              <span class="tui-col-meta tui-muted">Activity &amp; process lifecycle</span>
-              <span class="tui-col-run tabular"></span>
-            </div>
-
-            <div class="tui-tree-row">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─</span> <span class="tui-run">◐</span> <span class="tui-fg">APK &amp; APEX Package Scan</span></span>
-              <span class="tui-col-meta tui-muted">scope</span>
-              <span class="tui-col-meta tui-muted">/system, /product, /data/app</span>
-              <span class="tui-col-run tui-time tabular">1.42s</span>
-            </div>
-
-            <div class="tui-tree-row tui-wide-only">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─</span> <span class="tui-wait">⏸</span> <span class="tui-soft">WindowManagerService</span></span>
-              <span class="tui-col-meta tui-muted">service</span>
-              <span class="tui-col-meta tui-muted">Display &amp; input compositor</span>
-              <span class="tui-col-run tabular"></span>
-            </div>
-
-            <div class="tui-tree-row">
-              <span class="tui-cell-main"><span class="tui-branch">&nbsp;&nbsp;&nbsp;└─</span> <span class="tui-wait">◇</span> <span class="tui-target">boot-done.target</span></span>
-              <span class="tui-col-meta tui-muted">target</span>
-              <span class="tui-col-meta tui-muted">Android Boot Completed</span>
-              <span class="tui-col-run tabular"></span>
-            </div>
-          </div>
-
-          <!-- Failures diagnostics panel (wide preview, respects show_failures) -->
-          <div class="tui-failures tui-wide-only" id="tuiFailuresSection">
-            <div class="tui-section-rule">
-              <span class="tui-rule-corner">╭─</span>
-              <strong class="tui-fail-title">Failures</strong>
-              <span class="tui-rule-line"></span>
-            </div>
-            <div class="tui-fail-item">
-              <span class="tui-err">×</span>
-              <strong class="tui-err">vendor.qti.dsp-hal</strong>
-              <span class="tui-fg">exited with status 1</span>
-            </div>
-            <div class="tui-fail-log tui-soft">&nbsp;&nbsp;&nbsp;init: service 'vendor.dsp-hal' (pid 1048) exited</div>
-          </div>
-
-          <!-- Slowest-runs Gantt Timeline panel -->
-          <div class="tui-timeline" id="tuiTimelineSection">
-            <div class="tui-section-rule">
-              <span class="tui-rule-corner">╭─</span>
-              <strong class="tui-tl-title">Timeline</strong>
-              <span class="tui-rule-line"></span>
-            </div>
-
-            <!-- Compact 2-row summary for narrow phones (< 840px) -->
-            <div class="tui-tl-compact">
-              <div class="tui-bar-row"><span>✓ Zygote64 Preload</span><span class="tui-bar bar-ok">━━━━━━━━━ 3.9s</span></div>
-              <div class="tui-bar-row"><span>► PackageManager</span><span class="tui-bar bar-run">───━━━━━━╸ 1.4s</span></div>
-            </div>
-
-            <!-- Full proportional Gantt Timeline chart for wide screens (>= 840px) -->
-            <div class="tui-tl-full tui-wide-only">
-              <div class="tui-gantt-head">
-                <span class="tui-gantt-label-spacer"></span>
-                <div class="tui-gantt-axis tabular">
-                  <span style="--pos: 0%">Kernel</span>
-                  <span style="--pos: 22.22%">4s</span>
-                  <span style="--pos: 44.44%">8s</span>
-                  <span style="--pos: 66.67%">12s</span>
-                  <span style="--pos: 88.89%">16s</span>
-                  <span style="--pos: 100%" class="axis-end">18s</span>
-                </div>
-              </div>
-              <div class="tui-gantt-body" id="tuiGanttRows"></div>
-            </div>
-          </div>
-
-          <!-- Bottom Ruled Tally Footer -->
-          <div class="tui-footer tui-wide-only" id="tuiFooterSection">
-            <span class="tui-muted">∑</span>
-            <span class="tui-run">► <span class="tabular">2</span> running</span>
-            <span class="tui-muted">│</span>
-            <span class="tui-ok">✓ <span class="tabular" id="tuiDoneCount">38</span> done</span>
-            <span class="tui-muted">│</span>
-            <span class="tui-wait">⏸ <span class="tabular">4</span> waiting</span>
-            <span class="tui-muted">│</span>
-            <span class="tui-err" id="tuiFailedTally">× <span class="tabular">1</span> failed</span>
+        <div class="tui-sim-stage" id="tuiSimStage" data-scale="fit" data-orient="portrait">
+          <div class="tui-sim-bezel" id="tuiSimBezel">
+            <div class="tui-sim-backdrop" aria-hidden="true"></div>
+            <canvas id="tuiSimCanvas" aria-label="Bootvine Live TUI Simulator"></canvas>
           </div>
         </div>
 
@@ -1046,6 +962,15 @@
   </nav>
 
   <script src="./i18n.js"></script>
+  <script src="./js/bridge.js"></script>
+  <script src="./js/theme.js"></script>
+  <!-- @DEMO_START -->
+  <script src="./js/demo-data.js"></script>
+  <!-- @DEMO_END -->
+  <script src="./js/boot-report.js"></script>
+  <script src="./js/logs-export.js"></script>
+  <script src="./js/navigation.js"></script>
+  <script src="./js/tui-simulator.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

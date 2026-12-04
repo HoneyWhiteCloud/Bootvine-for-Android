@@ -55,18 +55,20 @@ def compact_lines(text: str, strip_line_comments: bool = False) -> str:
         if strip_line_comments and stripped.startswith("//"):
             continue
         out_lines.append(stripped)
+    if not out_lines:
+        return ""
     return "\n".join(out_lines) + "\n"
 
 
-def process_html(text: str) -> str:
-    assert_balanced_markers("index.html", text)
+def process_html(name: str, text: str) -> str:
+    assert_balanced_markers(name, text)
     text = HTML_DEMO_RE.sub("", text)
     text = HTML_COMMENT_RE.sub("", text)
     return compact_lines(text, strip_line_comments=False)
 
 
-def process_css(text: str) -> str:
-    assert_balanced_markers("styles.css", text)
+def process_css(name: str, text: str) -> str:
+    assert_balanced_markers(name, text)
     text = JS_CSS_DEMO_RE.sub("", text)
     text = CSS_COMMENT_RE.sub("", text)
     return compact_lines(text, strip_line_comments=False)
@@ -99,18 +101,25 @@ def main() -> int:
         print(f"[strip-webui-demo] Directory not found: {target_dir}", file=sys.stderr)
         return 2
 
-    processors = {
-        "index.html": process_html,
-        "styles.css": process_css,
-        "i18n.js": lambda s: process_js("i18n.js", s),
-        "app.js": lambda s: process_js("app.js", s),
-    }
-
     before_total = 0
     after_total = 0
+    js_files: list[pathlib.Path] = []
 
-    for filename, fn in processors.items():
-        path = target_dir / filename
+    for path in sorted(target_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_name = path.relative_to(target_dir).as_posix()
+        suffix = path.suffix.lower()
+        if suffix == ".html":
+            fn = lambda s, n=rel_name: process_html(n, s)
+        elif suffix == ".css":
+            fn = lambda s, n=rel_name: process_css(n, s)
+        elif suffix == ".js":
+            js_files.append(path)
+            fn = lambda s, n=rel_name: process_js(n, s)
+        else:
+            continue
+
         raw_bytes = path.read_bytes()
         before_total += len(raw_bytes)
         transformed = fn(raw_bytes.decode("utf-8"))
@@ -118,7 +127,7 @@ def main() -> int:
         for token in FORBIDDEN_AFTER_STRIP:
             if token in transformed:
                 print(
-                    f"[strip-webui-demo] Residual demo token {token!r} found in {filename}!",
+                    f"[strip-webui-demo] Residual demo token {token!r} found in {rel_name}!",
                     file=sys.stderr,
                 )
                 return 1
@@ -129,8 +138,8 @@ def main() -> int:
 
     node_bin = shutil.which("node")
     if node_bin:
-        for js_name in ("i18n.js", "app.js"):
-            subprocess.run([node_bin, "--check", str(target_dir / js_name)], check=True)
+        for js_path in js_files:
+            subprocess.run([node_bin, "--check", str(js_path)], check=True)
 
     saved = before_total - after_total
     pct = (saved / before_total * 100.0) if before_total else 0.0

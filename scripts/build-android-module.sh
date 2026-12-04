@@ -133,10 +133,7 @@ cp packaging/ksu-module/config.toml "$STAGE_BASE/config.toml"
 cp packaging/ksu-module/customize.sh "$STAGE_BASE/customize.sh"
 cp packaging/ksu-module/post-fs-data.sh "$STAGE_BASE/post-fs-data.sh"
 cp packaging/ksu-module/action.sh "$STAGE_BASE/action.sh"
-cp packaging/ksu-module/webroot/index.html "$STAGE_BASE/webroot/index.html"
-cp packaging/ksu-module/webroot/styles.css "$STAGE_BASE/webroot/styles.css"
-cp packaging/ksu-module/webroot/i18n.js "$STAGE_BASE/webroot/i18n.js"
-cp packaging/ksu-module/webroot/app.js "$STAGE_BASE/webroot/app.js"
+cp -a packaging/ksu-module/webroot/. "$STAGE_BASE/webroot/"
 cp packaging/ksu-module/META-INF/com/google/android/update-binary "$STAGE_BASE/META-INF/com/google/android/update-binary"
 cp packaging/ksu-module/META-INF/com/google/android/updater-script "$STAGE_BASE/META-INF/com/google/android/updater-script"
 : > "$STAGE_BASE/skip_mount"
@@ -147,14 +144,11 @@ for f in \
   "$STAGE_BASE/customize.sh" \
   "$STAGE_BASE/post-fs-data.sh" \
   "$STAGE_BASE/action.sh" \
-  "$STAGE_BASE/webroot/index.html" \
-  "$STAGE_BASE/webroot/styles.css" \
-  "$STAGE_BASE/webroot/i18n.js" \
-  "$STAGE_BASE/webroot/app.js" \
   "$STAGE_BASE/META-INF/com/google/android/update-binary" \
   "$STAGE_BASE/META-INF/com/google/android/updater-script"; do
   sed -i 's/\r$//' "$f"
 done
+find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +
 
 if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBUI_DEMO:-0}" == "1" ]]; then
   echo "==> Stripping browser demo code from staged WebUI (CI / production package)..."

@@ -1,0 +1,143 @@
+/* Proportional Hardware Canvas Simulator */
+.tui-sim-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tui-sim-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--shape-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition-property: transform, background-color, border-color, color;
+  transition-duration: 140ms;
+}
+
+.tui-sim-btn:hover {
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+.tui-sim-btn:active {
+  transform: scale(0.96);
+}
+
+.tui-sim-btn[aria-pressed="true"] {
+  border-color: transparent;
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.tui-sim-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* @DEMO_START */
+.tui-sim-demo-select {
+  min-height: 40px;
+  margin-top: 0;
+  width: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: var(--shape-full);
+}
+/* @DEMO_END */
+
+.tui-sim-stage {
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: var(--shape-lg);
+  background-color: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tui-sim-bezel {
+  position: relative;
+  width: 100%;
+  border-radius: var(--shape-md);
+  outline: 1px solid rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  background-color: #0b0e14;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+}
+
+.tui-sim-stage[data-scale="fit"] .tui-sim-bezel {
+  width: auto;
+  height: min(320px, 52vh);
+  max-width: 100%;
+}
+
+.tui-sim-stage[data-scale="fit"][data-orient="landscape"] .tui-sim-bezel {
+  width: 100%;
+  height: auto;
+  max-height: 320px;
+}
+
+.tui-sim-stage[data-scale="fill"] .tui-sim-bezel {
+  width: 100%;
+  height: auto;
+}
+
+@media (min-width: 840px) {
+  .tui-sim-stage[data-scale="fit"] .tui-sim-bezel {
+    width: auto;
+    height: min(460px, calc(100dvh - 300px));
+    max-width: 100%;
+  }
+
+  .tui-sim-stage[data-scale="fit"][data-orient="landscape"] .tui-sim-bezel {
+    width: 100%;
+    height: auto;
+    max-height: min(420px, calc(100dvh - 300px));
+  }
+}
+
+.tui-sim-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-color: #0d111a;
+  background-image:
+    radial-gradient(circle at 50% 45%, rgba(122, 162, 247, 0.24), transparent 52%),
+    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 16px 16px, 16px 16px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.tui-sim-backdrop::after {
+  content: "";
+  width: 28%;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  border: 2px solid rgba(187, 154, 247, 0.36);
+  box-shadow: 0 0 22px rgba(122, 162, 247, 0.28);
+}
+
+#tuiSimCanvas {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+}

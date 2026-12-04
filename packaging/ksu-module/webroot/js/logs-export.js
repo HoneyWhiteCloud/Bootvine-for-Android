@@ -1,0 +1,406 @@
+(() => {
+  "use strict";
+
+  const UI = (window.BootvineUI = window.BootvineUI || {});
+  const { MODULE_DIR, CONFIG_PATH, LOG_PATH, GITHUB_REPO_URL, GITHUB_ISSUES_URL } = UI.constants;
+  const { state } = UI;
+  const {
+    activeLang,
+    t,
+    detectNativeBridge,
+    execRootWithTimeout,
+    sleepMs,
+    showToast,
+    utf8ToBase64,
+    shQuote,
+    serializeConfigToToml,
+    recordDiagEvent,
+  } = UI.bridge;
+
+  const SAVE_DIR_PREF_KEY = "bootvine_export_dir_v1";
+  const DEFAULT_SAVE_DIR = "/sdcard/Download";
+  let currentSaveDir = DEFAULT_SAVE_DIR;
+  let saveDirLoadSeq = 0;
+  let saveInProgress = false;
+
+  async function loadBootLog() {
+    if (!state.isNativeBridge) return;
+    const res = await execRootWithTimeout(`if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}"; fi`, 2500);
+    const text = (res.stdout || "").trim();
+    document.getElementById("bootLogBox").textContent = text || t("log_empty");
+  }
+
+  function formatExportTimestamp(date = new Date()) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return (
+      `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
+      `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+    );
+  }
+
+  async function buildDiagnosticBundleText() {
+    const nowIso = new Date().toISOString();
+    const versionText = document.getElementById("moduleVersionPill")?.textContent?.trim() || "unknown";
+    const lines = [
+      "=== Bootvine for Android WebUI & Runtime Diagnostic Log ===",
+      `Exported At: ${nowIso}`,
+      `Module Version: ${versionText}`,
+      `UI Locale: ${activeLang()} (pref=${state.uiPrefs.lang}, colorMode=${state.uiPrefs.colorMode}, seed=${state.uiPrefs.seedSource})`,
+      `Viewport: ${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x`,
+      `Location: ${location.href}`,
+      `User-Agent: ${navigator.userAgent}`,
+      `Bridge Status: isNativeBridge=${state.isNativeBridge}, ksu=${typeof window.ksu}, ksu_download=${typeof window.ksu_download}`,
+      `Startup State: ready=${state.startupDiag.ready}, attempts=${state.startupDiag.attempts}, lastErrno=${state.startupDiag.lastProbeErrno ?? "none"}`,
+    ];
+
+    if (state.startupDiag.lastProbeStderr) {
+      lines.push(`Last Probe Stderr: ${state.startupDiag.lastProbeStderr}`);
+    }
+    if (state.startupDiag.events.length > 0) {
+      lines.push("", "--- WebUI Startup Timeline ---", ...state.startupDiag.events);
+    }
+
+    if (state.currentReport) {
+      const meta = state.currentReport.meta || {};
+      const checks = Array.isArray(state.currentReport.checks) ? state.currentReport.checks : [];
+      const localize = UI.compat?.localizeCheckItem;
+      lines.push(
+        "",
+        "--- Compatibility Probe Summary ---",
+        `Device: ${meta.host_label || "--"}`,
+        `ROM: ${meta.rom_label || "--"} (Android ${meta.android_release || "?"}, SDK ${meta.sdk_int || "?"})`,
+        `SDK Diagnostics: ${meta.sdk_diagnostics || "--"}`,
+        `Kernel: ${meta.kernel_release || "--"}`,
+        `Display: ${meta.display_resolution || "--"}`,
+        `Root & SELinux: ${meta.root_provider || "--"} | ${meta.selinux_mode || "--"}`,
+        `Hardware Tier: ${state.currentReport.hardware_tier || "--"} | Effective Tier: ${state.currentReport.effective_tier || "--"}`,
+        ...checks.map((c) => {
+          const loc = localize ? localize(c, meta) : { name: c.id, detail: c.detail };
+          return `[${c.supported ? "OK" : "NO"}] ${c.id} (${loc.name}): ${loc.detail}`;
+        })
+      );
+    }
+
+    if (detectNativeBridge()) {
+      const shellDumpCmd =
+        `echo ">>> /dev/bootvine.log <<<"; ` +
+        `if [ -f "${LOG_PATH}" ]; then tail -n 240 "${LOG_PATH}"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> config.toml <<<"; ` +
+        `if [ -f "${CONFIG_PATH}" ]; then cat "${CONFIG_PATH}"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> compat-report.json <<<"; ` +
+        `if [ -f "${MODULE_DIR}/compat-report.json" ]; then cat "${MODULE_DIR}/compat-report.json"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> /dev/bootvine-report.json <<<"; ` +
+        `if [ -f "/dev/bootvine-report.json" ]; then cat "/dev/bootvine-report.json"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> kernel/dmesg bootvine tail <<<"; ` +
+        `dmesg 2>/dev/null | grep -iE 'bootvine|SurfaceHost' | tail -n 40 || true`;
+      const dumpRes = await execRootWithTimeout(shellDumpCmd, 2000);
+      lines.push(
+        "",
+        `--- Device Shell Snapshot (errno=${dumpRes.errno}) ---`,
+        (dumpRes.stdout || dumpRes.stderr || "(empty)").trim()
+      );
+    } else {
+      const domLog = document.getElementById("bootLogBox")?.textContent?.trim() || "(empty)";
+      lines.push(
+        "",
+        "--- In-Memory Serialized config.toml ---",
+        serializeConfigToToml(state.config, UI.theme?.resolveCanvasMonetSeedHex()).trim(),
+        "",
+        "--- UI Log Buffer ---",
+        domLog
+      );
+    }
+
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  function normalizeSaveDir(raw) {
+    let p = String(raw || DEFAULT_SAVE_DIR).trim().replace(/\\/g, "/");
+    p = p.replace(/^\/storage\/emulated\/0(?=\/|$)/, "/sdcard");
+    p = p.replace(/^\/storage\/self\/primary(?=\/|$)/, "/sdcard");
+    p = p.replace(/\/+/g, "/");
+    if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
+    if (p !== "/sdcard" && !p.startsWith("/sdcard/")) {
+      return DEFAULT_SAVE_DIR;
+    }
+    if (p.split("/").includes("..")) {
+      return DEFAULT_SAVE_DIR;
+    }
+    return p;
+  }
+
+  function sanitizeExportFileName(raw, fallback) {
+    const cleaned = String(raw || "")
+      .trim()
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+      .replace(/^\.+/, "");
+    return cleaned || fallback;
+  }
+
+  function renderSaveDirEmptyState(listEl, message) {
+    const empty = document.createElement("div");
+    empty.className = "save-dir-empty";
+    empty.textContent = message;
+    listEl.replaceChildren(empty);
+  }
+
+  async function loadSaveSubdirectories(dir) {
+    const normalized = normalizeSaveDir(dir);
+    currentSaveDir = normalized;
+    const pathEl = document.getElementById("saveCurrentPath");
+    const upBtn = document.getElementById("btnSaveDirUp");
+    const listEl = document.getElementById("saveDirList");
+    if (pathEl) pathEl.textContent = normalized;
+    if (upBtn) upBtn.disabled = normalized === "/sdcard";
+
+    document.querySelectorAll("#saveQuickDirs .save-dir-chip").forEach((chip) => {
+      chip.classList.toggle("active", chip.dataset.dir === normalized);
+    });
+
+    if (!listEl) return;
+    saveDirLoadSeq += 1;
+    const seq = saveDirLoadSeq;
+    renderSaveDirEmptyState(listEl, t("save_dir_loading"));
+
+    const listCmd =
+      `mkdir -p ${shQuote(normalized)} 2>/dev/null || true; ` +
+      `cd ${shQuote(normalized)} 2>/dev/null && ` +
+      `for d in */; do [ -d "$d" ] && printf '%s\\n' "\${d%/}"; done`;
+    const res = await execRootWithTimeout(listCmd, 2500);
+    if (seq !== saveDirLoadSeq) return;
+
+    const folders = (res.stdout || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s !== "*" && !s.startsWith("."))
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+
+    if (folders.length === 0) {
+      renderSaveDirEmptyState(listEl, t("save_dir_empty"));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const name of folders) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "save-dir-item";
+      btn.innerHTML =
+        `<svg class="dir-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+        `<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />` +
+        `</svg>` +
+        `<span class="dir-name"></span>` +
+        `<svg class="dir-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+        `<path d="m9 18 6-6-6-6" />` +
+        `</svg>`;
+      btn.querySelector(".dir-name").textContent = name;
+      btn.addEventListener("click", () => {
+        loadSaveSubdirectories(`${normalized}/${name}`);
+      });
+      frag.appendChild(btn);
+    }
+    listEl.replaceChildren(frag);
+  }
+
+  function openSaveLogModal(defaultFileName) {
+    const modal = document.getElementById("saveLogModal");
+    if (!modal) return;
+    let initialDir = DEFAULT_SAVE_DIR;
+    try {
+      initialDir = normalizeSaveDir(localStorage.getItem(SAVE_DIR_PREF_KEY) || DEFAULT_SAVE_DIR);
+    } catch (_) {}
+
+    const inputEl = document.getElementById("saveFileNameInput");
+    if (inputEl) inputEl.value = defaultFileName;
+
+    modal.classList.remove("hidden");
+    loadSaveSubdirectories(initialDir);
+  }
+
+  function closeSaveLogModal() {
+    const modal = document.getElementById("saveLogModal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  async function confirmSaveLogModal() {
+    if (saveInProgress) return;
+    saveInProgress = true;
+    const confirmBtn = document.getElementById("btnSaveModalConfirm");
+    if (confirmBtn) confirmBtn.disabled = true;
+
+    try {
+      const fallbackName = `bootvine-diagnostic-${formatExportTimestamp()}.log`;
+      const inputEl = document.getElementById("saveFileNameInput");
+      const fileName = sanitizeExportFileName(inputEl?.value, fallbackName);
+      const targetDir = normalizeSaveDir(currentSaveDir);
+      const fullPath = `${targetDir}/${fileName}`;
+
+      const content = await buildDiagnosticBundleText();
+      const b64 = utf8ToBase64(content);
+
+      let savedViaKsuDownload = false;
+      if (
+        targetDir === "/sdcard/Download" &&
+        typeof window.ksu_download !== "undefined" &&
+        typeof window.ksu_download.save === "function"
+      ) {
+        try {
+          await execRootWithTimeout(`rm -f ${shQuote(fullPath)} 2>/dev/null || true`, 1200);
+          window.ksu_download.save(b64, fileName);
+          await sleepMs(380);
+          const checkRes = await execRootWithTimeout(
+            `[ -s ${shQuote(fullPath)} ] && echo OK || echo MISS`,
+            1500
+          );
+          if ((checkRes.stdout || "").includes("OK")) {
+            savedViaKsuDownload = true;
+          }
+        } catch (_) {}
+      }
+
+      if (!savedViaKsuDownload) {
+        const writeCmd =
+          `mkdir -p ${shQuote(targetDir)} && ` +
+          `printf '%s' '${b64}' | /system/bin/base64 -d > ${shQuote(fullPath)} && ` +
+          `chmod 0664 ${shQuote(fullPath)} 2>/dev/null || true; ` +
+          `/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${shQuote("file://" + fullPath)} >/dev/null 2>&1 || true; ` +
+          `[ -s ${shQuote(fullPath)} ]`;
+        const writeRes = await execRootWithTimeout(writeCmd, 3500);
+        if (writeRes.errno !== 0) {
+          showToast(t("toast_export_err", { err: writeRes.stderr || `errno=${writeRes.errno}` }));
+          return;
+        }
+      }
+
+      try {
+        localStorage.setItem(SAVE_DIR_PREF_KEY, targetDir);
+      } catch (_) {}
+
+      closeSaveLogModal();
+      showToast(t("toast_log_saved_path", { path: fullPath }));
+    } catch (err) {
+      showToast(t("toast_export_err", { err: String(err?.message || err) }));
+    } finally {
+      saveInProgress = false;
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
+  }
+
+  async function exportDiagnosticLogs() {
+    const fileName = `bootvine-diagnostic-${formatExportTimestamp()}.log`;
+    if (detectNativeBridge()) {
+      openSaveLogModal(fileName);
+      return;
+    }
+
+    const isAndroidWebView = /\bwv\b/i.test(navigator.userAgent || "");
+    if (!isAndroidWebView && typeof window.showSaveFilePicker === "function") {
+      let pickerBlurred = false;
+      const onBlur = () => {
+        pickerBlurred = true;
+      };
+      window.addEventListener("blur", onBlur, { once: true, passive: true });
+      const startedAt = performance.now();
+      try {
+        const fileHandle = await window.showSaveFilePicker({
+          suggestedName: fileName,
+          types: [
+            {
+              description: "Bootvine Diagnostic Log",
+              accept: { "text/plain": [".log", ".txt"] },
+            },
+          ],
+        });
+        window.removeEventListener("blur", onBlur);
+        const content = await buildDiagnosticBundleText();
+        const writable = await fileHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        showToast(t("toast_log_exported"));
+        return;
+      } catch (err) {
+        window.removeEventListener("blur", onBlur);
+        const elapsed = performance.now() - startedAt;
+        if (err && err.name === "AbortError" && (pickerBlurred || elapsed > 450)) {
+          return;
+        }
+        recordDiagEvent(`showSaveFilePicker fallback: ${err?.name || err}`);
+      }
+    }
+
+    try {
+      const content = await buildDiagnosticBundleText();
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = blobUrl;
+      anchor.download = fileName;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      showToast(t("toast_log_exported"));
+    } catch (err) {
+      showToast(t("toast_export_err", { err: String(err?.message || err) }));
+    }
+  }
+
+  async function openExternalUrl(targetUrl) {
+    try {
+      if (
+        typeof window.ksu_download !== "undefined" &&
+        typeof window.ksu_download.openExternal === "function"
+      ) {
+        window.ksu_download.openExternal(targetUrl);
+        return;
+      }
+      if (detectNativeBridge()) {
+        const res = await execRootWithTimeout(
+          `/system/bin/am start -a android.intent.action.VIEW -d '${targetUrl}' >/dev/null 2>&1`,
+          1800
+        );
+        if (res.errno === 0) return;
+      }
+    } catch (_) {}
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+  }
+
+  function bindLogsUi() {
+    document.getElementById("btnRefreshLog")?.addEventListener("click", async () => {
+      await loadBootLog();
+      showToast(t("toast_log_refreshed"));
+    });
+    document.getElementById("btnExportLog")?.addEventListener("click", exportDiagnosticLogs);
+    document.getElementById("btnLogsOpenGithub")?.addEventListener("click", () => {
+      openExternalUrl(GITHUB_REPO_URL);
+    });
+    document.getElementById("btnStartupExportLog")?.addEventListener("click", exportDiagnosticLogs);
+    document.getElementById("btnStartupOpenGithub")?.addEventListener("click", () => {
+      openExternalUrl(GITHUB_ISSUES_URL);
+    });
+    document.getElementById("btnSaveModalClose")?.addEventListener("click", closeSaveLogModal);
+    document.getElementById("btnSaveModalCancel")?.addEventListener("click", closeSaveLogModal);
+    document.getElementById("btnSaveModalConfirm")?.addEventListener("click", confirmSaveLogModal);
+    document.getElementById("btnSaveDirUp")?.addEventListener("click", () => {
+      if (currentSaveDir === "/sdcard") return;
+      const parent = currentSaveDir.slice(0, currentSaveDir.lastIndexOf("/")) || "/sdcard";
+      loadSaveSubdirectories(parent);
+    });
+    document.querySelectorAll("#saveQuickDirs .save-dir-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        if (chip.dataset.dir) loadSaveSubdirectories(chip.dataset.dir);
+      });
+    });
+    document.getElementById("saveLogModal")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) closeSaveLogModal();
+    });
+  }
+
+  UI.logs = {
+    loadBootLog,
+    closeSaveLogModal,
+    bindLogsUi,
+  };
+})();
