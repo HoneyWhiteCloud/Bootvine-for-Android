@@ -10,7 +10,7 @@
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 复用了上游 `bootvine-screen` 终端渲染状态机，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑，或可调半透明）画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**。
 
-**文档导航**：[文档总览](./docs/README.md) · [核心特性与架构](./docs/ARCHITECTURE.md) · [兼容性与内核配置](./docs/COMPATIBILITY.md) · [安装、WebUI 与救砖指南](./docs/USAGE.md) · [源码编译](./docs/BUILD.md) · [治理与发版](./docs/GOVERNANCE.md) · [更新日志](./CHANGELOG.md)
+**文档导航**：[文档总览](./docs/README.md) · [核心特性与架构](./docs/ARCHITECTURE.md) · [兼容性与内核配置](./docs/COMPATIBILITY.md) · [安装、WebUI 与救砖指南](./docs/USAGE.md) · [源码编译](./docs/BUILD.md) · [调试手册](./docs/DEBUGGING.md) · [治理与发版](./docs/GOVERNANCE.md) · [更新日志](./CHANGELOG.md)
 
 ---
 

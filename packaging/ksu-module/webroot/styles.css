@@ -62,6 +62,26 @@
 }
 
 :root[data-scheme="light"] {
+  --md-sys-color-background: #f8f9ff;
+  --md-sys-color-on-background: #191c22;
+  --md-sys-color-surface: #f8f9ff;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f2f3fa;
+  --md-sys-color-surface-container: #eceef5;
+  --md-sys-color-surface-container-high: #e6e8ef;
+  --md-sys-color-surface-container-highest: #e1e2ea;
+  --md-sys-color-on-surface: #191c22;
+  --md-sys-color-on-surface-variant: #444750;
+  --md-sys-color-outline: #747781;
+  --md-sys-color-outline-variant: #c4c6d1;
+  --md-sys-color-primary: #3b5ba9;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #dae2ff;
+  --md-sys-color-on-primary-container: #001847;
+  --md-sys-color-secondary: #575e71;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #dbe2f9;
+  --md-sys-color-on-secondary-container: #141b2c;
   --md-status-ok-bg: rgba(25, 135, 68, 0.13);
   --md-status-ok-fg: #146c38;
   --md-status-warn-bg: rgba(181, 102, 0, 0.13);
@@ -114,6 +134,158 @@ p {
 
 .hidden {
   display: none !important;
+}
+
+/* MD3 Startup Loading & Timeout Rescue Overlay */
+.md-startup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  padding: calc(24px + var(--inset-top)) 20px calc(24px + var(--inset-bottom));
+  background-color: var(--md-sys-color-background);
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  transition:
+    opacity 220ms var(--ease-standard-decelerate),
+    transform 220ms var(--ease-standard-decelerate);
+}
+
+.md-startup-overlay.dismissing {
+  opacity: 0;
+  transform: scale(1.018);
+  pointer-events: none;
+}
+
+.startup-content {
+  width: min(100%, 348px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.startup-spinner-badge {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 24px;
+  background-color: var(--md-sys-color-surface-container);
+  display: grid;
+  place-items: center;
+  margin-bottom: 18px;
+}
+
+.md3-circular-progress {
+  width: 52px;
+  height: 52px;
+  animation: md3-spinner-rotate 1568ms linear infinite;
+}
+
+.md3-progress-track {
+  stroke: color-mix(in srgb, var(--md-sys-color-secondary-container) 78%, transparent);
+}
+
+.md3-progress-arc {
+  stroke: var(--md-sys-color-primary);
+  stroke-linecap: round;
+  stroke-dasharray: 100, 126;
+  stroke-dashoffset: 0;
+  transform-origin: 24px 24px;
+  animation: md3-spinner-dash 1333ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.md3-loader-glyph {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  color: var(--md-sys-color-primary);
+  opacity: 0.9;
+}
+
+@keyframes md3-spinner-rotate {
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes md3-spinner-dash {
+  0% {
+    stroke-dasharray: 4, 126;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 88, 126;
+    stroke-dashoffset: -32;
+  }
+  100% {
+    stroke-dasharray: 88, 126;
+    stroke-dashoffset: -124;
+  }
+}
+
+.startup-title {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--md-sys-color-on-surface);
+}
+
+.startup-status {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.startup-timeout-panel {
+  width: 100%;
+  margin-top: 22px;
+  padding: 16px;
+  border-radius: var(--shape-xl);
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  animation: md3-rescue-enter 280ms var(--ease-emphasized-decelerate) both;
+}
+
+@keyframes md3-rescue-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.startup-timeout-msg {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface);
+}
+
+.startup-timeout-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.startup-timeout-actions .md-btn {
+  width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md3-circular-progress {
+    animation-duration: 3200ms;
+  }
+  .md3-progress-arc {
+    animation: none;
+    stroke-dasharray: 72, 126;
+  }
+  .startup-timeout-panel {
+    animation: none;
+  }
 }
 
 /* MD3 Top App Bar */
@@ -371,6 +543,7 @@ p {
   cursor: pointer;
 }
 
+/* @DEMO_START */
 .demo-banner {
   flex-shrink: 0;
   width: calc(100% - 28px);
@@ -382,6 +555,7 @@ p {
   color: var(--md-sys-color-on-tertiary-container);
   font-size: 12.5px;
 }
+/* @DEMO_END */
 
 /* Android MD3 Scaffold Viewport & Pre-Mounted Destination Screens */
 .md-main {
@@ -453,6 +627,17 @@ p {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.card-header-wrap {
+  flex-wrap: wrap;
+}
+
+.card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .card-title-group {
@@ -1323,6 +1508,18 @@ p {
   word-break: break-all;
 }
 
+.log-card-actions {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.log-card-actions .md-btn {
+  flex: 1 1 136px;
+}
+
 /* MD3 Save Dock */
 .md-save-dock {
   position: fixed;
@@ -1372,7 +1569,7 @@ p {
   top: calc(74px + var(--inset-top));
   max-width: 480px;
   margin: 0 auto;
-  z-index: 50;
+  z-index: 120;
   padding: 12px 16px;
   border-radius: var(--shape-md);
   background-color: var(--md-sys-color-on-surface);
@@ -1684,6 +1881,7 @@ p {
     padding: 16px 18px 18px;
   }
 
+  /* @DEMO_START */
   .demo-banner {
     width: auto;
     max-width: none;
@@ -1695,6 +1893,7 @@ p {
         calc(50% + var(--rail-clearance) / 2 - var(--workspace-max) / 2)
       );
   }
+  /* @DEMO_END */
 
   .tab-view {
     padding: 16px

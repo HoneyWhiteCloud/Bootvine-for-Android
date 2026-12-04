@@ -10,7 +10,7 @@
 
 不同於傳統將 `logcat` / `dmesg` 文字逐行洗版輸出的開機紀錄工具（例如 `LiveBoot`），**Bootvine for Android** 延續了上游 `bootvine-screen` 終端機狀態機架構，在 Android `SurfaceFlinger` 最頂層建立純黑（`#000000` OLED 真黑，亦可調整半透明遮罩）畫布取代原廠開機動畫，即時呈現**雙階段啟動里程碑、動態摺疊的有向等待服務樹（Waiting Tree）、異常結束診斷面板（Failure Panel）以及底部最慢任務耗時時間軸（Timeline）**。
 
-**文件導覽**：[文件總覽](./docs/README.md) · [核心特色與架構](./docs/ARCHITECTURE.md) · [相容性與核心設定](./docs/COMPATIBILITY.md) · [安裝、WebUI 與救磚指南](./docs/USAGE.md) · [原始碼編譯](./docs/BUILD.md) · [治理與發版](./docs/GOVERNANCE.md) · [更新紀錄](./CHANGELOG.md)
+**文件導覽**：[文件總覽](./docs/README.md) · [核心特色與架構](./docs/ARCHITECTURE.md) · [相容性與核心設定](./docs/COMPATIBILITY.md) · [安裝、WebUI 與救磚指南](./docs/USAGE.md) · [原始碼編譯](./docs/BUILD.md) · [除錯手冊](./docs/DEBUGGING.md) · [治理與發版](./docs/GOVERNANCE.md) · [更新紀錄](./CHANGELOG.md)
 
 ---
 

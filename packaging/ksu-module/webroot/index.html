@@ -4,9 +4,59 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Bootvine</title>
+  <script>
+    (() => {
+      try {
+        const raw = localStorage.getItem("bootvine_webui_prefs_v2");
+        const mode = raw ? JSON.parse(raw).colorMode : "auto";
+        const dark = mode === "dark" || (mode !== "light" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+        document.documentElement.setAttribute("data-scheme", dark ? "dark" : "light");
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- MD3 Startup Loading & Timeout Rescue Overlay -->
+  <div class="md-startup-overlay" id="startupOverlay" role="status" aria-live="polite">
+    <div class="startup-content">
+      <div class="startup-spinner-badge" aria-hidden="true">
+        <svg class="md3-circular-progress" viewBox="0 0 48 48">
+          <circle class="md3-progress-track" cx="24" cy="24" r="20" fill="none" stroke-width="4.2" />
+          <circle class="md3-progress-arc" cx="24" cy="24" r="20" fill="none" stroke-width="4.2" stroke-linecap="round" />
+        </svg>
+        <svg class="md3-loader-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 3v12" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
+        </svg>
+      </div>
+      <h2 class="startup-title" data-i18n="loading_title">Bootvine</h2>
+      <p class="startup-status" id="startupStatusText" data-i18n="loading_status">正在连接后台探针并同步配置…</p>
+
+      <div class="startup-timeout-panel hidden" id="startupTimeoutPanel">
+        <p class="startup-timeout-msg" data-i18n="loading_timeout_msg">遇到BUG？可以导出日志到GitHub反馈~</p>
+        <div class="startup-timeout-actions">
+          <button type="button" class="md-btn md-btn-filled" id="btnStartupExportLog">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span data-i18n="btn_export_log">导出日志</span>
+          </button>
+          <button type="button" class="md-btn md-btn-tonal" id="btnStartupOpenGithub">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+            <span data-i18n="btn_open_github_issue">打开GitHub Issue反馈↗</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MD3 Top App Bar -->
   <header class="md-top-bar" id="topAppBar">
     <div class="md-top-bar-inner">
@@ -22,7 +72,7 @@
         <div class="app-title-wrap">
           <div class="app-title-line">
             <h1 class="app-title" data-i18n="app_title">Bootvine</h1>
-            <span class="md-badge tabular" id="moduleVersionPill">v0.2.6-rc.2</span>
+            <span class="md-badge tabular" id="moduleVersionPill">v0.2.6</span>
           </div>
           <p class="app-subtitle" id="headerDeviceSub">...</p>
         </div>
@@ -92,7 +142,9 @@
     </div>
   </header>
 
+  <!-- @DEMO_START -->
   <div class="demo-banner hidden" id="demoBanner" role="status" data-i18n="demo_banner"></div>
+  <!-- @DEMO_END -->
 
   <main class="md-main">
     <!-- TAB 1: Compatibility Check -->
@@ -669,6 +721,22 @@
         </div>
         <p class="md-hint" data-i18n="hint_logs"></p>
         <pre class="md-code-block" id="bootLogBox">...</pre>
+        <div class="log-card-actions">
+          <button type="button" class="md-btn md-btn-filled" id="btnExportLog">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span data-i18n="btn_export_log">导出日志</span>
+          </button>
+          <button type="button" class="md-btn md-btn-outlined" id="btnLogsOpenGithub">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+            <span data-i18n="btn_open_repo">打开项目地址↗</span>
+          </button>
+        </div>
       </article>
 
       <article class="md-card">

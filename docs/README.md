@@ -14,6 +14,7 @@
 | **[兼容性矩阵与内核配置](./COMPATIBILITY.md)** | Android 10–17 环境支持矩阵、三档自适应运行规格（完整版 / 进阶版 / 基础版）判定规则、自编译内核 `defconfig` 推荐清单 | 刷机用户 / ROM 与内核维护者 |
 | **[安装、WebUI 配置与救砖指南](./USAGE.md)** | 刷入与升级流程、MD3 莫奈动态取色 WebUI 使用说明、`config.toml` 全参数参考、`/dev/bootvine.log` 内存日志与卡开机无损恢复方案 | 日常用户 / 问题排查 |
 | **[源码编译与打包指南](./BUILD.md)** | Rust Nightly + Android SDK/NDK 环境准备、Windows（WSL2）/ Linux 一键交叉编译与模块打包、静态门禁及致谢与开源协议 | 贡献者 / CI 维护者 / Agent |
+| **[全场景调试与故障复现手册](./DEBUGGING.md)** | 免刷包秒级热更新、五种 CLI 调试模式、`--root-prefix` 离线回放、WebUI 远程审查与 5 秒超时故障注入、`SurfaceHost` 独立排查 | 开发者 / 深度排障 / Agent |
 | **[项目治理、发版与上游同步](./GOVERNANCE.md)** | 分支保护规则、Conventional Commits 规范、标签驱动不可变 Release 自动发版 SOP、上游 Codeberg `bootvine` 同步策略 | 维护者 / 协作者 / Agent |
 | **[KernelSU 模块仓库详情（EN）](./STORE.md)** | 供 `modules.kernelsu.org` 官方索引读取的英文模块说明页（由根目录 `module.yaml` 引用） | 模块商店校验器 / 英文速览 |
 | **[版本更新日志（CHANGELOG）](../CHANGELOG.md)** | 历次正式版与候选预览版（RC）的功能演进与问题修复记录 | 全体用户与维护者 |

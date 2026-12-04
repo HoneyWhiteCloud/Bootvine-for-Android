@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.2.6
+
+### 新增特性与体验升级 / Highlights & UX Upgrades
+- **「莫奈取色（Monet Auto）」开机画布动态配色（`theme = "monet"`）**：`bootvine-android` 在冷启动与桌面预览阶段直接读取系统安全配置（兼容明文 XML 与 Android 12+ `ABX0` 二进制格式的 `settings_secure.xml` 及 `settings` 回退）提取设备壁纸莫奈种子色，配合 `config.toml` 的 `monet-seed` 兜底，自动推导高对比度 OLED 专属色板。
+- **Material 3 Expressive 悬浮胶囊导航与宽屏双栏工作台**：重构为 `100dvh` 零重排 `Scaffold` 架构与临界阻尼空间弹簧共享轴过渡；移动端采用底部居中毛玻璃悬浮跑道胶囊，宽屏/平板/折叠屏（`>=768px` / `>=840px`）自动切换左侧纵向悬浮胶囊 `NavigationRail` 与等高双栏工作台（完整呈现四列服务等待树、异常诊断面板与按比例缩放的慢任务甘特图）。
+- **MD3 启动加载动画、5 秒超时救援与一键导出诊断日志**：新增首屏零闪烁 MD3 圆环加载等待机制，后台探针未就绪时自动轮询等待；若超过 5 秒未就绪则继续展示动画并平滑弹出救援卡片，支持**一键导出完整诊断日志包**（拉起系统文件管理器选择保存路径）与直达 GitHub Issue 反馈（日志配置页同步新增导出日志与仓库主页快捷入口）。
+- **CI 生产包自动剔除演示代码与模块化文档重构**：新增 `scripts/strip-webui-demo.py` 在 GitHub Actions 打包阶段自动剥离浏览器 Live Server 专属演示数据并精简前端体积（本地开发与编译不受影响）；精简三语首页 README 并新增真机引擎程序化高分屏参考展示图，将架构、兼容性、使用救砖、编译与全场景调试手册归档至 `docs/`。
+- **Monet Boot Canvas, M3 Floating Dock & Diagnostic Export (EN)**: Added dynamic Monet boot canvas palette (`theme = "monet"` / `monet-seed`) via Stage 1 `settings_secure.xml` (`ABX0`/XML) extraction; redesigned WebUI with a zero-reflow `100dvh` M3 `Scaffold`, floating frosted capsule navigation dock, and wide two-pane Gantt workbench; added an MD3 startup readiness loader with 5s timeout rescue, system file-picker diagnostic log export, and CI-time demo code stripping (`scripts/strip-webui-demo.py`), alongside streamlined READMEs and modular `docs/` guides (including `docs/DEBUGGING.md`).
+
+---
+
 ## v0.2.6-rc.2
 
 ### 界面与交互升级 / UI & UX Refinements

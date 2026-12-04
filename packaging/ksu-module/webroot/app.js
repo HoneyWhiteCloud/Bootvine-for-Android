@@ -6,6 +6,30 @@
   const CONFIG_PATH = `${MODULE_DIR}/config.toml`;
   const LOG_PATH = "/dev/bootvine.log";
   const PREFS_KEY = "bootvine_webui_prefs_v2";
+  const GITHUB_REPO_URL = "https://github.com/HoneyWhiteCloud/Bootvine-for-Android";
+  const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues`;
+  const STARTUP_TIMEOUT_MS = 5000;
+  const ENABLE_BROWSER_DEMO = /* @DEMO_FLAG_START */ true /* @DEMO_FLAG_END */;
+
+  const startupDiag = {
+    startedAtIso: new Date().toISOString(),
+    startedAtPerf: typeof performance !== "undefined" ? performance.now() : Date.now(),
+    ready: false,
+    attempts: 0,
+    lastProbeErrno: null,
+    lastProbeStderr: "",
+    lastProbeStdoutHead: "",
+    events: [],
+  };
+
+  function recordDiagEvent(msg) {
+    const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const elapsedMs = Math.max(0, Math.round(nowPerf - startupDiag.startedAtPerf));
+    startupDiag.events.push(`[+${elapsedMs}ms] ${msg}`);
+    if (startupDiag.events.length > 40) {
+      startupDiag.events.shift();
+    }
+  }
 
   const THEME_PALETTES = {
     "tokyo-night": {
@@ -663,6 +687,25 @@
     });
   }
 
+  function execRootWithTimeout(command, timeoutMs = 4200) {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve({ errno: 124, stdout: "", stderr: `ksu.exec timed out after ${timeoutMs}ms` });
+      }, timeoutMs);
+      execRoot(command).then((res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(res);
+      });
+    });
+  }
+
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
   function parseJsonFromStdout(raw) {
     const trimmed = String(raw ?? "").trim();
     const start = trimmed.indexOf("{");
@@ -842,6 +885,7 @@
     return { hwName, effName, effSum };
   }
 
+  /* @DEMO_START */
   function buildDemoMockReport(cfg) {
     const kmsgActive = cfg.edition_mode !== "basic" && cfg.enable_kmsg;
     const logcatActive = cfg.edition_mode !== "basic" && cfg.enable_logcat;
@@ -858,7 +902,7 @@
       hardware_tier: "full",
       effective_tier: effectiveTier,
       meta: {
-        module_version: "v0.2.6-rc.2",
+        module_version: "v0.2.6",
         detected_lang: "",
         arch: "aarch64",
         sdk_int: 36,
@@ -895,6 +939,7 @@
       config: { ...cfg },
     };
   }
+  /* @DEMO_END */
 
   function renderCheckCategory(containerId, countId, checks, meta, category) {
     const container = document.getElementById(containerId);
@@ -1323,24 +1368,40 @@
     document.getElementById("saveBar").classList.toggle("visible", dirty);
   }
 
-  async function loadProbeAndConfig(preserveUnsaved) {
+  async function loadProbeAndConfig(preserveUnsaved, opts = {}) {
     if (!isNativeBridge) {
-      document.getElementById("demoBanner").classList.remove("hidden");
-      const mock = buildDemoMockReport(stateConfig);
-      if (!preserveUnsaved) populateControlsFromConfig(mock.config);
-      renderCompatReport(mock);
-      document.getElementById("bootLogBox").textContent =
-        "[bootvine 4.532s] live mode starting (edition_mode=auto, fps=60)\n" +
-        "[bootvine 6.184s] SurfaceFlinger ready; entering render loop\n" +
-        "[bootvine 6.312s] SurfaceHost connected (68x52, compact_cols=true)\n" +
-        "[bootvine 17.948s] detected sys.boot_completed=1\n" +
-        "[bootvine 19.952s] live mode finished cleanly";
-      return;
+      /* @DEMO_START */
+      if (ENABLE_BROWSER_DEMO) {
+        const banner = document.getElementById("demoBanner");
+        if (banner) banner.classList.remove("hidden");
+        const mock = buildDemoMockReport(stateConfig);
+        if (!preserveUnsaved) populateControlsFromConfig(mock.config);
+        renderCompatReport(mock);
+        document.getElementById("bootLogBox").textContent =
+          "[bootvine 4.532s] live mode starting (edition_mode=auto, fps=60)\n" +
+          "[bootvine 6.184s] SurfaceFlinger ready; entering render loop\n" +
+          "[bootvine 6.312s] SurfaceHost connected (68x52, compact_cols=true)\n" +
+          "[bootvine 17.948s] detected sys.boot_completed=1\n" +
+          "[bootvine 19.952s] live mode finished cleanly";
+        return true;
+      }
+      /* @DEMO_END */
+      return false;
     }
 
-    const res = await execRoot(`chmod 0755 "${BIN_PATH}" 2>/dev/null; "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}"`);
+    startupDiag.attempts += 1;
+    recordDiagEvent(`probe-json attempt #${startupDiag.attempts}`);
+    const res = await execRootWithTimeout(
+      `chmod 0755 "${BIN_PATH}" 2>/dev/null; "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}"`,
+      4200
+    );
+    startupDiag.lastProbeErrno = res.errno;
+    startupDiag.lastProbeStderr = (res.stderr || "").trim().slice(0, 300);
+    startupDiag.lastProbeStdoutHead = (res.stdout || "").trim().slice(0, 300);
+
     const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
     if (parsed) {
+      recordDiagEvent("probe-json parsed successfully");
       currentReport = parsed;
       if (!preserveUnsaved && parsed.config) {
         populateControlsFromConfig(parsed.config);
@@ -1351,16 +1412,21 @@
       } else {
         renderCompatReport(parsed);
       }
-    } else {
-      const detail = (res.stderr || res.stdout || `errno=${res.errno}`).trim().slice(0, 120);
+      await loadBootLog();
+      return true;
+    }
+
+    const detail = (res.stderr || res.stdout || `errno=${res.errno}`).trim().slice(0, 120);
+    recordDiagEvent(`probe-json failed: ${detail}`);
+    if (!opts.silentError) {
       showToast(t("toast_save_err", { err: detail || "probe failed" }));
     }
-    await loadBootLog();
+    return false;
   }
 
   async function loadBootLog() {
     if (!isNativeBridge) return;
-    const res = await execRoot(`if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}"; fi`);
+    const res = await execRootWithTimeout(`if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}"; fi`, 2500);
     const text = (res.stdout || "").trim();
     document.getElementById("bootLogBox").textContent = text || t("log_empty");
   }
@@ -1368,9 +1434,13 @@
   async function saveConfig() {
     const tomlText = serializeConfigToToml(stateConfig);
     if (!isNativeBridge) {
-      renderCompatReport(buildDemoMockReport(stateConfig));
-      markDirty(false);
-      showToast(t("toast_saved"));
+      /* @DEMO_START */
+      if (ENABLE_BROWSER_DEMO) {
+        renderCompatReport(buildDemoMockReport(stateConfig));
+        markDirty(false);
+        showToast(t("toast_saved"));
+      }
+      /* @DEMO_END */
       return;
     }
 
@@ -1382,7 +1452,7 @@
       `"${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}" > "${MODULE_DIR}/compat-report.json" && ` +
       `cat "${MODULE_DIR}/compat-report.json"`;
 
-    const res = await execRoot(cmd);
+    const res = await execRootWithTimeout(cmd, 5000);
     if (res.errno === 0) {
       markDirty(false);
       const parsed = parseJsonFromStdout(res.stdout);
@@ -1398,11 +1468,203 @@
   async function triggerLivePreview() {
     if (isDirty) await saveConfig();
     if (!isNativeBridge) {
-      showToast(t("toast_demo_preview"));
+      /* @DEMO_START */
+      if (ENABLE_BROWSER_DEMO) {
+        showToast(t("toast_demo_preview"));
+      }
+      /* @DEMO_END */
       return;
     }
     showToast(t("toast_preview"));
-    await execRoot(`nohup "${BIN_PATH}" --mode preview --module-dir "${MODULE_DIR}" </dev/null >>"${LOG_PATH}" 2>&1 &`);
+    await execRootWithTimeout(`nohup "${BIN_PATH}" --mode preview --module-dir "${MODULE_DIR}" </dev/null >>"${LOG_PATH}" 2>&1 &`, 2500);
+  }
+
+  function formatExportTimestamp(date = new Date()) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return (
+      `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
+      `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+    );
+  }
+
+  async function buildDiagnosticBundleText() {
+    const nowIso = new Date().toISOString();
+    const versionText = document.getElementById("moduleVersionPill")?.textContent?.trim() || "unknown";
+    const lines = [
+      "=== Bootvine for Android WebUI & Runtime Diagnostic Log ===",
+      `Exported At: ${nowIso}`,
+      `Module Version: ${versionText}`,
+      `UI Locale: ${activeLang()} (pref=${uiPrefs.lang}, colorMode=${uiPrefs.colorMode}, seed=${uiPrefs.seedSource})`,
+      `Viewport: ${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x`,
+      `Location: ${location.href}`,
+      `User-Agent: ${navigator.userAgent}`,
+      `Bridge Status: isNativeBridge=${isNativeBridge}, ksu=${typeof window.ksu}, ksu_download=${typeof window.ksu_download}`,
+      `Startup State: ready=${startupDiag.ready}, attempts=${startupDiag.attempts}, lastErrno=${startupDiag.lastProbeErrno ?? "none"}`,
+    ];
+
+    if (startupDiag.lastProbeStderr) {
+      lines.push(`Last Probe Stderr: ${startupDiag.lastProbeStderr}`);
+    }
+    if (startupDiag.events.length > 0) {
+      lines.push("", "--- WebUI Startup Timeline ---", ...startupDiag.events);
+    }
+
+    if (currentReport) {
+      const meta = currentReport.meta || {};
+      const checks = Array.isArray(currentReport.checks) ? currentReport.checks : [];
+      lines.push(
+        "",
+        "--- Compatibility Probe Summary ---",
+        `Device: ${meta.host_label || "--"}`,
+        `ROM: ${meta.rom_label || "--"} (Android ${meta.android_release || "?"}, SDK ${meta.sdk_int || "?"})`,
+        `SDK Diagnostics: ${meta.sdk_diagnostics || "--"}`,
+        `Kernel: ${meta.kernel_release || "--"}`,
+        `Display: ${meta.display_resolution || "--"}`,
+        `Root & SELinux: ${meta.root_provider || "--"} | ${meta.selinux_mode || "--"}`,
+        `Hardware Tier: ${currentReport.hardware_tier || "--"} | Effective Tier: ${currentReport.effective_tier || "--"}`,
+        ...checks.map((c) => {
+          const loc = localizeCheckItem(c, meta);
+          return `[${c.supported ? "OK" : "NO"}] ${c.id} (${loc.name}): ${loc.detail}`;
+        })
+      );
+    }
+
+    if (detectNativeBridge()) {
+      const shellDumpCmd =
+        `echo ">>> /dev/bootvine.log <<<"; ` +
+        `if [ -f "${LOG_PATH}" ]; then tail -n 240 "${LOG_PATH}"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> config.toml <<<"; ` +
+        `if [ -f "${CONFIG_PATH}" ]; then cat "${CONFIG_PATH}"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> compat-report.json <<<"; ` +
+        `if [ -f "${MODULE_DIR}/compat-report.json" ]; then cat "${MODULE_DIR}/compat-report.json"; else echo "(not present)"; fi; ` +
+        `echo ""; echo ">>> kernel/dmesg bootvine tail <<<"; ` +
+        `dmesg 2>/dev/null | grep -iE 'bootvine|SurfaceHost' | tail -n 40 || true`;
+      const dumpRes = await execRootWithTimeout(shellDumpCmd, 2000);
+      lines.push(
+        "",
+        `--- Device Shell Snapshot (errno=${dumpRes.errno}) ---`,
+        (dumpRes.stdout || dumpRes.stderr || "(empty)").trim()
+      );
+    } else {
+      const domLog = document.getElementById("bootLogBox")?.textContent?.trim() || "(empty)";
+      lines.push(
+        "",
+        "--- In-Memory Serialized config.toml ---",
+        serializeConfigToToml(stateConfig).trim(),
+        "",
+        "--- UI Log Buffer ---",
+        domLog
+      );
+    }
+
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  async function exportDiagnosticLogs() {
+    const fileName = `bootvine-diagnostic-${formatExportTimestamp()}.log`;
+
+    // Tier 1: Standard File System Access API (opens native OS / SAF system file picker directly)
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        const fileHandle = await window.showSaveFilePicker({
+          suggestedName: fileName,
+          types: [
+            {
+              description: "Bootvine Diagnostic Log",
+              accept: { "text/plain": [".log", ".txt"] },
+            },
+          ],
+        });
+        const content = await buildDiagnosticBundleText();
+        const writable = await fileHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        showToast(t("toast_log_exported"));
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          return;
+        }
+        recordDiagEvent(`showSaveFilePicker fallback: ${err?.name || err}`);
+      }
+    }
+
+    try {
+      const content = await buildDiagnosticBundleText();
+      const b64 = utf8ToBase64(content);
+
+      // Track whether Android WebUIActivity opens DocumentsUI (ACTION_CREATE_DOCUMENT)
+      let pickerOpened = false;
+      const markPickerOpened = () => {
+        if (document.hidden || !document.hasFocus()) {
+          pickerOpened = true;
+        }
+      };
+      document.addEventListener("visibilitychange", markPickerOpened, { passive: true });
+      window.addEventListener("blur", markPickerOpened, { passive: true });
+
+      // Tier 2: Anchor download (triggers SAF ACTION_CREATE_DOCUMENT picker on SAF-enabled WebUI hosts,
+      // or native ksu_download spooler on official KernelSU WebUI)
+      const anchor = document.createElement("a");
+      anchor.href = `data:text/plain;charset=utf-8;base64,${b64}`;
+      anchor.download = fileName;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      if (typeof window.ksu_download !== "undefined") {
+        document.removeEventListener("visibilitychange", markPickerOpened);
+        window.removeEventListener("blur", markPickerOpened);
+        showToast(t("toast_log_exported"));
+        return;
+      }
+
+      await sleepMs(650);
+      document.removeEventListener("visibilitychange", markPickerOpened);
+      window.removeEventListener("blur", markPickerOpened);
+
+      if (pickerOpened || !detectNativeBridge()) {
+        showToast(t("toast_log_exported"));
+        return;
+      }
+
+      // Tier 3: Bare WebView fallback (e.g. KsuWebUIStandalone with no DownloadListener):
+      // save to /sdcard/Download and launch Android system Downloads / DocumentsUI file manage
+      const dlCmd =
+        `mkdir -p /sdcard/Download && ` +
+        `printf '%s' '${b64}' | /system/bin/base64 -d > "/sdcard/Download/${fileName}" && ` +
+        `/system/bin/am start -a android.intent.action.VIEW_DOWNLOADS >/dev/null 2>&1 || true`;
+      const fbRes = await execRootWithTimeout(dlCmd, 2500);
+      if (fbRes.errno === 0) {
+        showToast(t("toast_log_saved_dl", { file: fileName }));
+      } else {
+        showToast(t("toast_export_err", { err: fbRes.stderr || `errno=${fbRes.errno}` }));
+      }
+    } catch (err) {
+      showToast(t("toast_export_err", { err: String(err?.message || err) }));
+    }
+  }
+
+  async function openExternalUrl(targetUrl) {
+    try {
+      if (
+        typeof window.ksu_download !== "undefined" &&
+        typeof window.ksu_download.openExternal === "function"
+      ) {
+        window.ksu_download.openExternal(targetUrl);
+        return;
+      }
+      if (detectNativeBridge()) {
+        const res = await execRootWithTimeout(
+          `/system/bin/am start -a android.intent.action.VIEW -d '${targetUrl}' >/dev/null 2>&1`,
+          1800
+        );
+        if (res.errno === 0) return;
+      }
+    } catch (_) {}
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
   }
 
   async function copyFeedbackReport() {
@@ -2088,6 +2350,14 @@
       await loadBootLog();
       showToast(t("toast_log_refreshed"));
     });
+    document.getElementById("btnExportLog")?.addEventListener("click", exportDiagnosticLogs);
+    document.getElementById("btnLogsOpenGithub")?.addEventListener("click", () => {
+      openExternalUrl(GITHUB_REPO_URL);
+    });
+    document.getElementById("btnStartupExportLog")?.addEventListener("click", exportDiagnosticLogs);
+    document.getElementById("btnStartupOpenGithub")?.addEventListener("click", () => {
+      openExternalUrl(GITHUB_ISSUES_URL);
+    });
     document.getElementById("btnResetDefaults").addEventListener("click", () => {
       populateControlsFromConfig(DEFAULT_CONFIG);
       markDirty(true);
@@ -2136,7 +2406,90 @@
     } catch (_) {}
   }
 
-  document.addEventListener("DOMContentLoaded", async () => {
+  function dismissStartupOverlay() {
+    const overlay = document.getElementById("startupOverlay");
+    if (!overlay || overlay.classList.contains("hidden")) return;
+    overlay.classList.add("dismissing");
+    setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("dismissing");
+    }, 230);
+  }
+
+  function revealStartupTimeoutPanel() {
+    const panel = document.getElementById("startupTimeoutPanel");
+    if (panel) {
+      panel.classList.remove("hidden");
+    }
+  }
+
+  async function runStartupSequence() {
+    let simulateTimeout = false;
+    /* @DEMO_START */
+    simulateTimeout = new URLSearchParams(window.location.search).get("simulate_timeout") === "1";
+    /* @DEMO_END */
+
+    const timeoutTimer = setTimeout(() => {
+      if (!startupDiag.ready) {
+        recordDiagEvent("5000ms startup timeout reached; showing rescue panel");
+        revealStartupTimeoutPanel();
+      }
+    }, STARTUP_TIMEOUT_MS);
+
+    // Allow late-attaching WebView JS bridges up to ~300ms before deciding demo vs native wait
+    if (!isNativeBridge) {
+      for (let i = 0; i < 4 && !isNativeBridge; i += 1) {
+        await sleepMs(75);
+        isNativeBridge = detectNativeBridge();
+      }
+    }
+    recordDiagEvent(`initial bridge check: isNativeBridge=${isNativeBridge}`);
+
+    if (simulateTimeout) {
+      recordDiagEvent("simulate_timeout=1 active; holding startup loader");
+      return;
+    }
+
+    if (!isNativeBridge) {
+      /* @DEMO_START */
+      if (ENABLE_BROWSER_DEMO) {
+        applyMd3DynamicTheme();
+        await loadProbeAndConfig(false, { silentError: true });
+        startupDiag.ready = true;
+        clearTimeout(timeoutTimer);
+        dismissStartupOverlay();
+        return;
+      }
+      /* @DEMO_END */
+
+      // Production build without ksu bridge yet: keep waiting on MD3 loader (5s timer will surface rescue UI)
+      while (!isNativeBridge) {
+        await sleepMs(400);
+        isNativeBridge = detectNativeBridge();
+      }
+      setupEdgeToEdgeInsets();
+    }
+
+    hostMonetTokens = await tryInjectKernelSuMonetCss();
+    if (!hostMonetTokens) {
+      await Promise.race([probeAndroidWallpaperSeed(), sleepMs(600)]);
+    }
+    applyMd3DynamicTheme();
+
+    while (!startupDiag.ready) {
+      const ok = await loadProbeAndConfig(false, { silentError: true });
+      if (ok) {
+        startupDiag.ready = true;
+        clearTimeout(timeoutTimer);
+        dismissStartupOverlay();
+        return;
+      }
+      await sleepMs(1200);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    recordDiagEvent("DOMContentLoaded");
     isNativeBridge = detectNativeBridge();
     setupEdgeToEdgeInsets();
 
@@ -2146,11 +2499,6 @@
     markDirty(false);
     applyMd3DynamicTheme();
 
-    hostMonetTokens = await tryInjectKernelSuMonetCss();
-    if (!hostMonetTokens) {
-      await probeAndroidWallpaperSeed();
-    }
-    applyMd3DynamicTheme();
-    await loadProbeAndConfig(false);
+    runStartupSequence();
   });
 })();

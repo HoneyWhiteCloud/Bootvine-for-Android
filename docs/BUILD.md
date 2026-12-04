@@ -43,7 +43,7 @@
 2. `cargo clippy --workspace --all-targets -- -D warnings` 零警告严格静态门禁；
 3. `cargo test --workspace` 全量单元测试；
 4. 四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 交叉编译与符号剥离；
-5. 在 `dist/` 目录输出各架构独立包、`universal.zip` 四合一通用刷入包及 `SHA256SUMS` 校验清单。
+5. 在 `dist/` 目录输出各架构独立包、`universal.zip` 四合一通用刷入包及 `SHA256SUMS` 校验清单（在 GitHub Actions 环境或传入 `STRIP_WEBUI_DEMO=1` 时，`scripts/strip-webui-demo.py` 会自动剔除暂存副本中的浏览器 Live Server 演示数据并精简空白注释，本地日常开发与构建不受影响）。
 
 ---
 

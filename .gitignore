@@ -14,6 +14,8 @@
 *.zip
 *.zip.sha256
 SHA256SUMS
+__pycache__/
+*.py[cod]
 
 # ==============================================================================
 # 2. 外部开源字体资产（CI 与本地打包按需拉取 JetBrainsMono Nerd Font）
@@ -59,3 +61,5 @@ Desktop.ini
 *.swo
 *.tmp
 *.bak
+__pycache__/
+*.py[cod]

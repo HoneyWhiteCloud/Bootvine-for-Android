@@ -170,6 +170,10 @@ jobs:
             for entry in module.prop config.toml customize.sh post-fs-data.sh action.sh bin/bootvine-surface.jar fonts/bootvine-mono.ttf webroot/index.html; do
               unzip -l "$zip_file" "$entry" >/dev/null || { echo "::error::$zip_file missing $entry"; exit 1; }
             done
+            if unzip -p "$zip_file" webroot/app.js webroot/index.html webroot/i18n.js | grep -Eq 'buildDemoMockReport|demoBanner|demo_banner'; then
+              echo "::error::$zip_file still contains unstripped browser demo code!"
+              exit 1
+            fi
           done
 
           (cd dist && sha256sum bootvine-android-*.zip > SHA256SUMS && cat SHA256SUMS)

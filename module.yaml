@@ -4,7 +4,7 @@ id: bootvine
 name: Bootvine for Android
 summary: Structured boot dependency tree, multi-vendor boot probes, and Material You WebUI configurator on a mountless SurfaceFlinger overlay
 description: docs/STORE.md
-license: GPL-3.0-or-later
+license: GPL-3.0-or-late
 homepage: https://github.com/HoneyWhiteCloud/Bootvine-for-Android
 support: https://github.com/HoneyWhiteCloud/Bootvine-for-Android/issues
 tags:

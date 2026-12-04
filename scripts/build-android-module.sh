@@ -156,6 +156,11 @@ for f in \
   sed -i 's/\r$//' "$f"
 done
 
+if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBUI_DEMO:-0}" == "1" ]]; then
+  echo "==> Stripping browser demo code from staged WebUI (CI / production package)..."
+  python3 "$SCRIPT_DIR/strip-webui-demo.py" "$STAGE_BASE/webroot"
+fi
+
 if [ ! -s "packaging/ksu-module/fonts/bootvine-mono.ttf" ]; then
   SKIP_SURFACE_HOST_BUILD=1 bash "$SCRIPT_DIR/prepare-ci-assets.sh"
 fi

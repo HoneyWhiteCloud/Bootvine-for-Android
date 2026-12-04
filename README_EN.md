@@ -10,7 +10,7 @@
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**.
 
-**Documentation**: [English Overview](./docs/STORE.md) · [Docs Index](./docs/README.md) · [Architecture](./docs/ARCHITECTURE.md) · [Compatibility & Kernel Config](./docs/COMPATIBILITY.md) · [Usage, WebUI & Rescue](./docs/USAGE.md) · [Build Guide](./docs/BUILD.md) · [Governance](./docs/GOVERNANCE.md) · [Changelog](./CHANGELOG.md)
+**Documentation**: [English Overview](./docs/STORE.md) · [Docs Index](./docs/README.md) · [Architecture](./docs/ARCHITECTURE.md) · [Compatibility & Kernel Config](./docs/COMPATIBILITY.md) · [Usage, WebUI & Rescue](./docs/USAGE.md) · [Build Guide](./docs/BUILD.md) · [Debugging](./docs/DEBUGGING.md) · [Governance](./docs/GOVERNANCE.md) · [Changelog](./CHANGELOG.md)
 
 ---
 

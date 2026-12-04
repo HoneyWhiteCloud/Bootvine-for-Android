@@ -5,7 +5,15 @@
     "zh-CN": {
       app_title: "Bootvine",
       btn_preview: "预览",
+      /* @DEMO_START */
       demo_banner: "当前为浏览器预览模式；在 KernelSU / BakaSU / APatch / MMRL 中打开将自动读取真机环境与莫奈壁纸配色。",
+      /* @DEMO_END */
+      loading_title: "Bootvine",
+      loading_status: "正在连接后台探针并同步配置…",
+      loading_timeout_msg: "遇到BUG？可以导出日志到GitHub反馈~",
+      btn_export_log: "导出日志",
+      btn_open_github_issue: "打开GitHub Issue反馈↗",
+      btn_open_repo: "打开项目地址↗",
       sheet_appearance_title: "外观、取色与语言",
       label_ui_lang: "界面显示语言",
       lang_auto: "跟随系统语言",
@@ -139,10 +147,15 @@
       toast_saved: "配置已保存并立即生效",
       toast_save_err: "保存失败: {err}",
       toast_preview: "正在拉起全屏预览画布...",
+      /* @DEMO_START */
       toast_demo_preview: "浏览器预览模式：请在手机管理器中体验真机全屏回放",
+      /* @DEMO_END */
       toast_rescan: "正在重新扫描设备特性...",
       toast_copied: "已复制兼容性报告，可直接粘贴反馈",
       toast_log_refreshed: "日志已刷新",
+      toast_log_exported: "已拉起诊断日志保存",
+      toast_log_saved_dl: "日志已导出至 Download/{file}",
+      toast_export_err: "导出日志失败: {err}",
       toast_reset: "已恢复默认参数，请点击保存生效",
 
       sum_hw_full_vendor: "内核 /dev/kmsg、Framework 单调日志与厂商内核阶段探针全部就绪，支持双阶段完整依赖树、包扫描嵌套、异常诊断面板与耗时时间轴。",
@@ -190,7 +203,15 @@
     "zh-TW": {
       app_title: "Bootvine",
       btn_preview: "預覽",
+      /* @DEMO_START */
       demo_banner: "目前為瀏覽器預覽模式；在 KernelSU / BakaSU / APatch / MMRL 中開啟將自動讀取實機環境與莫奈桌布配色。",
+      /* @DEMO_END */
+      loading_title: "Bootvine",
+      loading_status: "正在連線背景探針並同步設定…",
+      loading_timeout_msg: "遇到BUG？可以匯出日誌到GitHub回報~",
+      btn_export_log: "匯出日誌",
+      btn_open_github_issue: "開啟GitHub Issue回報↗",
+      btn_open_repo: "開啟專案位址↗",
       sheet_appearance_title: "外觀、動態取色與語言",
       label_ui_lang: "介面顯示語言",
       lang_auto: "跟隨系統語言",
@@ -324,10 +345,15 @@
       toast_saved: "設定已儲存並立即生效",
       toast_save_err: "儲存失敗: {err}",
       toast_preview: "正在啟動全螢幕預覽畫布...",
+      /* @DEMO_START */
       toast_demo_preview: "瀏覽器預覽模式：請在手機管理器中體驗實機全螢幕回放",
+      /* @DEMO_END */
       toast_rescan: "正在重新掃描裝置特性...",
       toast_copied: "已複製相容性報告，可直接貼上回報",
       toast_log_refreshed: "日誌已重新整理",
+      toast_log_exported: "已啟動診斷日誌儲存",
+      toast_log_saved_dl: "日誌已匯出至 Download/{file}",
+      toast_export_err: "匯出日誌失敗: {err}",
       toast_reset: "已恢復預設參數，請點擊儲存生效",
 
       sum_hw_full_vendor: "核心 /dev/kmsg、Framework 單調日誌與廠商核心階段探針全部就緒，支援雙階段完整依賴樹、套件掃描巢狀顯示、異常診斷面板與耗時時間軸。",
@@ -375,7 +401,15 @@
     en: {
       app_title: "Bootvine",
       btn_preview: "Preview",
+      /* @DEMO_START */
       demo_banner: "Browser preview mode; open inside KernelSU / BakaSU / APatch / MMRL to connect live root probes and Monet wallpaper colors.",
+      /* @DEMO_END */
+      loading_title: "Bootvine",
+      loading_status: "Connecting to backend probes & syncing config…",
+      loading_timeout_msg: "Hit a bug? Export logs and report it on GitHub~",
+      btn_export_log: "Export Logs",
+      btn_open_github_issue: "Report Issue on GitHub↗",
+      btn_open_repo: "Open Repository↗",
       sheet_appearance_title: "Appearance, Monet & Language",
       label_ui_lang: "Interface Language",
       lang_auto: "Follow System",
@@ -509,10 +543,15 @@
       toast_saved: "Configuration saved and applied",
       toast_save_err: "Save failed: {err}",
       toast_preview: "Launching full-screen boot preview...",
+      /* @DEMO_START */
       toast_demo_preview: "Browser demo mode: run inside manager app on device for live Surface preview",
+      /* @DEMO_END */
       toast_rescan: "Rescanning device capabilities...",
       toast_copied: "Compatibility report copied to clipboard",
       toast_log_refreshed: "Log refreshed",
+      toast_log_exported: "Diagnostic log export initiated",
+      toast_log_saved_dl: "Log exported to Download/{file}",
+      toast_export_err: "Failed to export log: {err}",
       toast_reset: "Defaults restored; tap Save to apply",
 
       sum_hw_full_vendor: "Kernel /dev/kmsg, Framework monotonic logcat, and vendor kernel boot probes are all ready for the full two-stage dependency tree, nested package scan, failure diagnostics, and timeline.",
