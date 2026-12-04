@@ -1,0 +1,116 @@
+# 安装、WebUI 配置与救砖恢复指南
+
+[返回文档导航](./README.md) · [返回仓库首页](../README.md)
+
+---
+
+## 一、刷入安装、覆盖升级与在线更新
+
+1. **首次刷入与音量键确认**：
+   - 在 **KernelSU**（Official / Next / BakaSU / SukiSU）、**APatch** 或 **Magisk** 管理器中选择模块 ZIP（或直接从 `KernelSU Modules` 官方仓库安装）；
+   - 安装脚本会自动检测系统语言并输出本机 13 项兼容性检测清单与运行规格评级；
+   - 首次安装时请在 **30 秒内按【音量+】确认刷入**（按【音量-】取消退出；无实体音量键设备会自动继续）。
+2. **无感覆盖升级与在线检测更新**：
+   - 覆盖升级已有版本时，安装器会**自动跳过音量键等待**并**自动保留已有的 `/data/adb/modules/bootvine/config.toml` 配置**；
+   - 模块内置 `updateJson` 在线更新源，后续在管理器模块页下拉刷新即可检测 GitHub 最新稳定版、预览更新日志并一键升级。
+
+---
+
+## 二、内置 MD3 莫奈 WebUI 使用说明
+
+安装完成后（无需重启即可立即配置与预览），在管理器模块卡片点击 **WebUI**（Magisk 用户可配合 **MMRL** 或 **KsuWebUIStandalone** 打开）：
+
+- **顶栏快捷操作**：
+  - 点击右上角 **调色盘图标** 可切换界面语言（简体中文 / 繁體中文 / English）、深浅模式（跟随系统 / 深色 / 浅色）以及 MD3 动态取色种子（系统壁纸莫奈取色或自定义色轮）；
+  - 点击顶栏 **预览**（或管理器模块卡片的 **运行 / Action**）可随时免重启全屏回放开机依赖树动画。
+- **四大功能分栏（底部/侧边悬浮胶囊导航）**：
+  1. **兼容性**：查看当前生效规格与硬件最高规格、设备环境摘要及 13 项系统/内核/机型探针状态，支持**一键复制测试报告**以便反馈 Issue。
+  2. **画布主题**：在 **莫奈取色（`monet`）** 与 **7 套内置真彩预设**之间实时切换终端预览，调节终端列数（字号缩放）、单双列策略、行高、Nerd Font 图标、背景不透明度、退场淡出时长及挖孔/曲面安全边距。
+  3. **运行探针**：开关开机自启、切换版本模式（自动 / 完整版 / 进阶版 / 基础版）、单独开关 `kmsg` / `logcat` / 厂商探针、调节帧率与预览倍速、裁剪子面板及自定义顶栏设备名与忽略报错列表。
+  4. **日志配置**：实时查看内存诊断日志 `/dev/bootvine.log` 与当前生成的 `config.toml` 全文，支持一键恢复默认配置。
+
+---
+
+## 三、配置文件参考（`/data/adb/modules/bootvine/config.toml`）
+
+除通过 WebUI 可视化保存外，你也可以直接编辑 `/data/adb/modules/bootvine/config.toml`：
+
+```toml
+[timing]
+keep-finished-units-for = "1600ms"   # 已完成服务在等待树中保留展示后再折叠的时长
+hide-runs-shorter-than = "250ms"     # 底部 Timeline 过滤短于该阈值的瞬时任务
+keep-final-frame-for = "2s"          # 预览回放结束时最后一帧的停留时长
+wait-for-display-manager = "5s"      # 显示服务握手的宽限时间
+
+[android]
+enabled-on-boot = true               # 是否在冷启动时启用开机画布
+edition-mode = "auto"                # "auto" | "full" | "advanced" | "basic"
+fps = 60                             # 渲染帧率上限 (20..=120)
+preview-speed = 2.5                  # 桌面预览回放倍速 (0.5..=6.0)
+max-live-seconds = 90                # 冷启动硬超时自动退出秒数（防卡死保护）
+sf-wait-seconds = 35                 # 等待 SurfaceFlinger 就绪的最大秒数
+enable-kmsg = true                   # 采集内核 /dev/kmsg 服务与早期钩子事件
+enable-logcat = true                 # 采集 Framework 单调时钟 logcat 事件
+enable-vendor-probe = true           # 启用厂商探针 (phoenix / bootprof / boot_kpi / boot_progress)
+show-root-modules = true             # 在 Stage 1 树中展示已启用的 Root 模块
+hide-kernel-suffix = true            # 隐藏内核版本号冗长的构建哈希后缀
+custom-host = ""                     # 自定义顶栏设备名称（留空则自动读取机型）
+custom-system = ""                   # 自定义顶栏系统固件名称（留空则自动读取 ROM）
+extra-daemons = []                   # 额外纳入 Stage 1 监控的原生 init 服务名
+ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
+
+[display]
+theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
+# monet-seed = "#4f63ac"             # 可选：当 theme = "monet" 且无法读取系统壁纸配置时的回退种子色
+columns = 68                         # 终端网格列数 (48..=116)，列数越小字号越大，直屏推荐 62~72
+column-layout = "auto"               # "auto" (直屏双列/宽屏多列) | "compact" | "multi"
+pad-top = 0                          # 顶部安全边距 px（0 = 自动避让状态栏/前摄挖孔）
+pad-bottom = 0                       # 底部安全边距 px（0 = 自动留白）
+pad-x = 0                            # 左右安全边距 px（0 = 自动留白）
+line-height-percent = 104            # 行高百分比 (94..=140)
+nerd-icons = "auto"                  # "auto" | "always" | "never"
+bg-opacity = 100                     # 背景不透明度 (40..=100)，100 为纯黑 OLED 遮挡，调低可半透明叠加原厂动画
+fade-out-ms = 420                    # 进桌面余弦平滑淡出时长 ms (0..=1500)
+
+[panels]
+show-timeline = true                 # 是否显示底部最慢任务耗时时间轴
+max-timeline-runs = 5                # 底部时间轴最多展示的历史慢任务条数 (1..=10)
+show-failures = true                 # 是否显示非零退出服务异常诊断面板
+```
+
+### 运行期内存诊断日志
+
+日志仅保存在内存文件系统（断电重启后自动清空，零 `/data` 写入残留），可在 **WebUI -> 日志配置** 查看或通过 ADB 读取：
+
+```bash
+adb shell su -c "cat /dev/bootvine.log"
+```
+
+---
+
+## 四、卡开机救砖与无损卸载指南
+
+本模块采用 **`skip_mount` 纯免挂载设计**（不挂载或修改 `/system`、`/vendor`、`/product` 任何分区文件，也不注入持久 SELinux 策略），且守护进程内置 `sf-wait-seconds`（默认 35 秒）与 `max-live-seconds`（默认 90 秒）硬超时自动退出保护。万一在极端魔改 ROM 或测试分支上遇到开机黑屏、图层未正常销毁或卡第一屏，可任选以下方式无损恢复：
+
+1. **方式一：按键进入 Android 安全模式自动停用（无需电脑，首选）**
+   - 长按电源键强制重启，在亮屏进入第一屏/开机阶段时**长按或连续点按【音量-】键**直至进入系统 **安全模式（Safe Mode）**；
+   - KernelSU / APatch / Magisk 检测到安全模式会自动为所有模块写入 `disable` 停用标记并跳过 `post-fs-data.sh`；
+   - 进入桌面后打开 Root 管理器，保持模块关闭或直接卸载，再次正常重启即可。
+2. **方式二：早期 ADB 命令行一键停用（支持提取日志与保留配置）**
+   - 若设备已开启 USB 调试且电脑已授权，可在手机刚重启亮屏时连接电脑执行：
+     ```bash
+     # （可选）停用前先导出内存诊断日志以便提交 Issue
+     adb wait-for-device shell su -c "cat /dev/bootvine.log" > bootvine.log
+
+     # 方案 A：创建 disable 标记立即停用模块并结束画布进程（保留已安装的模块与配置）
+     adb wait-for-device shell su -c "touch /data/adb/modules/bootvine/disable && pkill -f bootvine"
+
+     # 方案 B：仅关闭冷启动自启（后续进桌面仍可通过 WebUI / Action 手动预览调试）
+     adb wait-for-device shell su -c "sed -i 's/enabled-on-boot = true/enabled-on-boot = false/' /data/adb/modules/bootvine/config.toml && pkill -f bootvine"
+     ```
+3. **方式三：通过自定义 Recovery（TWRP / OrangeFox）或管理器救砖保护移除**
+   - 重启进入 TWRP / OrangeFox 并解密 `/data` 分区后，在「高级 -> 文件管理」或终端中删除 `/data/adb/modules/bootvine` 目录（或在该目录下新建空文件 `disable`）；
+   - 使用 KernelSU 系方案的用户若开启了内置 `bootloop` 防护，连续强制重启达到阈值后也会自动停用模块。
+4. **常规卸载与零残留说明**
+   - 日常卸载只需在 Root 管理器模块卡片点击 **卸载（Uninstall）** 并重启设备；
+   - 模块所有配置文件均收敛于 `/data/adb/modules/bootvine/` 目录内，运行期日志仅写入内存文件系统 `/dev/bootvine.log`，卸载重启后 `/data` 分区**零残留文件**。
