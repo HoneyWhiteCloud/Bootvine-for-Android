@@ -22,6 +22,7 @@ use bootvine_android::{
         parse_monotonic_logcat_line, parse_phoenix_line, parse_wallclock_logcat_lines,
         supplement_props_from_partitions,
     },
+    boot_report::{CaptureMode, Snapshot, format_snapshot_json},
     compat_probe::{
         BootvineTier, UiLang, format_human_report, format_json_report,
         probe_live_compatibility_with_lang,
@@ -46,6 +47,7 @@ const SURFACEFLINGER_POLL: Duration = Duration::from_millis(80);
 const SURFACEFLINGER_FALLBACK_SETTLE: Duration = Duration::from_millis(2500);
 const SURFACE_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_SURFACE_RETRIES: u32 = 15;
+const LIVE_REPORT_PATH: &str = "/dev/bootvine-report.json";
 
 #[cfg(target_pointer_width = "64")]
 const SURFACE_JAVA_LIBRARY_PATH: &str = "/system/lib64:/system_ext/lib64:/product/lib64:/vendor/lib64:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64:/apex/com.android.adbd/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.configinfrastructure/lib64";
@@ -105,6 +107,7 @@ enum RunMode {
     DumpText,
     Probe,
     ProbeJson,
+    ReportJson,
 }
 
 #[derive(Debug, Parser)]
@@ -123,6 +126,9 @@ struct Cli {
 
     #[arg(long)]
     lang: Option<String>,
+
+    #[arg(long)]
+    reconstruct: bool,
 }
 
 struct SurfaceSession {
@@ -1096,7 +1102,42 @@ fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
         hard_deadline,
     };
     drive_live_render_loop(&ctx, &rx, &mut synth, &mut state, &mut offsets);
+    if !state.is_complete() && is_sys_boot_completed() {
+        for change in synth.finish_boot(monotonic_now()) {
+            state.apply(change);
+        }
+    }
+    let snap = synth.build_report(
+        &origin,
+        CaptureMode::LiveTmpfs,
+        read_kernel_boot_id(),
+        cfg.screen.timing.hide_runs_shorter_than,
+    );
+    persist_live_report_tmpfs(&snap);
     log_live_milestone("live mode finished cleanly");
+}
+
+fn read_kernel_boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn persist_live_report_tmpfs(snap: &Snapshot) {
+    let tmp_path = format!("{LIVE_REPORT_PATH}.tmp");
+    let json = format_snapshot_json(snap);
+    if let Err(err) =
+        fs::write(&tmp_path, json.as_bytes()).and_then(|()| fs::rename(&tmp_path, LIVE_REPORT_PATH))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        log_live_milestone(&format!("failed to persist live boot report: {err}"));
+    } else {
+        log_live_milestone(&format!(
+            "persisted live boot report to {LIVE_REPORT_PATH}"
+        ));
+    }
 }
 
 fn append_recorded_vendor_probes(
@@ -1394,6 +1435,53 @@ fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result
     Ok(())
 }
 
+fn build_reconstructed_report_json(root_prefix: &Path, cfg: &FullAndroidConfig) -> String {
+    let (origin, events, _) = collect_recorded_boot_events(root_prefix, cfg);
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    for event in events {
+        for change in synth.ingest(event) {
+            state.apply(change);
+        }
+    }
+    let snap = synth.build_report(
+        &origin,
+        CaptureMode::Reconstructed,
+        read_kernel_boot_id(),
+        cfg.screen.timing.hide_runs_shorter_than,
+    );
+    format_snapshot_json(&snap)
+}
+
+fn emit_boot_report_json(
+    root_prefix: &Path,
+    cfg: &FullAndroidConfig,
+    force_reconstruct: bool,
+) -> io::Result<()> {
+    let mut stdout = io::stdout();
+    if !force_reconstruct
+        && root_prefix == Path::new("/")
+        && let Ok(raw) = fs::read_to_string(LIVE_REPORT_PATH)
+    {
+        let trimmed = raw.trim();
+        let boot_id = read_kernel_boot_id();
+        let id_matches =
+            boot_id == "unknown" || trimmed.contains(&format!("\"boot_id\": \"{boot_id}\""));
+        if trimmed.starts_with('{') && id_matches {
+            stdout.write_all(raw.as_bytes())?;
+            stdout.flush()?;
+            return Ok(());
+        }
+    }
+    let json = build_reconstructed_report_json(root_prefix, cfg);
+    stdout.write_all(json.as_bytes())?;
+    stdout.flush()
+}
+
 fn parse_cli_lang(raw: Option<&str>) -> Option<UiLang> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
@@ -1448,6 +1536,15 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("[bootvine] probe-json: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        RunMode::ReportJson => {
+            match emit_boot_report_json(&cli.root_prefix, &config, cli.reconstruct) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("[bootvine] report-json: {err}");
                     ExitCode::FAILURE
                 }
             }

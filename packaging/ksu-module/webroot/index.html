@@ -147,8 +147,104 @@
   <!-- @DEMO_END -->
 
   <main class="md-main">
+    <!-- TAB 0: Boot Report & Node Provenance -->
+    <section class="tab-view active" id="panel-report" aria-labelledby="nav-report">
+      <article class="md-card md-hero-card" id="bootReportHeroCard" data-tier="full">
+        <div class="hero-top">
+          <div class="hero-copy">
+            <span class="hero-eyebrow" data-i18n="rep_eyebrow">本次启动总耗时</span>
+            <h2 class="hero-headline tabular" id="repTotalTime">--</h2>
+            <span class="hero-subchip" id="repCaptureBadge">--</span>
+          </div>
+          <div class="hero-badge-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8" />
+              <path d="M12 9v4l2.5 2.5" />
+              <path d="M9 2h6" />
+            </svg>
+          </div>
+        </div>
+
+        <p class="hero-summary" id="repSummaryText">--</p>
+
+        <div class="rep-stage-wrap">
+          <div class="rep-stage-bar" aria-hidden="true">
+            <span class="rep-stage-seg seg-s1" id="repStage1Seg" style="width: 50%"></span>
+            <span class="rep-stage-seg seg-s2" id="repStage2Seg" style="width: 50%"></span>
+          </div>
+          <div class="rep-stage-stats">
+            <span class="rep-stage-stat tabular" id="repStage1Stat">Stage 1: --</span>
+            <span class="rep-stage-stat tabular" id="repStage2Stat">Stage 2: --</span>
+          </div>
+        </div>
+
+        <div class="rep-milestone-strip" id="repMilestones"></div>
+
+        <div class="hero-actions">
+          <button type="button" class="md-btn md-btn-filled" id="btnRefreshReport">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+            <span data-i18n="rep_btn_refresh">重建 / 刷新报告</span>
+          </button>
+          <button type="button" class="md-btn md-btn-outlined" id="btnCopyBootSummary">
+            <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span data-i18n="rep_btn_copy">复制启动摘要</span>
+          </button>
+        </div>
+      </article>
+
+      <article class="md-card rep-failure-card hidden" id="repFailureCard">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="rep_fail_title">首次启动异常</h3>
+          <span class="status-pill fail tabular" id="repFailAtPill">--</span>
+        </div>
+        <button type="button" class="rep-fail-btn" id="btnInspectFirstFailure">
+          <div class="rep-fail-head">
+            <strong class="rep-fail-unit" id="repFailUnit">--</strong>
+            <span class="rep-fail-stage" id="repFailStage">--</span>
+          </div>
+          <p class="rep-fail-reason" id="repFailReason">--</p>
+          <code class="rep-fail-log" id="repFailLog">--</code>
+        </button>
+      </article>
+
+      <article class="md-card" id="repSlowCard">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h3 class="card-title" data-i18n="rep_slow_title">可信慢任务排行</h3>
+            <p class="card-subtitle" data-i18n="rep_slow_hint">仅计入具备精确或顺序推算起止时间的任务，自动排除合成填充与共享区间模块</p>
+          </div>
+          <span class="md-chip tabular" id="repSlowCount">0</span>
+        </div>
+        <div class="rep-slow-list" id="repSlowList"></div>
+      </article>
+
+      <article class="md-card" id="repNodesCard">
+        <div class="card-header">
+          <h3 class="card-title" data-i18n="rep_nodes_title">节点详情与时间来源</h3>
+          <span class="md-chip tabular" id="repNodesCount">0</span>
+        </div>
+        <div class="rep-filter-bar" id="repNodeFilterBar" role="tablist">
+          <button type="button" class="md-filter-chip active" data-filter="all" data-i18n="rep_filter_all">全部</button>
+          <button type="button" class="md-filter-chip" data-filter="stage1" data-i18n="rep_filter_s1">Stage 1</button>
+          <button type="button" class="md-filter-chip" data-filter="stage2" data-i18n="rep_filter_s2">Stage 2</button>
+          <button type="button" class="md-filter-chip" data-filter="module" data-i18n="rep_filter_mod">Root 模块</button>
+          <button type="button" class="md-filter-chip" data-filter="failed" data-i18n="rep_filter_fail">异常</button>
+        </div>
+        <input type="search" class="md-input rep-search-input" id="repNodeSearch" data-i18n-placeholder="rep_search_ph" placeholder="筛选服务名、模块名或时间来源…" />
+        <div class="rep-nodes-list" id="repNodesList"></div>
+      </article>
+    </section>
+
     <!-- TAB 1: Compatibility Check -->
-    <section class="tab-view active" id="panel-compat" aria-labelledby="nav-compat">
+    <section class="tab-view" id="panel-compat" aria-labelledby="nav-compat">
       <article class="md-card md-hero-card" id="verdictCard" data-tier="full">
         <div class="hero-top">
           <div class="hero-copy">
@@ -815,11 +911,81 @@
     </div>
   </div>
 
+  <!-- MD3 Node Provenance Detail Modal -->
+  <div class="md-modal-backdrop hidden" id="nodeDetailModal" role="dialog" aria-modal="true" aria-labelledby="ndLabel">
+    <div class="md-modal-sheet nd-modal-sheet">
+      <div class="save-modal-head">
+        <div class="nd-title-wrap">
+          <h3 class="save-modal-title" id="ndLabel">--</h3>
+          <code class="nd-unit-code" id="ndUnit">--</code>
+        </div>
+        <button type="button" class="md-icon-btn" id="btnNodeModalClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="nd-meta-grid">
+        <div class="nd-meta-cell">
+          <span class="info-key" data-i18n="nd_stage">所属阶段</span>
+          <strong class="info-val" id="ndStage">--</strong>
+        </div>
+        <div class="nd-meta-cell">
+          <span class="info-key" data-i18n="nd_parent">父节点 / 依赖</span>
+          <strong class="info-val" id="ndParent">--</strong>
+        </div>
+        <div class="nd-meta-cell">
+          <span class="info-key" data-i18n="nd_window">起止时间</span>
+          <strong class="info-val tabular" id="ndWindow">--</strong>
+        </div>
+        <div class="nd-meta-cell">
+          <span class="info-key" data-i18n="nd_duration">统计耗时</span>
+          <strong class="info-val tabular" id="ndDuration">--</strong>
+        </div>
+      </div>
+
+      <div class="nd-provenance-box" id="ndProvenanceBox" data-confidence="exact">
+        <div class="nd-prov-badges">
+          <span class="md-chip" id="ndSourceBadge">--</span>
+          <span class="status-pill ok" id="ndConfidenceBadge">--</span>
+        </div>
+        <p class="nd-prov-desc" id="ndConfidenceDesc">--</p>
+      </div>
+
+      <div class="nd-failure-wrap hidden" id="ndFailureWrap">
+        <span class="info-key" data-i18n="nd_failure_reason">异常原因</span>
+        <strong class="nd-failure-text" id="ndFailureReason">--</strong>
+      </div>
+
+      <div>
+        <span class="info-key" data-i18n="nd_evidence">时间来源依据</span>
+        <pre class="md-code-block nd-evidence-box" id="ndEvidence">--</pre>
+      </div>
+    </div>
+  </div>
+
   <div class="md-snackbar" id="toastBox" role="status" aria-live="polite"></div>
 
   <!-- MD3 Navigation Bar -->
   <nav class="md-nav-bar" aria-label="Primary">
-    <button type="button" class="md-nav-item active" id="nav-compat" data-target="panel-compat">
+    <button type="button" class="md-nav-item active" id="nav-report" data-target="panel-report">
+      <span class="md-nav-pill">
+        <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3v18h18" />
+          <path d="M7 15v-4" />
+          <path d="M12 15V7" />
+          <path d="M17 15v-6" />
+        </svg>
+        <svg class="md-nav-icon icon-filled" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M4 3a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h17a1 1 0 1 0 0-2H5V4a1 1 0 0 0-1-1zm3 8a1 1 0 0 1 1 1v4a1 1 0 1 1-2 0v-4a1 1 0 0 1 1-1zm5-4a1 1 0 0 1 1 1v8a1 1 0 1 1-2 0V8a1 1 0 0 1 1-1zm5 2a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0v-6a1 1 0 0 1 1-1z" />
+        </svg>
+      </span>
+      <span class="md-nav-label" data-i18n="nav_report">启动报告</span>
+    </button>
+
+    <button type="button" class="md-nav-item" id="nav-compat" data-target="panel-compat">
       <span class="md-nav-pill">
         <svg class="md-nav-icon icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />

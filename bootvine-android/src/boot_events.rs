@@ -5,6 +5,13 @@ use bootvine_screen::boot_model::boot_origin::BootOrigin;
 use crate::android_config::OriginOverrides;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeSource {
+    Bootprof,
+    BootKpi,
+    EventLog,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VendorMilestone {
     MountAllStart,
     MountAllEnd,
@@ -69,6 +76,7 @@ pub enum AndroidEvent {
     VendorProbe {
         at: Duration,
         milestone: VendorMilestone,
+        source: ProbeSource,
     },
     BootPhase {
         at: Duration,
@@ -358,7 +366,11 @@ pub fn parse_bootprof_line(line: &str) -> Option<AndroidEvent> {
         return None;
     };
 
-    Some(AndroidEvent::VendorProbe { at, milestone })
+    Some(AndroidEvent::VendorProbe {
+        at,
+        milestone,
+        source: ProbeSource::Bootprof,
+    })
 }
 
 /// Parses Qualcomm `/sys/kernel/boot_kpi/kpi_values` lines (`<marker_name>  <sec>`).
@@ -396,7 +408,11 @@ pub fn parse_boot_kpi_line(line: &str) -> Option<AndroidEvent> {
     } else {
         return None;
     };
-    Some(AndroidEvent::VendorProbe { at, milestone })
+    Some(AndroidEvent::VendorProbe {
+        at,
+        milestone,
+        source: ProbeSource::BootKpi,
+    })
 }
 
 #[must_use]
@@ -551,7 +567,11 @@ fn map_aosp_boot_event_tag(tag: &str, at: Duration) -> Option<AndroidEvent> {
         }
         _ => return None,
     };
-    Some(AndroidEvent::VendorProbe { at, milestone })
+    Some(AndroidEvent::VendorProbe {
+        at,
+        milestone,
+        source: ProbeSource::EventLog,
+    })
 }
 
 fn parse_logcat_payload(
@@ -1149,6 +1169,7 @@ mod tests {
             Some(AndroidEvent::VendorProbe {
                 at: Duration::from_micros(2_310_500),
                 milestone: VendorMilestone::MountAllStart,
+                source: ProbeSource::Bootprof,
             })
         );
 
@@ -1158,6 +1179,7 @@ mod tests {
             Some(AndroidEvent::VendorProbe {
                 at: Duration::from_micros(10_420_125),
                 milestone: VendorMilestone::PmsSystemScanStart,
+                source: ProbeSource::Bootprof,
             })
         );
 
@@ -1178,6 +1200,7 @@ mod tests {
             Some(AndroidEvent::VendorProbe {
                 at: Duration::from_millis(6402),
                 milestone: VendorMilestone::ZygotePreloadStart,
+                source: ProbeSource::EventLog,
             })
         );
 
@@ -1193,6 +1216,7 @@ mod tests {
             AndroidEvent::VendorProbe {
                 at: Duration::from_millis(10_082),
                 milestone: VendorMilestone::PmsSystemScanStart,
+                source: ProbeSource::EventLog,
             }
         );
     }

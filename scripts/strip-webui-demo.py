@@ -22,6 +22,7 @@ CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 FORBIDDEN_AFTER_STRIP = (
     "buildDemoMockReport",
+    "buildDemoBootReport",
     "demoBanner",
     "demo_banner",
     "toast_demo_preview",
