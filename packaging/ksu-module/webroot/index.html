@@ -762,6 +762,59 @@
     </div>
   </div>
 
+  <!-- MD3 Diagnostic Log Save-Path Picker Modal -->
+  <div class="md-modal-backdrop hidden" id="saveLogModal" role="dialog" aria-modal="true" aria-labelledby="saveModalTitle">
+    <div class="md-modal-sheet">
+      <div class="save-modal-head">
+        <div class="save-modal-title-wrap">
+          <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <h3 class="save-modal-title" id="saveModalTitle" data-i18n="save_modal_title">选择日志保存路径</h3>
+        </div>
+        <button type="button" class="md-icon-btn" id="btnSaveModalClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="save-quick-dirs" id="saveQuickDirs">
+        <button type="button" class="save-dir-chip" data-dir="/sdcard/Download">Download</button>
+        <button type="button" class="save-dir-chip" data-dir="/sdcard/Documents">Documents</button>
+        <button type="button" class="save-dir-chip" data-dir="/sdcard" data-i18n="save_dir_root">内部存储</button>
+      </div>
+
+      <div class="save-path-bar">
+        <button type="button" class="save-up-btn" id="btnSaveDirUp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          <span data-i18n="save_dir_up">上级</span>
+        </button>
+        <code class="save-current-path" id="saveCurrentPath">/sdcard/Download</code>
+      </div>
+
+      <div class="save-dir-list" id="saveDirList" role="listbox"></div>
+
+      <div class="save-filename-field">
+        <label for="saveFileNameInput" data-i18n="save_label_filename">保存文件名</label>
+        <input type="text" class="md-input" id="saveFileNameInput" spellcheck="false" autocomplete="off" />
+      </div>
+
+      <div class="save-modal-actions">
+        <button type="button" class="md-btn md-btn-tonal" id="btnSaveModalCancel" data-i18n="btn_cancel">取消</button>
+        <button type="button" class="md-btn md-btn-filled" id="btnSaveModalConfirm">
+          <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 6 9 17l-5-5" />
+          </svg>
+          <span data-i18n="btn_save_here">保存至此目录</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="md-snackbar" id="toastBox" role="status" aria-live="polite"></div>
 
   <!-- MD3 Navigation Bar -->
