@@ -150,7 +150,11 @@ pub fn duration_to_ms(dur: Duration) -> u64 {
 }
 
 #[must_use]
-pub fn select_slow_tasks(nodes: &[NodeEntry], min_duration_ms: u64, limit: usize) -> Vec<NodeEntry> {
+pub fn select_slow_tasks(
+    nodes: &[NodeEntry],
+    min_duration_ms: u64,
+    limit: usize,
+) -> Vec<NodeEntry> {
     let mut ranked: Vec<NodeEntry> = nodes
         .iter()
         .filter(|node| {
@@ -189,11 +193,7 @@ fn json_escape(input: &str) -> String {
 
 fn write_node_json(out: &mut String, node: &NodeEntry, indent: &str) {
     let _ = writeln!(out, "{indent}{{");
-    let _ = writeln!(
-        out,
-        "{indent}  \"unit\": \"{}\",",
-        json_escape(&node.unit)
-    );
+    let _ = writeln!(out, "{indent}  \"unit\": \"{}\",", json_escape(&node.unit));
     let _ = writeln!(
         out,
         "{indent}  \"label\": \"{}\",",
@@ -205,7 +205,11 @@ fn write_node_json(out: &mut String, node: &NodeEntry, indent: &str) {
         "{indent}  \"parent\": \"{}\",",
         json_escape(&node.parent)
     );
-    let _ = writeln!(out, "{indent}  \"is_root_module\": {},", node.is_root_module);
+    let _ = writeln!(
+        out,
+        "{indent}  \"is_root_module\": {},",
+        node.is_root_module
+    );
     let _ = writeln!(out, "{indent}  \"failed\": {},", node.failed);
     let _ = writeln!(out, "{indent}  \"started_ms\": {},", node.started_ms);
     let _ = writeln!(out, "{indent}  \"finished_ms\": {},", node.finished_ms);
@@ -264,11 +268,7 @@ fn write_first_failure_json(out: &mut String, first_failure: Option<&FailureEntr
     let _ = writeln!(out, "    \"stage\": \"{}\",", fail.stage.as_str());
     let _ = writeln!(out, "    \"at_ms\": {},", fail.at_ms);
     let _ = writeln!(out, "    \"reason\": \"{}\",", json_escape(&fail.reason));
-    let _ = writeln!(
-        out,
-        "    \"log_line\": \"{}\"",
-        json_escape(&fail.log_line)
-    );
+    let _ = writeln!(out, "    \"log_line\": \"{}\"", json_escape(&fail.log_line));
     out.push_str("  },\n");
 }
 

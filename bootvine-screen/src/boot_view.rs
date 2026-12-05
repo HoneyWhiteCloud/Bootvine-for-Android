@@ -34,18 +34,21 @@ use unicode_width::UnicodeWidthStr;
 
 use self::{
     failure_panel::FailurePanel,
-    run_timeline::{DEFAULT_SLOWEST_RUNS_SHOWN, RunningRun, Timeline, timeline_fits},
-    screen_chrome::{Footer, Header, PasswordPopup},
+    run_timeline::{DEFAULT_SLOWEST_RUNS_SHOWN, RunningRun, Timeline, TimelineRoom, timeline_room},
+    screen_chrome::{Footer, Header, PasswordPopup, TotalTime},
     screen_spacing::{PANEL_MINIMUM_HEIGHT, RULED_ROW_HEIGHT, TEXT_ROW_HEIGHT},
     stage_summary::Stages,
     tree_height_fitting::rows_within_height,
     unit_tree::UnitTree,
 };
-pub use self::{screen_chrome::PasswordPrompt, shell_handover_summary::ShellHandoverSummary};
+pub use self::{
+    screen_chrome::{PasswordPrompt, ShownPrompt},
+    shell_handover_summary::ShellHandoverSummary,
+};
 use crate::{
     boot_model::{
-        BootState, MilestoneRow, RowStatus, TreeNode, TreeRow, UnitKind, boot_origin::BootOrigin,
-        flatten_forest,
+        BootState, FailureKind, MilestoneRow, RowStatus, TreeNode, TreeRow, UnitKind,
+        boot_origin::BootOrigin, flatten_forest,
     },
     screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
 };
@@ -92,7 +95,7 @@ pub struct BootView<'a> {
     pub glyphs: &'a Glyphs,
     pub now: Duration,
     pub origin: &'a BootOrigin,
-    pub password_prompt: Option<PasswordPrompt<'a>>,
+    pub password_prompt: ShownPrompt<'a>,
     pub panels: PanelOptions,
 }
 
@@ -106,7 +109,7 @@ fn failures_with_own_cause<'a>(
             .failed
             .iter()
             .rev()
-            .filter(|failed| failed.kind.has_own_cause())
+            .filter(|failed| failed.kind != FailureKind::DependencyFailed)
             .collect(),
         colors: &colors.failures,
         glyphs,
@@ -154,8 +157,8 @@ impl BootView<'_> {
                         >= self.timing.hide_runs_shorter_than
                 })
                 .collect(),
-            max_finished_runs: self.panels.max_timeline_runs,
             running,
+            max_finished_runs: self.panels.max_timeline_runs,
             colors: &self.colors.timeline,
             glyphs: self.glyphs,
         }
@@ -175,8 +178,11 @@ impl Widget for BootView<'_> {
         let pending_count = all_rows.len();
         let header = Header {
             origin: self.origin,
-            total: (!self.state.finished_stages.is_empty())
-                .then(|| self.now.saturating_sub(self.state.origin)),
+            total: if self.state.finished_stages.is_empty() {
+                TotalTime::Hidden
+            } else {
+                TotalTime::Shown(self.now.saturating_sub(self.state.origin))
+            },
             colors: &self.colors.header,
             glyphs: self.glyphs,
         };
@@ -207,10 +213,9 @@ impl Widget for BootView<'_> {
             } else {
                 0
             },
-            if self.panels.show_timeline && timeline_fits(body_area) {
-                timeline.height()
-            } else {
-                0
+            match (self.panels.show_timeline, timeline_room(body_area)) {
+                (true, TimelineRoom::Fits) => timeline.height(),
+                (false, _) | (_, TimelineRoom::TooNarrow) => 0,
             },
         );
         #[expect(
@@ -225,9 +230,9 @@ impl Widget for BootView<'_> {
             hidden: pending_count - shown_units(&rows),
             now: self.now,
             hide_runs_shorter_than: self.timing.hide_runs_shorter_than,
+            compact_columns: self.panels.compact_columns,
             colors: &self.colors.tree,
             glyphs: self.glyphs,
-            compact_columns: self.panels.compact_columns,
         };
         let tree_height = tree.height().min(heights.tree);
 
@@ -248,7 +253,7 @@ impl Widget for BootView<'_> {
             timeline.render(timeline_area, buf);
         }
         footer.render(footer_area, buf);
-        if let Some(asking) = &self.password_prompt {
+        if let ShownPrompt::Asking(asking) = &self.password_prompt {
             PasswordPopup {
                 asking,
                 colors: &self.colors.password,

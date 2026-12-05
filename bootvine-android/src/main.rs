@@ -14,7 +14,7 @@ use std::{
 };
 
 use bootvine_android::{
-    android_config::{FullAndroidConfig, ThemePreset, probe_system_monet_rgb},
+    android_config::{DisplayStyle, FullAndroidConfig, ThemePreset, probe_system_monet_rgb},
     android_vocabulary::android_vocabulary,
     boot_events::{
         AndroidEvent, decode_utf8_lines, extract_boot_origin_with_options, parse_boot_kpi_line,
@@ -32,8 +32,11 @@ use bootvine_android::{
     synthesizer::{AndroidBootSynthesizer, SynthesizerOptions},
 };
 use bootvine_screen::{
-    boot_model::{BootState, Phase, boot_origin::BootOrigin},
-    boot_view::{BootView, project_boot},
+    boot_model::{
+        BootProgress, BootState, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    },
+    boot_view::{BootView, ShownPrompt, project_boot},
     screen_settings::{color_scheme::Colors, font_glyphs::Glyphs},
 };
 use clap::{Parser, ValueEnum};
@@ -716,7 +719,10 @@ fn fit_origin_for_columns(origin: &BootOrigin, cols: u16) -> BootOrigin {
     };
     let budget = usize::from(cols.checked_sub(14).unwrap_or(36));
     let mut host = origin.host.clone();
-    let mut system = origin.system.clone();
+    let mut system = match &origin.system {
+        OriginDetail::Known(sys) => Some(sys.clone()),
+        OriginDetail::Unknown => None,
+    };
     let mut kernel = origin.kernel.clone();
 
     let total_len = |h: &str, sys: Option<&str>, k: &str| -> usize {
@@ -736,7 +742,7 @@ fn fit_origin_for_columns(origin: &BootOrigin, cols: u16) -> BootOrigin {
     }
     BootOrigin {
         host,
-        system,
+        system: system.map_or(OriginDetail::Unknown, OriginDetail::Known),
         generation: origin.generation.clone(),
         kernel,
     }
@@ -771,19 +777,15 @@ fn render_frame_buffer(
         glyphs,
         now,
         origin: &fitted_origin,
-        password_prompt: None,
+        password_prompt: ShownPrompt::Hidden,
         panels: cfg.panels.to_panel_options(compact_cols),
     };
     view.render(area, &mut buffer);
     buffer
 }
 
-fn glyphs_for(nerd_icons: bool) -> Glyphs {
-    if nerd_icons {
-        Glyphs::fitting(|_| true)
-    } else {
-        Glyphs::default()
-    }
+fn glyphs_for(style: DisplayStyle, nerd_icons: bool) -> Glyphs {
+    style.glyphs(nerd_icons)
 }
 
 fn read_origin_from_system(props_text: &str, cfg: &FullAndroidConfig) -> BootOrigin {
@@ -936,7 +938,7 @@ fn pump_live_boot_events(
             }
         }
 
-        if !state.is_complete() && is_sys_boot_completed() {
+        if state.progress() != BootProgress::Finished && is_sys_boot_completed() {
             log_live_milestone("detected sys.boot_completed=1");
             for change in synth.finish_boot(now) {
                 state.apply(change);
@@ -995,7 +997,7 @@ fn drive_live_render_loop(
         let now = monotonic_now();
         pump_live_boot_events(rx, synth, state, offsets, &mut last_prop_poll, ctx.cfg, now);
 
-        if state.is_complete() {
+        if state.progress() == BootProgress::Finished {
             let finished_mark = *completed_at.get_or_insert(now);
             if now.checked_sub(finished_mark).unwrap_or(Duration::ZERO)
                 >= ctx.cfg.screen.timing.keep_final_frame_for
@@ -1005,7 +1007,7 @@ fn drive_live_render_loop(
         }
 
         if surface.is_none() {
-            if state.is_complete() || spawn_attempts >= MAX_SURFACE_RETRIES {
+            if state.progress() == BootProgress::Finished || spawn_attempts >= MAX_SURFACE_RETRIES {
                 log_live_milestone("stopping without active SurfaceHost session");
                 break;
             }
@@ -1019,7 +1021,7 @@ fn drive_live_render_loop(
         }
 
         if let Some(active_surface) = surface.as_mut() {
-            let glyphs = glyphs_for(active_surface.nerd_icons);
+            let glyphs = glyphs_for(ctx.cfg.display.style, active_surface.nerd_icons);
             let current_buffer = render_frame_buffer(
                 state,
                 ctx.origin,
@@ -1036,7 +1038,9 @@ fn drive_live_render_loop(
                     dead.close();
                 }
                 previous_buffer = None;
-                if state.is_complete() || spawn_attempts >= MAX_SURFACE_RETRIES {
+                if state.progress() == BootProgress::Finished
+                    || spawn_attempts >= MAX_SURFACE_RETRIES
+                {
                     break;
                 }
                 thread::sleep(SURFACE_RETRY_DELAY);
@@ -1102,7 +1106,7 @@ fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
         hard_deadline,
     };
     drive_live_render_loop(&ctx, &rx, &mut synth, &mut state, &mut offsets);
-    if !state.is_complete() && is_sys_boot_completed() {
+    if state.progress() != BootProgress::Finished && is_sys_boot_completed() {
         for change in synth.finish_boot(monotonic_now()) {
             state.apply(change);
         }
@@ -1134,9 +1138,7 @@ fn persist_live_report_tmpfs(snap: &Snapshot) {
         let _ = fs::remove_file(&tmp_path);
         log_live_milestone(&format!("failed to persist live boot report: {err}"));
     } else {
-        log_live_milestone(&format!(
-            "persisted live boot report to {LIVE_REPORT_PATH}"
-        ));
+        log_live_milestone(&format!("persisted live boot report to {LIVE_REPORT_PATH}"));
     }
 }
 
@@ -1317,7 +1319,7 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
 
     let mut surface = SurfaceSession::spawn(module_dir, cfg)?;
     let colors = resolve_runtime_colors(cfg, true);
-    let glyphs = glyphs_for(surface.nerd_icons);
+    let glyphs = glyphs_for(cfg.display.style, surface.nerd_icons);
     let mut previous_buffer: Option<Buffer> = None;
 
     let mut cursor = 0usize;
@@ -1362,7 +1364,7 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
             }
         }
 
-        if simulated_now >= end_boot_ts && !state.is_complete() {
+        if simulated_now >= end_boot_ts && state.progress() != BootProgress::Finished {
             for change in synth.finish_boot(end_boot_ts) {
                 state.apply(change);
             }
@@ -1384,7 +1386,7 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
         }
         previous_buffer = Some(current_buffer);
 
-        if state.is_complete() {
+        if state.progress() == BootProgress::Finished {
             let mark = *completed_real_clock.get_or_insert(real_elapsed);
             if real_elapsed.checked_sub(mark).unwrap_or(Duration::ZERO)
                 >= cfg.screen.timing.keep_final_frame_for
@@ -1413,12 +1415,13 @@ fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result
         }
     }
     let colors = resolve_runtime_colors(cfg, root_prefix == Path::new("/"));
+    let glyphs = glyphs_for(cfg.display.style, cfg.display.nerd_icons.resolve(false));
     let buffer = render_frame_buffer(
         &state,
         &origin,
         cfg,
         colors,
-        &Glyphs::default(),
+        &glyphs,
         end_boot_ts,
         (cfg.display.columns.max(48), 40),
     );
@@ -1640,5 +1643,91 @@ on early-init
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn console_and_kmscon_styles_render_distinct_headers_markers_and_footers() {
+        use std::time::Duration;
+
+        use bootvine_android::{
+            android_config::{DisplayStyle, FullAndroidConfig},
+            android_vocabulary::android_vocabulary,
+            boot_events::AndroidEvent,
+            synthesizer::AndroidBootSynthesizer,
+        };
+        use bootvine_screen::boot_model::{
+            BootState, Phase,
+            boot_origin::{BootOrigin, OriginDetail},
+        };
+        use ratatui_core::style::Color;
+
+        let vocabulary = android_vocabulary();
+        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut synth = AndroidBootSynthesizer::new();
+        for change in synth.opening_changes() {
+            state.apply(change);
+        }
+        for change in synth.ingest(AndroidEvent::NativeServiceStarting {
+            at: Duration::from_millis(500),
+            name: "ueventd".to_owned(),
+        }) {
+            state.apply(change);
+        }
+        let origin = BootOrigin {
+            host: "Phone".to_owned(),
+            system: OriginDetail::Known("Android 16".to_owned()),
+            generation: OriginDetail::Unknown,
+            kernel: "Linux 6.6".to_owned(),
+        };
+        let mut cfg = FullAndroidConfig::default();
+        let colors = cfg.resolved_colors();
+        let now = Duration::from_secs(2);
+
+        cfg.display.style = DisplayStyle::Console;
+        let console_glyphs = super::glyphs_for(cfg.display.style, true);
+        let console_buf = super::render_frame_buffer(
+            &state,
+            &origin,
+            &cfg,
+            colors,
+            &console_glyphs,
+            now,
+            (72, 24),
+        );
+        let console_lines: Vec<String> = (0..console_buf.area.height)
+            .map(|row| {
+                (0..console_buf.area.width)
+                    .map(|col| console_buf[(col, row)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect();
+        let console_text = console_lines.join("\n");
+        assert!(console_lines[0].contains("Phone │ Android 16 │ Linux 6.6"));
+        assert_eq!(console_buf[(0, 0)].bg, Color::Reset);
+        assert!(console_text.contains("[|]") || console_text.contains("[√]"));
+        assert!(!console_text.contains('∑'));
+
+        cfg.display.style = DisplayStyle::Kmscon;
+        let kmscon_glyphs = super::glyphs_for(cfg.display.style, true);
+        let kmscon_buf = super::render_frame_buffer(
+            &state,
+            &origin,
+            &cfg,
+            colors,
+            &kmscon_glyphs,
+            now,
+            (72, 24),
+        );
+        let kmscon_text: String = (0..kmscon_buf.area.height)
+            .map(|row| {
+                (0..kmscon_buf.area.width)
+                    .map(|col| kmscon_buf[(col, row)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(kmscon_buf[(0, 0)].bg, Color::Reset);
+        assert!(!kmscon_text.contains("[|]"));
+        assert!(kmscon_text.contains('∑'));
     }
 }

@@ -1,8 +1,8 @@
 use std::{iter::once, time::Duration};
 
 use crate::boot_model::{
-    ActiveState, Activity, BootState, JobKind, ManagerVocabulary, Phase, TreeRow, UnitFacts,
-    UnitKind, UnitTimeouts, flatten_forest,
+    ActiveState, Activity, BootState, JobKind, ManagerVocabulary, Phase, TransitionTime, TreeRow,
+    UnitDescription, UnitFacts, UnitKind, UnitTimeouts, flatten_forest,
 };
 
 pub(crate) const MS: Duration = Duration::from_millis(1);
@@ -38,7 +38,7 @@ pub(crate) fn facts(name: &str, after: &[&str]) -> UnitFacts {
         name: name.to_owned(),
         short_name,
         kind,
-        description: None,
+        description: UnitDescription::Missing,
         after: after.iter().map(ToString::to_string).collect(),
         before: Vec::new(),
         timeouts: UnitTimeouts::default(),
@@ -47,8 +47,8 @@ pub(crate) fn facts(name: &str, after: &[&str]) -> UnitFacts {
 
 pub(crate) fn activating(since: Duration) -> Activity {
     Activity {
-        state: Some(ActiveState::Activating),
-        inactive_exit: Some(since),
+        state: ActiveState::Activating,
+        inactive_exit: TransitionTime::At(since),
         ..Activity::default()
     }
 }
@@ -87,7 +87,10 @@ impl QueuedUnit {
     }
 
     pub(crate) fn described(mut self, description: &str) -> Self {
-        self.facts.description = (!description.is_empty()).then(|| description.to_owned());
+        self.facts.description = match description {
+            "" => UnitDescription::Missing,
+            described => UnitDescription::Text(described.to_owned()),
+        };
         self
     }
 }
@@ -162,10 +165,10 @@ pub(crate) fn waiting_rows(state: &BootState) -> Vec<TreeRow> {
 pub(crate) fn tree_outline(rows: &[TreeRow]) -> Vec<String> {
     rows.iter()
         .map(|row| {
-            let chain = once(row.label.as_str())
+            let chained_labels: Vec<_> = once(row.label.as_str())
                 .chain(row.chain.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" > ");
+                .collect();
+            let chain = chained_labels.join(" > ");
             format!("{}{chain}", "  ".repeat(row.depth))
         })
         .collect()

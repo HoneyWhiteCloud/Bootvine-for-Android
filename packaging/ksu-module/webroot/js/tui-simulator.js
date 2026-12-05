@@ -17,6 +17,11 @@
   let stageEl = null;
   let bezelEl = null;
   let resizeObserver = null;
+  let stickyObserver = null;
+  let stickyBoundPanel = null;
+  let lastPanelScrollTop = 0;
+  let lastResMenuKey = "";
+  const stickyTops = new WeakMap();
   let fadeAnimId = 0;
   let fadeHoldTimer = 0;
   let marginHighlightUntil = 0;
@@ -35,6 +40,48 @@
     const w = Math.max(320, Math.min(4096, Number(match[1]) || 1080));
     const h = Math.max(320, Math.min(4096, Number(match[2]) || 2376));
     return { width: w, height: h };
+  }
+
+  function normalizeResToken(raw) {
+    const m = String(raw || "").match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/i);
+    return m ? `${Number(m[1])}x${Number(m[2])}` : "";
+  }
+
+  function parseNativePhysicalToken(raw) {
+    const str = String(raw || "");
+    const matches = str.match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/gi);
+    if (!matches || matches.length < 2) return "";
+    return normalizeResToken(matches[1]);
+  }
+
+  function extractDeviceSupportedModes(meta) {
+    const info = meta || {};
+    const activeToken = normalizeResToken(info.display_resolution);
+    const nativeToken = parseNativePhysicalToken(info.display_resolution);
+    const seen = new Set();
+    const modes = [];
+    const pushMode = (val) => {
+      const tok = normalizeResToken(val);
+      if (tok && !seen.has(tok)) {
+        seen.add(tok);
+        modes.push(tok);
+      }
+    };
+    if (Array.isArray(info.display_modes)) {
+      info.display_modes.forEach(pushMode);
+    }
+    pushMode(activeToken);
+    pushMode(nativeToken);
+    return { modes, activeToken, nativeToken };
+  }
+
+  function resolveSelectedResolution(meta) {
+    const { modes, activeToken } = extractDeviceSupportedModes(meta);
+    const pref = normalizeResToken(state.uiPrefs.simDemoRes);
+    if (pref && modes.includes(pref)) {
+      return pref;
+    }
+    return activeToken || modes[0] || (meta && meta.display_resolution) || "1080x2376";
   }
 
   function resolveOrientedSize(rawW, rawH) {
@@ -182,23 +229,29 @@
   function buildSimulatedScene(cfg) {
     const meta = (state.currentReport && state.currentReport.meta) || {};
     const tier = computeEffectiveTier(cfg);
-    const nerd = (cfg.nerd_icons || "auto") !== "never";
+    const isConsole = (cfg.style || "kmscon") === "console";
+    const nerd = !isConsole && (cfg.nerd_icons || "auto") !== "never";
 
     const hostLabel = (cfg.custom_host || "").trim() || meta.host_label || "OnePlus 13";
     const sysLabel = (cfg.custom_system || "").trim() || meta.rom_label || "ColorOS 16";
     const kernelLabel = formatKernelLabel(meta.kernel_release, cfg.hide_kernel_suffix !== false);
 
-    const done = nerd ? "✓" : "+";
-    const failed = nerd ? "×" : "x";
-    const runningMark = nerd ? "►" : ">";
-    const spinner = nerd ? "◐" : "*";
-    const waiting = nerd ? "⏸" : " ";
-    const stageCur = nerd ? "◆" : "*";
-    const stageUp = nerd ? "◇" : "o";
-    const ruleCorner = nerd ? "╭─" : "─";
-    const sep = nerd ? " │ " : " | ";
-    const ellipsis = nerd ? "…" : "...";
-    const bracketed = !nerd;
+    const done = isConsole ? "√" : nerd ? "✓" : "√";
+    const failed = "×";
+    const runningMark = isConsole ? "▶" : nerd ? "►" : "▶";
+    const spinner = isConsole ? "|" : nerd ? "◐" : "|";
+    const waiting = isConsole ? " " : "⏸";
+    const stageCur = "◆";
+    const stageUp = isConsole ? "○" : "◇";
+    const lastBranch = isConsole ? "└─ " : "╰─ ";
+    const stageDoneMark = isConsole ? "■" : done;
+    const ruleCorner = isConsole ? "─" : "╭─";
+    const sep = " │ ";
+    const sumMark = isConsole ? "" : "∑ ";
+    const ellipsis = "…";
+    const bracketed = isConsole;
+    const powerline = nerd;
+    const beadBars = isConsole;
 
     const stage1 = {
       label: "Stage 1",
@@ -281,7 +334,7 @@
         });
       }
       treeRows.push({
-        prefix: "   │  └─ ",
+        prefix: `   │  ${lastBranch}`,
         role: "waiting_unit",
         name: "WindowManagerService",
         kind: "service",
@@ -306,7 +359,7 @@
     });
 
     treeRows.push({
-      prefix: "   └─ ",
+      prefix: `   ${lastBranch}`,
       role: "upcoming_stage",
       name: "boot-done.target",
       kind: "target",
@@ -377,8 +430,14 @@
       stage1EndSec: 9.4,
       hideMs,
       maxRuns,
+      isConsole,
       nerd,
+      powerline,
       bracketed,
+      beadBars,
+      lastBranch,
+      stageDoneMark,
+      sumMark,
       done,
       failed,
       runningMark,
@@ -410,7 +469,7 @@
     const midY = rowCenterY(layout, 0);
     const clockText = `${scene.nowSec.toFixed(1)}s`;
     const rightBound = originX + cols * cellW;
-    const arrowW = scene.nerd ? Math.max(6, Math.round(cellH * 0.44)) : Math.round(cellW * 1.1);
+    const arrowW = scene.powerline ? Math.max(6, Math.round(cellH * 0.44)) : Math.round(cellW * 1.1);
 
     ctx.font = `700 ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
     ctx.textBaseline = "middle";
@@ -426,7 +485,7 @@
     ];
 
     let curX = originX;
-    if (scene.nerd) {
+    if (scene.powerline) {
       segments.forEach((seg, idx) => {
         const remaining = maxSegArea - (curX - originX);
         if (remaining < cellW * 4) return;
@@ -457,12 +516,22 @@
         curX += segW + arrowW;
       });
     } else {
-      ctx.fillStyle = pal.fg;
-      const asciiStr = truncateChars(
-        `${scene.hostLabel} | ${scene.sysLabel} | ${scene.kernelLabel}`,
-        Math.floor(maxSegArea / cellW)
-      );
-      ctx.fillText(asciiStr, originX, midY);
+      const divider = " │ ";
+      const rawPlain = `${scene.hostLabel}${divider}${scene.sysLabel}${divider}${scene.kernelLabel}`;
+      const maxCols = Math.max(12, Math.floor(maxSegArea / cellW));
+      const parts = truncateChars(rawPlain, maxCols).split(divider);
+      parts.forEach((part, idx) => {
+        if (idx > 0) {
+          ctx.font = `500 ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+          ctx.fillStyle = pal.muted;
+          ctx.fillText(divider, curX, midY);
+          curX += ctx.measureText(divider).width;
+        }
+        ctx.font = `${idx === 0 ? 700 : 500} ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+        ctx.fillStyle = pal.fg;
+        ctx.fillText(part, curX, midY);
+        curX += ctx.measureText(part).width;
+      });
     }
 
     ctx.fillStyle = pal.fg;
@@ -481,7 +550,7 @@
     const spans = [
       { text: "├─ ", color: pal.muted },
       { text: scene.stage1.label.padEnd(ANNOTATION_COLUMN_WIDTH, " "), color: pal.soft },
-      { text: `${scene.done} done in ${scene.stage1.tookText}`, color: pal.ok },
+      { text: `${scene.stageDoneMark} done in ${scene.stage1.tookText}`, color: pal.ok },
       { text: `${scene.sep}${scene.stage1.unitsText}`, color: pal.muted },
     ];
     let x = originX;
@@ -553,8 +622,8 @@
     let hx = originX;
     ctx.font = `500 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
     ctx.fillStyle = pal.muted;
-    ctx.fillText("└─ ", hx, hy);
-    hx += ctx.measureText("└─ ").width;
+    ctx.fillText(scene.lastBranch, hx, hy);
+    hx += ctx.measureText(scene.lastBranch).width;
 
     ctx.font = `700 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
     ctx.fillStyle = pal.secondary;
@@ -785,14 +854,14 @@
         markColor: pal.teal,
         label: m.label,
         labelColor: pal.teal,
-        segments: [{ fromSec: m.fromSec, toSec: m.toSec, color: pal.teal }],
+        segments: [{ fromSec: m.fromSec, toSec: m.toSec, color: pal.teal, isWaiting: false, isRunning: false }],
       })),
       ...finishedShown.map((r) => ({
         mark: `${scene.done} `,
         markColor: pal.ok,
         label: r.label,
         labelColor: pal.soft,
-        segments: [{ fromSec: r.fromSec, toSec: r.toSec, color: pal.ok }],
+        segments: [{ fromSec: r.fromSec, toSec: r.toSec, color: pal.ok, isWaiting: false, isRunning: false }],
       })),
       ...scene.runningRuns.map((r) => ({
         mark: `${scene.runningMark} `,
@@ -801,9 +870,9 @@
         labelColor: pal.fg,
         segments: [
           ...(r.sinceSec > r.queuedSec
-            ? [{ fromSec: r.queuedSec, toSec: r.sinceSec, color: pal.muted }]
+            ? [{ fromSec: r.queuedSec, toSec: r.sinceSec, color: pal.muted, isWaiting: true, isRunning: false }]
             : []),
-          { fromSec: r.sinceSec, toSec: scene.nowSec, color: pal.warn },
+          { fromSec: r.sinceSec, toSec: scene.nowSec, color: pal.warn, isWaiting: false, isRunning: true },
         ],
       })),
     ].slice(0, barRows);
@@ -823,7 +892,12 @@
     ctx.stroke();
     ctx.restore();
 
-    const segH = Math.max(4, Math.round(cellH * 0.42));
+    const lineActiveH = Math.max(3, Math.round(cellH * 0.22));
+    const lineWaitH = Math.max(1.5, Math.round(cellH * 0.09));
+    const beadW = Math.max(3, Math.round(cellW * 0.76));
+    const beadH = Math.max(4, Math.round(cellH * 0.5));
+    const dotSize = Math.max(2, Math.round(Math.min(cellW, cellH) * 0.22));
+
     entries.forEach((entry, idx) => {
       const cy = rowCenterY(layout, startRow + RULED_ROW_HEIGHT + idx);
       ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
@@ -839,9 +913,31 @@
       for (const seg of entry.segments) {
         const sx = barStartX + Math.max(0, Math.min(1, seg.fromSec / axis.spanSec)) * barWidthPx;
         const ex = barStartX + Math.max(0, Math.min(1, seg.toSec / axis.spanSec)) * barWidthPx;
-        const sw = Math.max(4, ex - sx);
-        ctx.fillStyle = seg.color;
-        ctx.fillRect(sx, cy - segH / 2, Math.min(rightBoundX - sx, sw), segH);
+        if (scene.beadBars) {
+          ctx.fillStyle = seg.color;
+          const clampedEnd = Math.min(rightBoundX, ex);
+          if (seg.isWaiting) {
+            for (let x = sx + cellW * 0.25; x < clampedEnd - cellW * 0.2; x += cellW) {
+              ctx.fillRect(x, cy - dotSize / 2, dotSize, dotSize);
+            }
+          } else {
+            let lastX = sx;
+            for (let x = sx; x + beadW <= clampedEnd; x += cellW) {
+              ctx.fillRect(x, cy - beadH / 2, beadW, beadH);
+              lastX = x + cellW;
+            }
+            if (seg.isRunning && lastX < rightBoundX) {
+              ctx.fillRect(lastX, cy - beadH / 2, Math.max(2, Math.round(beadW * 0.55)), beadH);
+            } else if (lastX === sx) {
+              ctx.fillRect(sx, cy - beadH / 2, Math.min(beadW, Math.max(3, clampedEnd - sx)), beadH);
+            }
+          }
+        } else {
+          const sw = Math.max(4, ex - sx);
+          const h = seg.isWaiting ? lineWaitH : lineActiveH;
+          ctx.fillStyle = seg.color;
+          ctx.fillRect(sx, cy - h / 2, Math.min(rightBoundX - sx, sw), h);
+        }
       }
     });
   }
@@ -859,20 +955,34 @@
 
     const cy = rowCenterY(layout, startRow + 1);
     const failedCount = scene.failures.length;
-    const parts = [
-      { text: scene.nerd ? "∑ " : "", color: pal.muted, bold: true },
-      { text: `${scene.runningMark} 2 running`, color: pal.warn, bold: false },
-      { text: scene.sep, color: pal.rule, bold: false },
-      { text: `${scene.done} 38 done`, color: pal.ok, bold: false },
-      { text: scene.sep, color: pal.rule, bold: false },
-      { text: `${scene.waiting} 4 waiting`, color: pal.primary, bold: false },
-      { text: scene.sep, color: pal.rule, bold: false },
-      {
-        text: `${scene.failed} ${failedCount} failed`,
-        color: failedCount > 0 ? pal.err : pal.muted,
-        bold: failedCount > 0,
-      },
-    ];
+    const parts = scene.sumMark
+      ? [
+          { text: scene.sumMark, color: pal.muted, bold: true },
+          { text: `${scene.runningMark} 2 running`, color: pal.warn, bold: false },
+          { text: scene.sep, color: pal.rule, bold: false },
+          { text: `${scene.done} 38 done`, color: pal.ok, bold: false },
+          { text: scene.sep, color: pal.rule, bold: false },
+          { text: `${scene.waiting} 4 waiting`, color: pal.primary, bold: false },
+          { text: scene.sep, color: pal.rule, bold: false },
+          {
+            text: `${scene.failed} ${failedCount} failed`,
+            color: failedCount > 0 ? pal.err : pal.muted,
+            bold: failedCount > 0,
+          },
+        ]
+      : [
+          { text: `${scene.done} 38 done`, color: pal.ok, bold: false },
+          { text: "   ", color: pal.rule, bold: false },
+          { text: "2 running", color: pal.warn, bold: false },
+          { text: "   ", color: pal.rule, bold: false },
+          { text: "4 waiting", color: pal.primary, bold: false },
+          { text: "   ", color: pal.rule, bold: false },
+          {
+            text: `${scene.failed} ${failedCount} failed`,
+            color: failedCount > 0 ? pal.err : pal.muted,
+            bold: failedCount > 0,
+          },
+        ];
 
     ctx.textBaseline = "middle";
     let fx = originX;
@@ -892,12 +1002,37 @@
 
     const cfg = state.config || {};
     const meta = (state.currentReport && state.currentReport.meta) || {};
-    const { width: rawW, height: rawH } = parseDisplayResolution(meta.display_resolution);
+    const resolvedRes = resolveSelectedResolution(meta);
+    const { width: rawW, height: rawH } = parseDisplayResolution(resolvedRes);
     const oriented = resolveOrientedSize(rawW, rawH);
+    const scaleMode = state.uiPrefs.simScaleMode || "fit";
 
-    stageEl.setAttribute("data-scale", state.uiPrefs.simScaleMode || "fit");
+    stageEl.setAttribute("data-scale", scaleMode);
     stageEl.setAttribute("data-orient", oriented.orient);
     bezelEl.style.aspectRatio = `${oriented.width} / ${oriented.height}`;
+
+    if (scaleMode === "fill") {
+      bezelEl.style.width = "100%";
+    } else {
+      const stageStyle = window.getComputedStyle(stageEl);
+      const padX =
+        (parseFloat(stageStyle.paddingLeft) || 0) + (parseFloat(stageStyle.paddingRight) || 0);
+      const availW = Math.max(180, stageEl.clientWidth - padX);
+      const isWide = window.innerWidth >= 840;
+      const maxFitH =
+        oriented.orient === "landscape"
+          ? isWide
+            ? Math.min(420, Math.max(220, window.innerHeight - 300))
+            : Math.min(320, Math.max(180, Math.round(window.innerHeight * 0.56)))
+          : isWide
+          ? Math.min(460, Math.max(260, window.innerHeight - 300))
+          : Math.min(320, Math.max(200, Math.round(window.innerHeight * 0.52)));
+      const fitW = Math.max(
+        120,
+        Math.floor(Math.min(availW, maxFitH * (oriented.width / oriented.height)))
+      );
+      bezelEl.style.width = `${fitW}px`;
+    }
 
     const rect = bezelEl.getBoundingClientRect();
     const dpr = Math.min(3, window.devicePixelRatio || 1);
@@ -1073,6 +1208,151 @@
       }
       btnScale.setAttribute("aria-pressed", String(mode === "fill"));
     }
+
+    syncSimResMenu((state.currentReport && state.currentReport.meta) || {});
+    syncStickyColumns(false);
+  }
+
+  function closeSimResMenu(restoreFocus = false) {
+    const btn = document.getElementById("btnSimRes");
+    const menu = document.getElementById("simResMenu");
+    if (menu) menu.hidden = true;
+    if (btn) {
+      btn.setAttribute("aria-expanded", "false");
+      if (restoreFocus) btn.focus();
+    }
+  }
+
+  function openSimResMenu() {
+    if (UI.nav && typeof UI.nav.closeAllMd3Menus === "function") {
+      UI.nav.closeAllMd3Menus(true);
+    }
+    const btn = document.getElementById("btnSimRes");
+    const menu = document.getElementById("simResMenu");
+    if (!btn || !menu) return;
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    const currentOpt =
+      menu.querySelector('.md-menu-option[aria-selected="true"]') ||
+      menu.querySelector(".md-menu-option");
+    if (currentOpt) currentOpt.focus();
+  }
+
+  function createCheckSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "md-menu-check");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "20 6 9 17 4 12");
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  function syncSimResMenu(meta) {
+    const dropdown = document.getElementById("simResDropdown");
+    const btn = document.getElementById("btnSimRes");
+    const menu = document.getElementById("simResMenu");
+    if (!dropdown || !btn || !menu) return;
+
+    const { modes, activeToken, nativeToken } = extractDeviceSupportedModes(meta);
+    if (modes.length <= 1) {
+      dropdown.hidden = true;
+      closeSimResMenu(false);
+      return;
+    }
+
+    dropdown.hidden = false;
+    const selected = resolveSelectedResolution(meta);
+    const btnLabel = btn.querySelector("[data-sim-res-label]");
+    if (btnLabel) {
+      btnLabel.textContent = selected.replace("x", "×");
+    }
+
+    const menuKey = `${modes.join(",")}|${selected}|${activeToken}|${nativeToken}|${state.lang}`;
+    if (menuKey === lastResMenuKey) return;
+    lastResMenuKey = menuKey;
+
+    menu.replaceChildren();
+    for (const mode of modes) {
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.className = "md-menu-option";
+      opt.setAttribute("role", "option");
+      opt.setAttribute("data-res", mode);
+      opt.setAttribute("aria-selected", String(mode === selected));
+      opt.appendChild(createCheckSvg());
+
+      const mainSpan = document.createElement("span");
+      mainSpan.className = "md-menu-item-main";
+      mainSpan.textContent = mode.replace("x", "×");
+      opt.appendChild(mainSpan);
+
+      let tagText = "";
+      if (mode === activeToken && (!nativeToken || nativeToken === activeToken)) {
+        tagText = bridge.t("sim_res_active");
+      } else if (mode === nativeToken && nativeToken !== activeToken) {
+        tagText = bridge.t("sim_res_native");
+      } else if (mode === activeToken) {
+        tagText = bridge.t("sim_res_active");
+      }
+      if (tagText) {
+        const tagSpan = document.createElement("span");
+        tagSpan.className = "md-menu-item-tag";
+        tagSpan.textContent = tagText;
+        opt.appendChild(tagSpan);
+      }
+      menu.appendChild(opt);
+    }
+  }
+
+  function syncStickyColumns(fromScroll) {
+    const panel = document.getElementById("panel-display");
+    if (!panel) return;
+    const stickyPane = panel.querySelector(".md-sticky-pane");
+    const colStack = panel.querySelector(".md-col-stack");
+    if (!stickyPane || !colStack) return;
+
+    const isWide = window.innerWidth >= 840;
+    if (!isWide) {
+      stickyPane.style.top = "";
+      colStack.style.top = "";
+      stickyTops.set(stickyPane, 0);
+      stickyTops.set(colStack, 0);
+      lastPanelScrollTop = panel.scrollTop;
+      return;
+    }
+
+    const scrollTop = panel.scrollTop;
+    const dy = fromScroll ? scrollTop - lastPanelScrollTop : 0;
+    lastPanelScrollTop = scrollTop;
+
+    const viewH = panel.clientHeight;
+    const hLeft = stickyPane.offsetHeight;
+    const hRight = colStack.offsetHeight;
+    const gridH = Math.max(hLeft, hRight);
+
+    for (const [col, colH] of [
+      [stickyPane, hLeft],
+      [colStack, hRight],
+    ]) {
+      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - 16) {
+        stickyTops.set(col, 0);
+        col.style.top = "0px";
+      } else {
+        const minTop = Math.min(0, viewH - colH - 16);
+        const prev = stickyTops.get(col) ?? 0;
+        const next = Math.max(minTop, Math.min(0, prev - dy));
+        stickyTops.set(col, next);
+        col.style.top = `${Math.round(next)}px`;
+      }
+    }
   }
 
   function setMarginHighlight(durationMs = 1200) {
@@ -1162,20 +1442,104 @@
       btnFade.addEventListener("click", playFadePreview);
     }
 
-    /* @DEMO_START */
-    const selDemoRes = document.getElementById("selSimDemoRes");
-    if (selDemoRes) {
-      selDemoRes.value = state.uiPrefs.simDemoRes || "1080x2376";
-      selDemoRes.addEventListener("change", () => {
-        state.uiPrefs.simDemoRes = selDemoRes.value || "1080x2376";
+    const panelDisplay = document.getElementById("panel-display");
+    if (panelDisplay && stickyBoundPanel !== panelDisplay) {
+      stickyBoundPanel = panelDisplay;
+      lastPanelScrollTop = panelDisplay.scrollTop;
+      panelDisplay.addEventListener(
+        "scroll",
+        () => {
+          syncStickyColumns(true);
+        },
+        { passive: true }
+      );
+      window.addEventListener(
+        "resize",
+        () => {
+          syncStickyColumns(false);
+        },
+        { passive: true }
+      );
+      if (typeof ResizeObserver !== "undefined" && !stickyObserver) {
+        stickyObserver = new ResizeObserver(() => {
+          syncStickyColumns(false);
+        });
+        const stickyPane = panelDisplay.querySelector(".md-sticky-pane");
+        const colStack = panelDisplay.querySelector(".md-col-stack");
+        stickyObserver.observe(panelDisplay);
+        if (stickyPane) stickyObserver.observe(stickyPane);
+        if (colStack) stickyObserver.observe(colStack);
+      }
+    }
+
+    const btnRes = document.getElementById("btnSimRes");
+    const resMenu = document.getElementById("simResMenu");
+    const resDropdown = document.getElementById("simResDropdown");
+    if (btnRes && resMenu && resDropdown) {
+      btnRes.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (resMenu.hidden) {
+          openSimResMenu();
+        } else {
+          closeSimResMenu(false);
+        }
+      });
+
+      btnRes.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+          if (resMenu.hidden) {
+            e.preventDefault();
+            openSimResMenu();
+          }
+        } else if (e.key === "Escape") {
+          closeSimResMenu(false);
+        }
+      });
+
+      resMenu.addEventListener("click", (e) => {
+        const opt = e.target instanceof Element ? e.target.closest(".md-menu-option") : null;
+        if (!opt) return;
+        const chosen = opt.getAttribute("data-res");
+        if (!chosen) return;
+        state.uiPrefs.simDemoRes = chosen;
         bridge.saveUiPrefs();
+        /* @DEMO_START */
         if (!state.isNativeBridge && UI.demo) {
           state.currentReport = UI.demo.buildDemoMockReport(state.config);
         }
+        /* @DEMO_END */
+        closeSimResMenu(true);
         renderFrame();
       });
+
+      resMenu.addEventListener("keydown", (e) => {
+        const opts = Array.from(resMenu.querySelectorAll(".md-menu-option"));
+        if (!opts.length) return;
+        const idx = opts.indexOf(document.activeElement);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeSimResMenu(true);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          opts[(idx + 1) % opts.length].focus();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          opts[(idx - 1 + opts.length) % opts.length].focus();
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          opts[0].focus();
+        } else if (e.key === "End") {
+          e.preventDefault();
+          opts[opts.length - 1].focus();
+        }
+      });
+
+      document.addEventListener("pointerdown", (e) => {
+        if (!resMenu.hidden && !(e.target instanceof Node && resDropdown.contains(e.target))) {
+          closeSimResMenu(false);
+        }
+      });
     }
-    /* @DEMO_END */
 
     renderFrame();
   }
@@ -1185,6 +1549,7 @@
     setMarginHighlight,
     playFadePreview,
     bindSimulatorUi,
+    closeResMenu: () => closeSimResMenu(false),
     getLastLayout: () => lastLayoutSummary,
   };
 })();

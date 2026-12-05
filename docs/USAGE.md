@@ -61,6 +61,7 @@ ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
 
 [display]
 theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
+style = "kmscon"                     # "kmscon" (现代富渲染) | "console" (原版内核 VT 终端风)
 # monet-seed = "#4f63ac"             # 可选：当 theme = "monet" 且无法读取系统壁纸配置时的回退种子色
 columns = 68                         # 终端网格列数 (48..=116)，列数越小字号越大，直屏推荐 62~72
 column-layout = "auto"               # "auto" (直屏双列/宽屏多列) | "compact" | "multi"

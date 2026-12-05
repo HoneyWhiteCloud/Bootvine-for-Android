@@ -1,4 +1,4 @@
-use std::{str::FromStr, time::Duration};
+use std::{mem::take, str::FromStr, time::Duration};
 
 use heck::ToKebabCase;
 use jiff::fmt::serde::unsigned_duration::friendly::compact::required as friendly_duration;
@@ -87,20 +87,15 @@ pub fn default_config_table() -> Result<Table, SerializeError> {
     .map(kebab_color_names)
 }
 
-fn kebab_color_names(table: Table) -> Table {
+fn kebab_color_names(mut table: Table) -> Table {
+    table.iter_mut().for_each(|(_, value)| match value {
+        Value::Table(nested) => *nested = kebab_color_names(take(nested)),
+        Value::String(name) if name.starts_with(char::is_alphabetic) => {
+            *name = name.to_kebab_case();
+        }
+        _ => {}
+    });
     table
-        .into_iter()
-        .map(|(key, value)| {
-            let value = match value {
-                Value::Table(nested) => Value::Table(kebab_color_names(nested)),
-                Value::String(name) if name.starts_with(char::is_alphabetic) => {
-                    Value::String(name.to_kebab_case())
-                }
-                other => other,
-            };
-            (key, value)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -132,20 +127,16 @@ mod tests {
 
     #[test]
     fn nonsense_durations_are_rejected() {
-        assert!(
-            "[timing]\nkeep-final-frame-for = \"soon\"\n"
-                .parse::<Config>()
-                .is_err()
-        );
+        "[timing]\nkeep-final-frame-for = \"soon\"\n"
+            .parse::<Config>()
+            .expect_err("a duration that is not one");
     }
 
     #[test]
     fn unknown_color_keys_are_rejected() {
-        assert!(
-            "[colors.tree]\nbogus = \"red\"\n"
-                .parse::<Config>()
-                .is_err()
-        );
+        "[colors.tree]\nbogus = \"red\"\n"
+            .parse::<Config>()
+            .expect_err("a color key that does not exist");
     }
 
     #[test]

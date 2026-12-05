@@ -11,7 +11,7 @@ use ratatui_widgets::paragraph::Paragraph;
 
 use super::{ELAPSED, screen_spacing::ANNOTATION_COLUMN_WIDTH, unit_count};
 use crate::{
-    boot_model::BootState,
+    boot_model::{BootProgress, BootState, Root, RunEnding},
     screen_settings::{
         color_scheme::StageColors,
         font_glyphs::{Glyphs, TreeConnectors},
@@ -42,7 +42,8 @@ struct Conclusion<'a> {
 
 impl Stages<'_> {
     pub(super) fn height(&self) -> u16 {
-        u16::try_from(self.state.finished_stages.len()).unwrap_or(u16::MAX)
+        u16::try_from(self.state.finished_stages.len())
+            .expect("a boot passes fewer stages than a terminal has rows")
     }
 
     #[expect(
@@ -52,14 +53,14 @@ impl Stages<'_> {
                   blank the console"
     )]
     fn conclusion(&self) -> Option<Conclusion<'_>> {
-        if let Some(exited_at) = self.state.manager_exited_at {
+        if let RunEnding::ManagerExited { at } = self.state.run_ending {
             return Some(Conclusion {
                 finished: "Shutdown",
-                took: exited_at.saturating_sub(self.state.origin),
+                took: at.saturating_sub(self.state.origin),
                 handed_to: &self.state.shutdown_successor,
             });
         }
-        self.state.is_complete().then(|| Conclusion {
+        (self.state.progress() == BootProgress::Finished).then(|| Conclusion {
             finished: "Boot",
             took: self.now.saturating_sub(self.state.origin),
             handed_to: self
@@ -154,7 +155,7 @@ impl Stages<'_> {
                 .fg(self.colors.current)
                 .bold(),
             elapsed.fg(self.colors.current),
-            if self.state.awaits_manager() {
+            if self.state.root == Root::Unresolved {
                 format!("{}{AWAITING_MANAGER}", self.glyphs.separator).fg(self.colors.current)
             } else {
                 Span::default()
@@ -165,6 +166,7 @@ impl Stages<'_> {
 
 impl Widget for Stages<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        Paragraph::new(self.finished_phases().collect::<Vec<_>>()).render(area, buf);
+        let finished_phases: Vec<_> = self.finished_phases().collect();
+        Paragraph::new(finished_phases).render(area, buf);
     }
 }

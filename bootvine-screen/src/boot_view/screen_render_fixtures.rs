@@ -2,15 +2,24 @@ use std::{ops::RangeInclusive, time::Duration};
 
 use ratatui_core::{backend::TestBackend, buffer::Buffer, layout::Size, terminal::Terminal};
 
-use super::{BootView, PanelOptions, PasswordPrompt, project_boot};
+use super::{BootView, PanelOptions, ShownPrompt, project_boot};
 use crate::{
-    boot_model::{BootState, JobResult, Phase, boot_origin::BootOrigin},
+    boot_model::{
+        BootState, JobResult, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    },
     boot_test_fixtures::{MS, queued_boot, running, waiting},
     screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
 };
 
 pub(super) fn render(state: &BootState, now: Duration, width: u16, height: u16) -> Vec<String> {
-    screen_lines(&render_prompted(state, now, width, height, None))
+    screen_lines(&render_prompted(
+        state,
+        now,
+        width,
+        height,
+        ShownPrompt::Hidden,
+    ))
 }
 
 pub(super) fn draw_in_font(
@@ -20,7 +29,7 @@ pub(super) fn draw_in_font(
     glyphs: &Glyphs,
     colors: Colors,
 ) -> Buffer {
-    draw_screen(state, now, size, None, glyphs, colors)
+    draw_screen(state, now, size, ShownPrompt::Hidden, glyphs, colors)
 }
 
 const RICH_ONLY_GLYPHS: &str = "┣┗┃━╸╭╰⏸∑⏱";
@@ -41,7 +50,7 @@ pub(super) fn render_prompted(
     now: Duration,
     width: u16,
     height: u16,
-    password_prompt: Option<PasswordPrompt>,
+    password_prompt: ShownPrompt,
 ) -> Buffer {
     draw_screen(
         state,
@@ -57,7 +66,7 @@ fn draw_screen(
     state: &BootState,
     now: Duration,
     size: Size,
-    password_prompt: Option<PasswordPrompt>,
+    password_prompt: ShownPrompt,
     glyphs: &Glyphs,
     colors: Colors,
 ) -> Buffer {
@@ -89,8 +98,8 @@ fn draw_screen(
 pub(super) fn ryzen_origin() -> BootOrigin {
     BootOrigin {
         host: "ryzen".to_owned(),
-        system: Some("NixOS 26.11".to_owned()),
-        generation: Some("2771".to_owned()),
+        system: OriginDetail::Known("NixOS 26.11".to_owned()),
+        generation: OriginDetail::Known("2771".to_owned()),
         kernel: "Linux 7.2.9".to_owned(),
     }
 }
@@ -98,9 +107,9 @@ pub(super) fn ryzen_origin() -> BootOrigin {
 pub(super) fn screen_lines(buffer: &Buffer) -> Vec<String> {
     let area = buffer.area;
     (0..area.height)
-        .map(|y| {
+        .map(|row| {
             let line: String = (0..area.width)
-                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .map(|column| buffer[(column, row)].symbol().to_owned())
                 .collect();
             line.trim_end().to_owned()
         })

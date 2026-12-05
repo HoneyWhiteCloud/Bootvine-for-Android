@@ -34,6 +34,7 @@
     extra_daemons: [],
     ignored_failures: ["wifisar", "catSuspendMode", "dump_mem_info"],
     theme: "tokyo-night",
+    style: "kmscon",
     monet_seed: "",
     columns: 68,
     column_layout: "auto",
@@ -299,6 +300,7 @@
       "",
       "[display]",
       `theme = "${escapeTomlString(cfg.theme)}"`,
+      `style = "${escapeTomlString(cfg.style || "kmscon")}"`,
       ...(cfg.theme === "monet" || cfg.monet_seed
         ? [`monet-seed = "${escapeTomlString(cfg.monet_seed || fallbackMonetHex)}"`]
         : []),

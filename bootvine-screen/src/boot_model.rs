@@ -10,7 +10,10 @@ use std::{collections::HashMap, error::Error, fmt, str::FromStr, time::Duration}
 pub use self::{
     boot_change::BootChange,
     reached_milestones::MilestoneRow,
-    unit_facts::{ActiveState, Activity, JobKind, JobResult, UnitFacts, UnitKind, UnitTimeouts},
+    unit_facts::{
+        ActiveState, Activity, JobKind, JobResult, RunDeadline, TimeLimit, TransitionTime,
+        UnitDescription, UnitFacts, UnitKind, UnitTimeouts,
+    },
     waiting_tree::{RowStatus, TreeNode, TreeRow, flatten_forest},
 };
 
@@ -67,11 +70,11 @@ impl Phase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownPhaseLabel(pub String);
+pub struct UnknownPhaseLabel;
 
 impl fmt::Display for UnknownPhaseLabel {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "no phase is labelled {:?}", self.0)
+        formatter.write_str("no phase has this label")
     }
 }
 
@@ -84,7 +87,7 @@ impl FromStr for Phase {
         Self::ALL
             .into_iter()
             .find(|phase| phase.label() == label)
-            .ok_or_else(|| UnknownPhaseLabel(label.to_owned()))
+            .ok_or(UnknownPhaseLabel)
     }
 }
 
@@ -100,13 +103,6 @@ pub enum FailureKind {
     Broke,
     TimedOut,
     DependencyFailed,
-}
-
-impl FailureKind {
-    #[must_use]
-    pub fn has_own_cause(self) -> bool {
-        self != Self::DependencyFailed
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,12 +155,62 @@ pub struct Tally {
     pub failed: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingRun {
+    RunningSince(Duration),
+    Waiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobTracking {
+    Tracked,
+    IdTaken,
+    UnknownUnit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellJob {
+    Queued,
+    NotQueued,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalLines {
+    Awaited,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellReadiness {
+    Settled,
+    Waiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunOutcome {
+    Ended,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayHandoff {
+    ToUnit(String),
+    NotExpected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunEnding {
+    Ongoing,
+    BootFinished,
+    ManagerExited { at: Duration },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinishedRun {
     pub label: String,
     pub started_at: Duration,
     pub finished_at: Duration,
-    pub failed: bool,
+    pub outcome: RunOutcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,12 +247,11 @@ pub struct BootState {
     pub failed: Vec<FailedUnit>,
     pub finished_stages: Vec<FinishedStage>,
     pub finished_runs: Vec<FinishedRun>,
-    pub handoff_unit: Option<String>,
-    pub manager_exited_at: Option<Duration>,
+    pub handoff: DisplayHandoff,
+    pub run_ending: RunEnding,
     pub milestone_targets: Vec<String>,
     pub shutdown_successor: String,
     shell_units: Vec<String>,
-    boot_finished: bool,
     units: HashMap<String, UnitRecord>,
     jobs: HashMap<u32, String>,
 }

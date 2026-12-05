@@ -25,7 +25,7 @@ use super::{
     unit_count,
 };
 use crate::{
-    boot_model::{FinishedRun, MilestoneRow},
+    boot_model::{FinishedRun, MilestoneRow, RunOutcome},
     screen_settings::{
         color_scheme::TimelineColors,
         font_glyphs::{Glyphs, GrowingTip},
@@ -56,8 +56,8 @@ pub(super) struct Timeline<'a> {
     pub root_switches: Vec<Duration>,
     pub milestones: &'a [MilestoneRow],
     pub finished: Vec<&'a FinishedRun>,
-    pub max_finished_runs: usize,
     pub running: Vec<RunningRun<'a>>,
+    pub max_finished_runs: usize,
     pub colors: &'a TimelineColors,
     pub glyphs: &'a Glyphs,
 }
@@ -74,9 +74,18 @@ fn label_and_bar_areas(area: Rect) -> [Rect; 2] {
     )
 }
 
-pub(super) fn timeline_fits(area: Rect) -> bool {
+pub(super) enum TimelineRoom {
+    Fits,
+    TooNarrow,
+}
+
+pub(super) fn timeline_room(area: Rect) -> TimelineRoom {
     let [_, bar_area] = label_and_bar_areas(area);
-    bar_area.width >= ANNOTATION_COLUMN_WIDTH
+    if bar_area.width >= ANNOTATION_COLUMN_WIDTH {
+        TimelineRoom::Fits
+    } else {
+        TimelineRoom::TooNarrow
+    }
 }
 
 impl Timeline<'_> {
@@ -92,7 +101,9 @@ impl Timeline<'_> {
         if entries == 0 {
             return 0;
         }
-        RULED_ROW_HEIGHT.saturating_add(u16::try_from(entries).unwrap_or(u16::MAX))
+        u16::try_from(entries.min(usize::from(u16::MAX)))
+            .expect("the height is capped at u16::MAX")
+            .saturating_add(RULED_ROW_HEIGHT)
     }
 
     #[expect(
@@ -128,33 +139,31 @@ impl Timeline<'_> {
                 symbol: self.glyphs.bead,
                 color: self.colors.milestone,
             }],
-            still_going: false,
+            tip: EntryTip::Closed,
         }
     }
 
     fn finished_entry<'a>(&self, run: &'a FinishedRun) -> TimelineEntry<'a> {
-        let mark = if run.failed {
-            self.glyphs.failed
-        } else {
-            self.glyphs.done
+        let mark = match run.outcome {
+            RunOutcome::Failed => self.glyphs.failed,
+            RunOutcome::Ended => self.glyphs.done,
         };
-        let outcome = if run.failed {
-            self.colors.failed
-        } else {
-            self.colors.finished
+        let outcome_color = match run.outcome {
+            RunOutcome::Failed => self.colors.failed,
+            RunOutcome::Ended => self.colors.finished,
         };
         TimelineEntry {
             label: Line::from(vec![
-                Span::styled(format!("{mark} "), outcome),
+                Span::styled(format!("{mark} "), outcome_color),
                 self.fitted(&run.label).fg(self.colors.finished_label),
             ]),
             segments: vec![Segment {
                 from: run.started_at,
                 to: run.finished_at,
                 symbol: self.glyphs.bead,
-                color: outcome,
+                color: outcome_color,
             }],
-            still_going: false,
+            tip: EntryTip::Closed,
         }
     }
 
@@ -189,7 +198,7 @@ impl Timeline<'_> {
                 self.fitted(run.label).fg(self.colors.running_label),
             ]),
             segments: waited.into_iter().chain(once(ran)).collect(),
-            still_going: true,
+            tip: EntryTip::Growing,
         }
     }
 }
@@ -217,13 +226,8 @@ impl Widget for Timeline<'_> {
             .collect();
         let [_, entry_labels_area] =
             label_area.layout(&Layout::vertical([Length(TEXT_ROW_HEIGHT), Fill(1)]));
-        Paragraph::new(
-            entries
-                .iter()
-                .map(|entry| entry.label.clone())
-                .collect::<Vec<_>>(),
-        )
-        .render(entry_labels_area, buf);
+        let entry_labels: Vec<_> = entries.iter().map(|entry| entry.label.clone()).collect();
+        Paragraph::new(entry_labels).render(entry_labels_area, buf);
         let axis = TimeAxis::new(self.origin, self.now, bar_area.width);
         #[expect(
             clippy::disallowed_methods,
@@ -236,18 +240,18 @@ impl Widget for Timeline<'_> {
             .y_bounds([0.0, label_row])
             .paint(|ctx| {
                 entries.iter().zip(1_u16..).for_each(|(entry, row)| {
-                    let y = label_row - f64::from(row);
+                    let row_position = label_row - f64::from(row);
                     entry.segments.iter().for_each(|segment| {
                         ctx.marker(Marker::Custom(segment.symbol));
                         ctx.draw(&Stroke::new(
                             segment.from.as_secs_f64(),
-                            y,
+                            row_position,
                             segment.to.as_secs_f64(),
-                            y,
+                            row_position,
                             segment.color,
                         ));
                     });
-                    if entry.still_going {
+                    if entry.tip == EntryTip::Growing {
                         let (tip, tip_color) = match self.glyphs.growing_tip {
                             GrowingTip::Eighths(tips) => (
                                 tips[axis.eighths_into_column(self.now)],
@@ -256,30 +260,45 @@ impl Widget for Timeline<'_> {
                             GrowingTip::Missing => (self.glyphs.still_going, axis_color),
                         };
                         ctx.marker(Marker::Custom(tip));
-                        ctx.draw(&Points::new(&[(self.now.as_secs_f64(), y)], tip_color));
+                        ctx.draw(&Points::new(
+                            &[(self.now.as_secs_f64(), row_position)],
+                            tip_color,
+                        ));
                     }
                 });
                 ctx.marker(Marker::Custom(self.glyphs.root_switch_mark));
                 self.root_switches.iter().for_each(|at| {
-                    let x = at.as_secs_f64();
-                    ctx.draw(&Stroke::new(x, 0.0, x, label_row - 1.0, axis_color));
+                    let switch_position = at.as_secs_f64();
+                    ctx.draw(&Stroke::new(
+                        switch_position,
+                        0.0,
+                        switch_position,
+                        label_row - 1.0,
+                        axis_color,
+                    ));
                 });
                 axis.tick_offsets().for_each(|offset| {
                     let label = axis.label(offset);
-                    let x = (axis.origin + offset)
+                    let label_position = (axis.origin + offset)
                         .as_secs_f64()
                         .min(axis.bounds()[1] - axis.columns_to_seconds(label.len() - 1));
-                    ctx.print(x, label_row, label.fg(axis_color));
+                    ctx.print(label_position, label_row, label.fg(axis_color));
                 });
             })
             .render(bar_area, buf);
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryTip {
+    Closed,
+    Growing,
+}
+
 struct TimelineEntry<'a> {
     label: Line<'a>,
     segments: Vec<Segment>,
-    still_going: bool,
+    tip: EntryTip,
 }
 
 struct Segment {
@@ -310,7 +329,13 @@ impl TimeAxis {
             .into_iter()
             .find(|step| elapsed.as_nanos().div_ceil(step.as_nanos()) <= max_labels)
             .unwrap_or(AXIS_STEPS[AXIS_STEPS.len() - 1]);
-        let steps = u32::try_from(elapsed.as_nanos().div_ceil(step.as_nanos())).unwrap_or(u32::MAX);
+        let steps = u32::try_from(
+            elapsed
+                .as_nanos()
+                .div_ceil(step.as_nanos())
+                .min(u128::from(u32::MAX)),
+        )
+        .expect("the step count is capped at u32::MAX");
         Self {
             origin,
             span: step * steps.max(1),
@@ -338,7 +363,7 @@ impl TimeAxis {
             reason = "a run that started before the axis origin is drawn from the first column"
         )]
         let scaled = at.saturating_sub(self.origin).as_nanos() * last_column;
-        usize::try_from(scaled % span * 8 / span).unwrap_or_default()
+        usize::try_from(scaled % span * 8 / span).expect("an eighth is below eight")
     }
 
     fn columns_to_seconds(&self, columns: usize) -> f64 {
@@ -347,7 +372,8 @@ impl TimeAxis {
             reason = "a zero-width axis still maps every instant onto its first column"
         )]
         let last_column = self.width.saturating_sub(1).max(1);
-        let columns = u16::try_from(columns).unwrap_or(last_column);
+        let columns =
+            u16::try_from(columns).expect("a tick label is shorter than u16::MAX columns");
         self.span.as_secs_f64() * f64::from(columns) / f64::from(last_column)
     }
 

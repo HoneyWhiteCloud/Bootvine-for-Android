@@ -1,12 +1,6 @@
 use std::iter::once;
 
-use ratatui_core::{
-    buffer::Buffer,
-    layout::Rect,
-    style::Stylize,
-    text::{Line, Span},
-    widgets::Widget,
-};
+use ratatui_core::{buffer::Buffer, layout::Rect, style::Stylize, text::Line, widgets::Widget};
 use ratatui_widgets::paragraph::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
@@ -47,7 +41,9 @@ impl FailurePanel<'_> {
             .iter()
             .map(|failed| 1 + log_lines(failed).len())
             .sum();
-        TEXT_ROW_HEIGHT.saturating_add(u16::try_from(rows).unwrap_or(u16::MAX))
+        u16::try_from(rows.min(usize::from(u16::MAX)))
+            .expect("the height is capped at u16::MAX")
+            .saturating_add(TEXT_ROW_HEIGHT)
     }
 
     fn headline(&self, failed: &FailedUnit, width: usize) -> Line<'static> {
@@ -75,15 +71,13 @@ impl FailurePanel<'_> {
         };
         let reason_span =
             (!reason.is_empty()).then(|| format!("{TEXT_GAP}{reason}").fg(self.colors.reason));
-        Line::from(
-            [
-                marker.fg(self.colors.unit),
-                label.fg(self.colors.unit).bold(),
-            ]
-            .into_iter()
-            .chain(reason_span)
-            .collect::<Vec<Span>>(),
-        )
+        [
+            marker.fg(self.colors.unit),
+            label.fg(self.colors.unit).bold(),
+        ]
+        .into_iter()
+        .chain(reason_span)
+        .collect()
     }
 
     fn block(&self, failed: &FailedUnit, width: usize) -> Vec<Line<'static>> {

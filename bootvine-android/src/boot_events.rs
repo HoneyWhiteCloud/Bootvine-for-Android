@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs, str::from_utf8, time::Duration};
 
-use bootvine_screen::boot_model::boot_origin::BootOrigin;
+use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
 
 use crate::android_config::OriginOverrides;
 
@@ -778,7 +778,16 @@ fn is_placeholder_identifier(val: &str) -> bool {
     let lower = val.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "" | "android" | "unknown" | "generic" | "mainline" | "missi" | "qssi" | "mssi" | "essi" | "ssi" | "gsi"
+        "" | "android"
+            | "unknown"
+            | "generic"
+            | "mainline"
+            | "missi"
+            | "qssi"
+            | "mssi"
+            | "essi"
+            | "ssi"
+            | "gsi"
     ) || lower.starts_with("missi_")
         || lower.starts_with("qssi_")
         || lower.starts_with("mssi_")
@@ -989,8 +998,11 @@ fn format_friendly_host(p: &ParsedOriginProps) -> String {
             || b.eq_ignore_ascii_case("redmi")
             || b.eq_ignore_ascii_case("poco")
     });
-    let distinct_from_market =
-        |cand: &str| p.market_name.as_deref().is_none_or(|mk| !mk.eq_ignore_ascii_case(cand));
+    let distinct_from_market = |cand: &str| {
+        p.market_name
+            .as_deref()
+            .is_none_or(|mk| !mk.eq_ignore_ascii_case(cand))
+    };
     let preferred_code = if is_mi_family {
         p.device
             .as_deref()
@@ -1008,7 +1020,9 @@ fn format_friendly_host(p: &ParsedOriginProps) -> String {
         (Some(market), None) => market.to_owned(),
         (None, Some(code)) => {
             if let Some(brand) = p.brand.as_deref()
-                && !code.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase())
+                && !code
+                    .to_ascii_lowercase()
+                    .starts_with(&brand.to_ascii_lowercase())
                 && !brand.eq_ignore_ascii_case("android")
             {
                 let mut chars = brand.chars();
@@ -1112,8 +1126,8 @@ pub fn extract_boot_origin_with_options(
 
     BootOrigin {
         host,
-        system,
-        generation: None,
+        system: system.map_or(OriginDetail::Unknown, OriginDetail::Known),
+        generation: OriginDetail::Unknown,
         kernel,
     }
 }
@@ -1243,8 +1257,7 @@ mod tests {
             })
         );
 
-        let done_line =
-            "    18.113  1000  3744  4426 V ActivityManagerTiming: TotalBootTime took to complete: 8535ms";
+        let done_line = "    18.113  1000  3744  4426 V ActivityManagerTiming: TotalBootTime took to complete: 8535ms";
         assert_eq!(
             parse_monotonic_logcat_line(done_line),
             Some(AndroidEvent::SystemTimingComplete {
@@ -1265,22 +1278,24 @@ mod tests {
             "6.6.144-android15-8-g93e223c276e7-abogki500782043-4k",
         );
         assert_eq!(origin.host, "OnePlus 13 (CPH2653)");
-        assert_eq!(origin.system.as_deref(), Some("ColorOS 16.0.7.201(EX01)"));
+        assert_eq!(
+            origin.system,
+            OriginDetail::Known("ColorOS 16.0.7.201(EX01)".to_owned())
+        );
         assert_eq!(origin.kernel, "Linux 6.6.144-android15");
 
         let mi_props = "[ro.product.brand]: [Xiaomi]\n[ro.product.model]: [2410DPN6CC]\n[ro.product.marketname]: [Xiaomi 15 Pro]\n[ro.mi.os.version.name]: [OS2.0.102.0.VOBCNXM]\n";
         let mi_origin = extract_boot_origin(mi_props, "6.6.50-android15");
         assert_eq!(mi_origin.host, "Xiaomi 15 Pro (2410DPN6CC)");
         assert_eq!(
-            mi_origin.system.as_deref(),
-            Some("Xiaomi HyperOS OS2.0.102.0.VOBCNXM")
+            mi_origin.system,
+            OriginDetail::Known("Xiaomi HyperOS OS2.0.102.0.VOBCNXM".to_owned())
         );
     }
 
     #[test]
     fn recovers_origin_when_hyperos_masks_getprop_and_preserves_valid_utf8_lines() {
-        let masked_getprop =
-            "[ro.product.model]: [missi]\n[ro.product.device]: [missi]\n[ro.build.version.release]: [6.0.1]\n[ro.build.version.sdk]: [21]\n";
+        let masked_getprop = "[ro.product.model]: [missi]\n[ro.product.device]: [missi]\n[ro.build.version.release]: [6.0.1]\n[ro.build.version.sdk]: [21]\n";
         assert!(is_masked_or_incomplete_getprop(masked_getprop));
 
         let raw_build_prop = concat!(
@@ -1302,8 +1317,8 @@ mod tests {
         let origin = extract_boot_origin(&merged, "6.6.118-android15");
         assert_eq!(origin.host, "Xiaomi 15 Pro (haotian)");
         assert_eq!(
-            origin.system.as_deref(),
-            Some("Xiaomi HyperOS OS4.0.4.0.WOBCNXM")
+            origin.system,
+            OriginDetail::Known("Xiaomi HyperOS OS4.0.4.0.WOBCNXM".to_owned())
         );
 
         let mixed_bytes = b"[ro.good.one]: [ok]\n[ro.bad]: [\xff\xfe]\n[ro.good.two]: [37]";

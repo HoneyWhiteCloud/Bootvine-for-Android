@@ -46,17 +46,43 @@
   flex-shrink: 0;
 }
 
-/* @DEMO_START */
-.tui-sim-demo-select {
-  min-height: 40px;
-  margin-top: 0;
-  width: auto;
+.tui-sim-select-wrap {
+  position: relative;
+  display: inline-flex;
   max-width: 100%;
-  padding: 6px 12px;
-  font-size: 12px;
-  border-radius: var(--shape-full);
 }
-/* @DEMO_END */
+
+.tui-sim-select-btn {
+  justify-content: space-between;
+  gap: 6px;
+  padding-right: 10px;
+}
+
+.tui-sim-select-btn[aria-expanded="true"] {
+  border-color: transparent;
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.tui-sim-chevron {
+  width: 15px;
+  height: 15px;
+  transition: transform 180ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.tui-sim-select-btn[aria-expanded="true"] .tui-sim-chevron {
+  transform: rotate(180deg);
+}
+
+#simResMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 48px));
+  z-index: 40;
+}
 
 .tui-sim-stage {
   margin-bottom: 14px;
@@ -72,42 +98,13 @@
 .tui-sim-bezel {
   position: relative;
   width: 100%;
+  max-width: 100%;
+  height: auto;
   border-radius: var(--shape-md);
   outline: 1px solid rgba(255, 255, 255, 0.14);
   overflow: hidden;
   background-color: #0b0e14;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
-}
-
-.tui-sim-stage[data-scale="fit"] .tui-sim-bezel {
-  width: auto;
-  height: min(320px, 52vh);
-  max-width: 100%;
-}
-
-.tui-sim-stage[data-scale="fit"][data-orient="landscape"] .tui-sim-bezel {
-  width: 100%;
-  height: auto;
-  max-height: 320px;
-}
-
-.tui-sim-stage[data-scale="fill"] .tui-sim-bezel {
-  width: 100%;
-  height: auto;
-}
-
-@media (min-width: 840px) {
-  .tui-sim-stage[data-scale="fit"] .tui-sim-bezel {
-    width: auto;
-    height: min(460px, calc(100dvh - 300px));
-    max-width: 100%;
-  }
-
-  .tui-sim-stage[data-scale="fit"][data-orient="landscape"] .tui-sim-bezel {
-    width: 100%;
-    height: auto;
-    max-height: min(420px, calc(100dvh - 300px));
-  }
 }
 
 .tui-sim-backdrop {

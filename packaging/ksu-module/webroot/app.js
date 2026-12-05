@@ -248,7 +248,10 @@
     document.getElementById("cfgColumns").value = c.columns;
     document.getElementById("cfgColumnLayout").value = c.column_layout || "auto";
     document.getElementById("cfgLineHeight").value = c.line_height_percent;
-    document.getElementById("cfgNerdIcons").value = c.nerd_icons;
+    document.getElementById("cfgDisplayStyle").value = c.style || "kmscon";
+    const nerdEl = document.getElementById("cfgNerdIcons");
+    nerdEl.value = c.nerd_icons;
+    nerdEl.disabled = (c.style || "kmscon") === "console";
     document.getElementById("cfgBgOpacity").value = c.bg_opacity;
     document.getElementById("cfgFadeMs").value = c.fade_out_ms;
     document.getElementById("cfgPadTop").value = c.pad_top;
@@ -281,6 +284,7 @@
     document.getElementById("cfgIgnoredFailures").value = c.ignored_failures.join(", ");
 
     refreshDynamicValueLabels();
+    if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
     sim.sync();
     refreshTomlPreview();
   }
@@ -297,7 +301,10 @@
     c.columns = Number(document.getElementById("cfgColumns").value) || 68;
     c.column_layout = document.getElementById("cfgColumnLayout").value || "auto";
     c.line_height_percent = Number(document.getElementById("cfgLineHeight").value) || 104;
-    c.nerd_icons = document.getElementById("cfgNerdIcons").value;
+    c.style = document.getElementById("cfgDisplayStyle").value || "kmscon";
+    const nerdEl = document.getElementById("cfgNerdIcons");
+    c.nerd_icons = nerdEl.value;
+    nerdEl.disabled = c.style === "console";
     c.bg_opacity = Number(document.getElementById("cfgBgOpacity").value) || 100;
     c.fade_out_ms = Number(document.getElementById("cfgFadeMs").value) || 0;
     c.pad_top = Math.max(0, Number(document.getElementById("cfgPadTop").value) || 0);
@@ -330,6 +337,7 @@
     c.ignored_failures = parseCommaList(document.getElementById("cfgIgnoredFailures").value);
 
     refreshDynamicValueLabels();
+    if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
     const targetId = event?.target?.id || "";
     if (targetId === "cfgPadTop" || targetId === "cfgPadBottom" || targetId === "cfgPadX") {
       sim.setMarginHighlight(1200);
@@ -497,6 +505,7 @@
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
       el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
     });
+    if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
     refreshDynamicValueLabels();
     sim.sync();
     if (state.currentReport) renderCompatReport(state.currentReport);
@@ -521,6 +530,7 @@
       (e) => {
         if (sheet.classList.contains("hidden")) return;
         if (e.target instanceof Node && (sheet.contains(e.target) || btnSheet.contains(e.target))) return;
+        if (e.target instanceof Element && e.target.closest('[data-owner-sheet="appearanceSheet"]')) return;
         closeAppearanceSheet();
       },
       { passive: true }
@@ -533,6 +543,7 @@
       saveUiPrefs();
       applyStaticTranslations();
     });
+    nav.bindMd3Selects();
 
     document.querySelectorAll("#colorModeSeg .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -582,7 +593,7 @@
     });
 
     const controlIds = [
-      "cfgColumns", "cfgColumnLayout", "cfgLineHeight", "cfgNerdIcons", "cfgBgOpacity", "cfgFadeMs",
+      "cfgColumns", "cfgColumnLayout", "cfgLineHeight", "cfgDisplayStyle", "cfgNerdIcons", "cfgBgOpacity", "cfgFadeMs",
       "cfgPadTop", "cfgPadBottom", "cfgPadX", "cfgEnabledOnBoot", "cfgEditionMode", "cfgEnableKmsg",
       "cfgEnableLogcat", "cfgEnableVendorProbe", "cfgFps", "cfgPreviewSpeed", "cfgKeepFinished",
       "cfgHideShorter", "cfgKeepFinal", "cfgSfWait", "cfgMaxLive", "cfgShowTimeline",
@@ -605,6 +616,7 @@
     document.getElementById("btnCopyReport").addEventListener("click", copyFeedbackReport);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        nav.closeAllMd3Menus(false);
         closeAppearanceSheet();
         logs.closeSaveLogModal();
         bootReport.closeNodeDetailModal();

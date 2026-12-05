@@ -174,12 +174,6 @@ fn growing_tip_from(block_set: &block::Set) -> [char; 8] {
     .map(first_character)
 }
 
-fn outside_private_use(symbol: char) -> bool {
-    !PRIVATE_USE_AREAS
-        .iter()
-        .any(|private_area| private_area.contains(&symbol))
-}
-
 impl NerdIcons {
     fn shown(self, icon: &'static str) -> &'static str {
         match self {
@@ -232,7 +226,11 @@ impl NerdIcons {
 
 impl Default for Glyphs {
     fn default() -> Self {
-        Self::fitting(outside_private_use)
+        Self::fitting(|symbol| {
+            !PRIVATE_USE_AREAS
+                .iter()
+                .any(|private_area| private_area.contains(&symbol))
+        })
     }
 }
 
@@ -271,7 +269,7 @@ impl Glyphs {
                 growing_tip: [block::NINE_LEVELS, block::THREE_LEVELS]
                     .iter()
                     .map(growing_tip_from)
-                    .find(|tip| tip.iter().all(|eighth| covers(*eighth)))
+                    .find(|tip| tip.iter().copied().all(&covers))
                     .map_or(GrowingTip::Missing, GrowingTip::Eighths),
                 stage_done_mark: symbol(&BEAD),
             }
@@ -300,7 +298,7 @@ impl Glyphs {
             ellipsis: text(&ELLIPSIS),
             chain_link: text(&CHAIN_LINK),
             separator: text(&SEPARATOR),
-            spinner: if NERD_FONT_SPINNER.iter().all(|frame| covers(*frame)) {
+            spinner: if NERD_FONT_SPINNER.iter().copied().all(&covers) {
                 &NERD_FONT_SPINNER
             } else {
                 &PLAIN_SPINNER

@@ -1,12 +1,6 @@
-use std::{
-    env,
-    fmt::Write as _,
-    fs,
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{env, fmt::Write as _, fs, path::Path, process::Command, time::Duration};
 
+use bootvine_screen::boot_model::boot_origin::OriginDetail;
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
@@ -137,6 +131,7 @@ pub struct SystemMetadata {
     pub selinux_mode: String,
     pub root_provider: String,
     pub display_resolution: String,
+    pub display_modes: Vec<String>,
     pub vendor_probe_id: String,
     pub vendor_probe_name: String,
     pub printk_devkmsg: String,
@@ -308,40 +303,188 @@ fn detect_selinux_mode() -> String {
         .map_or_else(|| "Unknown".to_owned(), |s| s.trim().to_owned())
 }
 
-fn detect_display_resolution(lang: UiLang) -> String {
-    if let Some(wm_out) = run_cmd("/system/bin/cmd", &["window", "size"]) {
-        let mut physical = None;
-        let mut over = None;
-        for line in wm_out.lines() {
-            let trimmed = line.trim();
-            if let Some(val) = trimmed.strip_prefix("Physical size:") {
-                physical = Some(val.trim().to_owned());
-            } else if let Some(val) = trimmed.strip_prefix("Override size:") {
-                over = Some(val.trim().to_owned());
-            }
-        }
-        match (physical, over) {
-            (Some(p), Some(o)) if p != o => {
-                let tag = tr(lang, "原生", "原生", "native");
-                return format!("{o} ({tag} {p})");
-            }
-            (Some(p), _) => return p,
-            (None, Some(o)) => return o,
-            (None, None) => {}
+#[derive(Clone, Copy, Debug, Default)]
+struct WmSizes {
+    physical: Option<(u32, u32)>,
+    override_size: Option<(u32, u32)>,
+}
+
+fn parse_wm_sizes(wm_out: Option<&str>) -> WmSizes {
+    let Some(text) = wm_out else {
+        return WmSizes::default();
+    };
+    let mut sizes = WmSizes::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("Physical size:") {
+            sizes.physical = parse_res_pair(val);
+        } else if let Some(val) = trimmed.strip_prefix("Override size:") {
+            sizes.override_size = parse_res_pair(val);
         }
     }
-    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
-        for entry in entries.flatten() {
-            let modes_path = entry.path().join("modes");
-            if let Ok(modes_text) = fs::read_to_string(modes_path)
-                && let Some(first) = modes_text.lines().next()
-                && !first.trim().is_empty()
-            {
-                return first.trim().to_owned();
+    sizes
+}
+
+fn parse_res_pair(raw: &str) -> Option<(u32, u32)> {
+    let head = raw.trim().split(['@', '(', ' ']).next()?.trim();
+    let (w_str, h_str) = head.split_once(['x', '×', 'X'])?;
+    let w: u32 = w_str.trim().parse().ok()?;
+    let h: u32 = h_str.trim().parse().ok()?;
+    if w > 100 && h > 100 && w <= 16_384 && h <= 16_384 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn collect_drm_modes_lines() -> Vec<String> {
+    let mut lines = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return lines;
+    };
+    for entry in entries.flatten() {
+        let modes_path = entry.path().join("modes");
+        if let Ok(modes_text) = fs::read_to_string(modes_path) {
+            for line in modes_text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    lines.push(trimmed.to_owned());
+                }
             }
         }
+    }
+    lines
+}
+
+fn extract_dumpsys_mode_pairs(dumpsys_display: &str) -> Vec<(u32, u32)> {
+    let mut pairs = Vec::new();
+    for line in dumpsys_display.lines() {
+        if !(line.contains("Mode{") || line.contains("DisplayModeRecord")) {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(w_idx) = rest.find("width=") {
+            let after_w = &rest[w_idx + 6..];
+            let w_digits: String = after_w.chars().take_while(char::is_ascii_digit).collect();
+            let after_w_num = &after_w[w_digits.len()..];
+            if let Some(h_idx) = after_w_num.find("height=") {
+                let after_h = &after_w_num[h_idx + 7..];
+                let h_digits: String = after_h.chars().take_while(char::is_ascii_digit).collect();
+                if let (Ok(w), Ok(h)) = (w_digits.parse::<u32>(), h_digits.parse::<u32>())
+                    && w > 100
+                    && h > 100
+                    && w <= 16_384
+                    && h <= 16_384
+                {
+                    pairs.push((w, h));
+                }
+                rest = &after_h[h_digits.len()..];
+            } else {
+                rest = after_w_num;
+            }
+        }
+    }
+    pairs
+}
+
+fn normalize_and_match_aspect(cand: (u32, u32), reference: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((ref_w, ref_h)) = reference else {
+        return cand;
+    };
+    let (cw, ch) = cand;
+    if (ref_w > ref_h) == (cw > ch) {
+        cand
+    } else {
+        (ch, cw)
+    }
+}
+
+fn aspect_within_tolerance(cand: (u32, u32), reference: Option<(u32, u32)>) -> bool {
+    let Some((ref_w, ref_h)) = reference else {
+        return true;
+    };
+    let lhs = u64::from(cand.0) * u64::from(ref_h);
+    let rhs = u64::from(ref_w) * u64::from(cand.1);
+    lhs * 100 >= rhs * 94 && lhs * 100 <= rhs * 106
+}
+
+fn collect_device_display_modes(
+    wm_out: Option<&str>,
+    drm_modes: &[String],
+    dumpsys_display: Option<&str>,
+) -> Vec<String> {
+    let sizes = parse_wm_sizes(wm_out);
+    let active = sizes.override_size.or(sizes.physical);
+    let drm_pairs: Vec<(u32, u32)> = drm_modes
+        .iter()
+        .filter_map(|line| parse_res_pair(line))
+        .collect();
+    let reference = active.or_else(|| drm_pairs.first().copied());
+
+    let mut extras = Vec::new();
+    if let Some(p) = sizes.physical
+        && Some(p) != active
+    {
+        extras.push(p);
+    }
+    for cand in drm_pairs {
+        let norm = normalize_and_match_aspect(cand, reference);
+        if aspect_within_tolerance(norm, reference) {
+            extras.push(norm);
+        }
+    }
+    if let Some(dumpsys) = dumpsys_display {
+        for cand in extract_dumpsys_mode_pairs(dumpsys) {
+            let norm = normalize_and_match_aspect(cand, reference);
+            if aspect_within_tolerance(norm, reference) {
+                extras.push(norm);
+            }
+        }
+    }
+
+    extras.sort_unstable();
+    extras.dedup();
+
+    let mut ordered = Vec::new();
+    if let Some((aw, ah)) = active {
+        ordered.push(format!("{aw}x{ah}"));
+    }
+    for (w, h) in extras {
+        if Some((w, h)) != active {
+            let label = format!("{w}x{h}");
+            if !ordered.contains(&label) {
+                ordered.push(label);
+            }
+        }
+    }
+    ordered
+}
+
+fn detect_display_resolution(lang: UiLang, wm_out: Option<&str>, drm_modes: &[String]) -> String {
+    let sizes = parse_wm_sizes(wm_out);
+    match (sizes.physical, sizes.override_size) {
+        (Some((pw, ph)), Some((ow, oh))) if (pw, ph) != (ow, oh) => {
+            let tag = tr(lang, "原生", "原生", "native");
+            return format!("{ow}x{oh} ({tag} {pw}x{ph})");
+        }
+        (Some((pw, ph)), _) => return format!("{pw}x{ph}"),
+        (None, Some((ow, oh))) => return format!("{ow}x{oh}"),
+        (None, None) => {}
+    }
+    if let Some(first) = drm_modes.first() {
+        return first.clone();
     }
     tr(lang, "动态自适应", "動態自適應", "Dynamic Auto").to_owned()
+}
+
+fn probe_display_metadata(lang: UiLang) -> (String, Vec<String>) {
+    let wm_out = run_cmd("/system/bin/cmd", &["window", "size"]);
+    let drm_modes = collect_drm_modes_lines();
+    let dumpsys_display = run_cmd("/system/bin/dumpsys", &["display"]);
+    let display_resolution = detect_display_resolution(lang, wm_out.as_deref(), &drm_modes);
+    let display_modes =
+        collect_device_display_modes(wm_out.as_deref(), &drm_modes, dumpsys_display.as_deref());
+    (display_resolution, display_modes)
 }
 
 fn hardware_tier_summary(lang: UiLang, hw_tier: BootvineTier, vendor_probe: bool) -> String {
@@ -451,7 +594,10 @@ pub fn evaluate_tiers_localized(
         match lang {
             UiLang::ZhCn => format!("当前以设备最高规格【{}】运行。", hw_tier.label(lang)),
             UiLang::ZhTw => format!("目前以裝置最高規格【{}】執行。", hw_tier.label(lang)),
-            UiLang::En => format!("Running at maximum hardware capability: {}.", hw_tier.label(lang)),
+            UiLang::En => format!(
+                "Running at maximum hardware capability: {}.",
+                hw_tier.label(lang)
+            ),
         }
     } else {
         match lang {
@@ -531,7 +677,12 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
         || lookup_prop(inp.props_text, "init.svc.surfaceflinger").is_some_and(|v| v == "running");
     let host_deps_ok = app_process_ok && services_jar_ok && sf_ok;
     let root_ok = Path::new("/data/adb").exists()
-        || open("/dev/kmsg", OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).is_ok();
+        || open(
+            "/dev/kmsg",
+            OFlags::RDONLY | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .is_ok();
 
     let checks = vec![
         FeatureCheck {
@@ -546,7 +697,13 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
         FeatureCheck {
             id: "sdk_supported",
             category: FeatureCategory::System,
-            name: tr(lang, "Android 图形 API", "Android 圖形 API", "Android Graphics API").to_owned(),
+            name: tr(
+                lang,
+                "Android 图形 API",
+                "Android 圖形 API",
+                "Android Graphics API",
+            )
+            .to_owned(),
             short_name: sdk_label.clone(),
             supported: sdk_ok,
             required: true,
@@ -555,7 +712,13 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
         FeatureCheck {
             id: "surface_host_deps",
             category: FeatureCategory::System,
-            name: tr(lang, "SurfaceFlinger 画布宿主", "SurfaceFlinger 畫布宿主", "SurfaceFlinger Canvas Host").to_owned(),
+            name: tr(
+                lang,
+                "SurfaceFlinger 画布宿主",
+                "SurfaceFlinger 畫布宿主",
+                "SurfaceFlinger Canvas Host",
+            )
+            .to_owned(),
             short_name: "SurfaceFlinger Host".to_owned(),
             supported: host_deps_ok,
             required: true,
@@ -569,7 +732,13 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
         FeatureCheck {
             id: "root_early_exec",
             category: FeatureCategory::System,
-            name: tr(lang, "Root 免挂载执行环境", "Root 免掛載執行環境", "Mountless Root Context").to_owned(),
+            name: tr(
+                lang,
+                "Root 免挂载执行环境",
+                "Root 免掛載執行環境",
+                "Mountless Root Context",
+            )
+            .to_owned(),
             short_name: tr(lang, "Root 早期环境", "Root 早期環境", "Early Root Exec").to_owned(),
             supported: root_ok,
             required: true,
@@ -579,11 +748,19 @@ fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>
     (arch_ok && sdk_ok && host_deps_ok && root_ok, checks)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequentially evaluates all kernel probe items into one FeatureCheck table"
+)]
 fn probe_kernel_section(lang: UiLang) -> (bool, bool, String, Vec<FeatureCheck>) {
     let printk_devkmsg = fs::read_to_string("/proc/sys/kernel/printk_devkmsg")
         .map_or_else(|_| "on".to_owned(), |s| s.trim().to_owned());
-    let dev_kmsg_open_ok =
-        open("/dev/kmsg", OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).is_ok();
+    let dev_kmsg_open_ok = open(
+        "/dev/kmsg",
+        OFlags::RDONLY | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .is_ok();
     let kmsg_readable = dev_kmsg_open_ok && printk_devkmsg != "off";
 
     let dmesg_sample = fs::read_to_string("/data/adb/ksu/log/dmesg.log")
@@ -604,46 +781,97 @@ fn probe_kernel_section(lang: UiLang) -> (bool, bool, String, Vec<FeatureCheck>)
         FeatureCheck {
             id: "dev_kmsg_read",
             category: FeatureCategory::Kernel,
-            name: tr(lang, "内核打印环 (/dev/kmsg)", "核心列印環 (/dev/kmsg)", "Kernel Ring Buffer (/dev/kmsg)").to_owned(),
+            name: tr(
+                lang,
+                "内核打印环 (/dev/kmsg)",
+                "核心列印環 (/dev/kmsg)",
+                "Kernel Ring Buffer (/dev/kmsg)",
+            )
+            .to_owned(),
             short_name: "/dev/kmsg".to_owned(),
             supported: kmsg_readable,
             required: false,
-            detail: format!("read={} devkmsg={printk_devkmsg}", ok_mark(dev_kmsg_open_ok)),
+            detail: format!(
+                "read={} devkmsg={printk_devkmsg}",
+                ok_mark(dev_kmsg_open_ok)
+            ),
         },
         FeatureCheck {
             id: "printk_monotonic_ts",
             category: FeatureCategory::Kernel,
-            name: tr(lang, "内核单调时间戳 (PRINTK_TIME)", "核心單調時間戳 (PRINTK_TIME)", "Monotonic Printk Timestamps").to_owned(),
+            name: tr(
+                lang,
+                "内核单调时间戳 (PRINTK_TIME)",
+                "核心單調時間戳 (PRINTK_TIME)",
+                "Monotonic Printk Timestamps",
+            )
+            .to_owned(),
             short_name: "CONFIG_PRINTK_TIME".to_owned(),
             supported: printk_ts_ok,
             required: false,
             detail: tr(
                 lang,
-                if printk_ts_ok { "微秒级单调时钟正常" } else { "回退至 ro.boottime" },
-                if printk_ts_ok { "微秒級單調時鐘正常" } else { "回退至 ro.boottime" },
-                if printk_ts_ok { "Microsecond monotonic timestamps active" } else { "Fallback to ro.boottime" },
+                if printk_ts_ok {
+                    "微秒级单调时钟正常"
+                } else {
+                    "回退至 ro.boottime"
+                },
+                if printk_ts_ok {
+                    "微秒級單調時鐘正常"
+                } else {
+                    "回退至 ro.boottime"
+                },
+                if printk_ts_ok {
+                    "Microsecond monotonic timestamps active"
+                } else {
+                    "Fallback to ro.boottime"
+                },
             )
             .to_owned(),
         },
         FeatureCheck {
             id: "ksu_kernel_hooks",
             category: FeatureCategory::Kernel,
-            name: tr(lang, "KernelSU 内核早期钩子", "KernelSU 核心早期鉤子", "KernelSU Early Kernel Hooks").to_owned(),
+            name: tr(
+                lang,
+                "KernelSU 内核早期钩子",
+                "KernelSU 核心早期鉤子",
+                "KernelSU Early Kernel Hooks",
+            )
+            .to_owned(),
             short_name: tr(lang, "KSU 内核钩子", "KSU 核心鉤子", "KSU Kernel Hooks").to_owned(),
             supported: ksu_hooks_present,
             required: false,
             detail: tr(
                 lang,
-                if ksu_hooks_present { "支持捕获 ksud 模块树耗时" } else { "使用通用 post-fs-data 时序" },
-                if ksu_hooks_present { "支援擷取 ksud 模組樹耗時" } else { "使用通用 post-fs-data 時序" },
-                if ksu_hooks_present { "Captures ksud module tree timing" } else { "Uses generic post-fs-data timing" },
+                if ksu_hooks_present {
+                    "支持捕获 ksud 模块树耗时"
+                } else {
+                    "使用通用 post-fs-data 时序"
+                },
+                if ksu_hooks_present {
+                    "支援擷取 ksud 模組樹耗時"
+                } else {
+                    "使用通用 post-fs-data 時序"
+                },
+                if ksu_hooks_present {
+                    "Captures ksud module tree timing"
+                } else {
+                    "Uses generic post-fs-data timing"
+                },
             )
             .to_owned(),
         },
         FeatureCheck {
             id: "tmpfs_log_ramdisk",
             category: FeatureCategory::Kernel,
-            name: tr(lang, "内存无痕日志 (/dev tmpfs)", "記憶體無痕日誌 (/dev tmpfs)", "RAM-only Log (/dev tmpfs)").to_owned(),
+            name: tr(
+                lang,
+                "内存无痕日志 (/dev tmpfs)",
+                "記憶體無痕日誌 (/dev tmpfs)",
+                "RAM-only Log (/dev tmpfs)",
+            )
+            .to_owned(),
             short_name: "/dev tmpfs".to_owned(),
             supported: tmpfs_writable,
             required: false,
@@ -670,7 +898,11 @@ fn detect_vendor_probe_node(lang: UiLang) -> (bool, &'static str, String) {
     } else if Path::new("/proc/bootprof").exists() {
         (true, "bootprof", "Bootprof (/proc/bootprof)".to_owned())
     } else if Path::new("/sys/kernel/boot_kpi/kpi_values").exists() {
-        (true, "qcom_kpi", "Qualcomm KPI (/sys/kernel/boot_kpi)".to_owned())
+        (
+            true,
+            "qcom_kpi",
+            "Qualcomm KPI (/sys/kernel/boot_kpi)".to_owned(),
+        )
     } else {
         (
             false,
@@ -696,6 +928,10 @@ struct DeviceProbeOutcome {
     checks: Vec<FeatureCheck>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequentially evaluates all device/ROM probe items into one FeatureCheck table"
+)]
 fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> DeviceProbeOutcome {
     let (vendor_kernel_probe, probe_id, vendor_probe_name) = detect_vendor_probe_node(lang);
     let events_sample = run_cmd(
@@ -720,7 +956,13 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
         FeatureCheck {
             id: "vendor_boot_probe",
             category: FeatureCategory::Device,
-            name: tr(lang, "厂商内核阶段探针", "廠商核心階段探針", "Vendor Kernel Boot Probe").to_owned(),
+            name: tr(
+                lang,
+                "厂商内核阶段探针",
+                "廠商核心階段探針",
+                "Vendor Kernel Boot Probe",
+            )
+            .to_owned(),
             short_name: tr(lang, "厂商探针", "廠商探針", "Vendor Probe").to_owned(),
             supported: vendor_kernel_probe,
             required: false,
@@ -729,37 +971,79 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
         FeatureCheck {
             id: "aosp_boot_progress",
             category: FeatureCategory::Device,
-            name: tr(lang, "AOSP EventLog 阶段探针", "AOSP EventLog 階段探針", "AOSP EventLog Boot Probes").to_owned(),
+            name: tr(
+                lang,
+                "AOSP EventLog 阶段探针",
+                "AOSP EventLog 階段探針",
+                "AOSP EventLog Boot Probes",
+            )
+            .to_owned(),
             short_name: "boot_progress_*".to_owned(),
             supported: aosp_event_probe,
             required: false,
             detail: tr(
                 lang,
-                if aosp_event_probe { "支持 Zygote 预加载与 PMS 扫描嵌套" } else { "events 缓冲区不可用" },
-                if aosp_event_probe { "支援 Zygote 預載入與 PMS 掃描巢狀顯示" } else { "events 緩衝區不可用" },
-                if aosp_event_probe { "Nested Zygote preload & PMS package scan" } else { "events buffer unavailable" },
+                if aosp_event_probe {
+                    "支持 Zygote 预加载与 PMS 扫描嵌套"
+                } else {
+                    "events 缓冲区不可用"
+                },
+                if aosp_event_probe {
+                    "支援 Zygote 預載入與 PMS 掃描巢狀顯示"
+                } else {
+                    "events 緩衝區不可用"
+                },
+                if aosp_event_probe {
+                    "Nested Zygote preload & PMS package scan"
+                } else {
+                    "events buffer unavailable"
+                },
             )
             .to_owned(),
         },
         FeatureCheck {
             id: "framework_logcat_timing",
             category: FeatureCategory::Device,
-            name: tr(lang, "Framework 单调计时日志", "Framework 單調計時日誌", "Framework Monotonic Logcat").to_owned(),
+            name: tr(
+                lang,
+                "Framework 单调计时日志",
+                "Framework 單調計時日誌",
+                "Framework Monotonic Logcat",
+            )
+            .to_owned(),
             short_name: "logcat monotonic".to_owned(),
             supported: framework_logcat_ok,
             required: false,
             detail: tr(
                 lang,
-                if framework_logcat_ok { "支持 Stage 2 服务树与耗时排行" } else { "Stage 2 降级为基础状态展示" },
-                if framework_logcat_ok { "支援 Stage 2 服務樹與耗時排行" } else { "Stage 2 降級為基礎狀態展示" },
-                if framework_logcat_ok { "Stage 2 service tree & slow timeline" } else { "Degrades to basic status" },
+                if framework_logcat_ok {
+                    "支持 Stage 2 服务树与耗时排行"
+                } else {
+                    "Stage 2 降级为基础状态展示"
+                },
+                if framework_logcat_ok {
+                    "支援 Stage 2 服務樹與耗時排行"
+                } else {
+                    "Stage 2 降級為基礎狀態展示"
+                },
+                if framework_logcat_ok {
+                    "Stage 2 service tree & slow timeline"
+                } else {
+                    "Degrades to basic status"
+                },
             )
             .to_owned(),
         },
         FeatureCheck {
             id: "boottime_properties",
             category: FeatureCategory::Device,
-            name: tr(lang, "原生守护进程时间戳 (ro.boottime)", "原生守護行程時間戳 (ro.boottime)", "Native Daemon Timestamps (ro.boottime)").to_owned(),
+            name: tr(
+                lang,
+                "原生守护进程时间戳 (ro.boottime)",
+                "原生守護行程時間戳 (ro.boottime)",
+                "Native Daemon Timestamps (ro.boottime)",
+            )
+            .to_owned(),
             short_name: format!("ro.boottime ({boottime_count})"),
             supported: boottime_count > 0,
             required: false,
@@ -768,15 +1052,33 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
         FeatureCheck {
             id: "nerd_font_asset",
             category: FeatureCategory::Device,
-            name: tr(lang, "Nerd Font 矢量图标库", "Nerd Font 向量圖示庫", "Nerd Font Vector Icons").to_owned(),
+            name: tr(
+                lang,
+                "Nerd Font 矢量图标库",
+                "Nerd Font 向量圖示庫",
+                "Nerd Font Vector Icons",
+            )
+            .to_owned(),
             short_name: "Nerd Font".to_owned(),
             supported: font_ok,
             required: false,
             detail: tr(
                 lang,
-                if font_ok { "支持 Powerline 箭头与图标" } else { "回退系统等宽字体与符号" },
-                if font_ok { "支援 Powerline 箭頭與圖示" } else { "回退系統等寬字體與符號" },
-                if font_ok { "Powerline arrows & glyphs ready" } else { "Fallback to system monospace" },
+                if font_ok {
+                    "支持 Powerline 箭头与图标"
+                } else {
+                    "回退系统等宽字体与符号"
+                },
+                if font_ok {
+                    "支援 Powerline 箭頭與圖示"
+                } else {
+                    "回退系統等寬字體與符號"
+                },
+                if font_ok {
+                    "Powerline arrows & glyphs ready"
+                } else {
+                    "Fallback to system monospace"
+                },
             )
             .to_owned(),
         },
@@ -835,7 +1137,7 @@ pub fn probe_live_compatibility_with_lang(
         .unwrap_or_else(|| "unknown".to_owned());
     let root_provider = detect_root_provider();
     let selinux_mode = detect_selinux_mode();
-    let display_resolution = detect_display_resolution(lang);
+    let (display_resolution, display_modes) = probe_display_metadata(lang);
     let monet_seed = probe_system_monet_rgb(true).map_or_else(String::new, format_rgb_hex);
 
     let (hard_requirements_met, mut checks) = probe_system_section(&SystemProbeInputs {
@@ -876,11 +1178,15 @@ pub fn probe_live_compatibility_with_lang(
             sdk_diagnostics,
             android_release,
             host_label: origin.host,
-            rom_label: origin.system.unwrap_or_else(|| "Android".to_owned()),
+            rom_label: match origin.system {
+                OriginDetail::Known(sys) => sys,
+                OriginDetail::Unknown => "Android".to_owned(),
+            },
             kernel_release: uname_r,
             selinux_mode,
             root_provider,
             display_resolution,
+            display_modes,
             vendor_probe_id: dev_out.vendor_probe_id,
             vendor_probe_name: dev_out.vendor_probe_name,
             printk_devkmsg,
@@ -943,7 +1249,11 @@ pub fn format_human_report(report: &CompatReport) -> String {
         "{}: {} (SDK {})",
         tr(lang, "系统", "系統", "System"),
         report.meta.rom_label,
-        if report.meta.sdk_int == 0 { "?".to_owned() } else { report.meta.sdk_int.to_string() }
+        if report.meta.sdk_int == 0 {
+            "?".to_owned()
+        } else {
+            report.meta.sdk_int.to_string()
+        }
     );
     let _ = writeln!(out, "SDK: {}", report.meta.sdk_diagnostics);
     let _ = writeln!(
@@ -1052,8 +1362,9 @@ fn write_json_meta_and_checks(out: &mut String, report: &CompatReport) {
     );
     let _ = writeln!(
         out,
-        "    \"display_resolution\": \"{}\", \"vendor_probe_id\": \"{}\", \"vendor_probe_name\": \"{}\",",
+        "    \"display_resolution\": \"{}\", \"display_modes\": [{}], \"vendor_probe_id\": \"{}\", \"vendor_probe_name\": \"{}\",",
         json_escape(&m.display_resolution),
+        format_json_string_array(&m.display_modes),
         json_escape(&m.vendor_probe_id),
         json_escape(&m.vendor_probe_name)
     );
@@ -1133,8 +1444,9 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
     );
     let _ = writeln!(
         out,
-        "    \"theme\": \"{}\", \"monet_seed\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
+        "    \"theme\": \"{}\", \"style\": \"{}\", \"monet_seed\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
         d.theme.as_str(),
+        d.style.as_str(),
         json_escape(&d.monet_seed),
         d.columns,
         d.column_layout.as_str(),
@@ -1311,9 +1623,34 @@ mod tests {
 
     #[test]
     fn recognizes_mainstream_android_cpu_architectures() {
-        for supported in ["aarch64", "arm64", "armv7l", "armv8l", "x86_64", "i686", "x86"] {
-            assert!(is_supported_android_arch(supported), "{supported} should be supported");
+        for supported in [
+            "aarch64", "arm64", "armv7l", "armv8l", "x86_64", "i686", "x86",
+        ] {
+            assert!(
+                is_supported_android_arch(supported),
+                "{supported} should be supported"
+            );
         }
         assert!(!is_supported_android_arch("mips"));
+    }
+
+    #[test]
+    fn collects_only_current_device_aspect_matched_display_modes() {
+        let wm = "Physical size: 1440x3168\nOverride size: 1080x2376\n";
+        let dumpsys = concat!(
+            "  DisplayModeRecord{mMode=Mode{id=1, width=1080, height=2376, fps=120.0}}\n",
+            "  DisplayModeRecord{mMode=Mode{id=2, width=1440, height=3168, fps=120.0}}\n",
+            "  DisplayModeRecord{mMode=Mode{id=3, width=1920, height=1080, fps=60.0}}\n",
+        );
+        let modes = collect_device_display_modes(Some(wm), &[], Some(dumpsys));
+        assert_eq!(modes, vec!["1080x2376", "1440x3168"]);
+    }
+
+    #[test]
+    fn collects_single_resolution_when_device_has_no_switchable_modes() {
+        let wm = "Physical size: 1080x2400\n";
+        let drm = vec!["1080x2400".to_owned()];
+        let modes = collect_device_display_modes(Some(wm), &drm, None);
+        assert_eq!(modes, vec!["1080x2400"]);
     }
 }

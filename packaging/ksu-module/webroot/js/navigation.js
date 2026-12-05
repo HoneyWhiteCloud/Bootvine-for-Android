@@ -71,7 +71,7 @@
         if (!(e.target instanceof Element)) return;
 
         const control = e.target.closest(
-          ".md-nav-item, .md-btn, .md-icon-btn, .md-filter-chip, .seg-btn, .rep-slow-btn, .rep-node-btn, .tui-sim-btn"
+          ".md-nav-item, .md-btn, .md-icon-btn, .md-filter-chip, .seg-btn, .rep-slow-btn, .rep-node-btn, .tui-sim-btn, .md-select-trigger, .md-menu-option"
         );
         if (!control || control.disabled) return;
         if (typeof control.animate !== "function") return;
@@ -222,6 +222,8 @@
       const prevPanel = panels[activeIndex];
       const nextPanel = panels[index];
       if (!prevPanel || !nextPanel) return;
+
+      closeAllMd3Menus(false);
 
       const canAnimate = typeof nextPanel.animate === "function";
 
@@ -571,10 +573,342 @@
     }
   }
 
+  const md3SelectRecords = [];
+  let md3SelectGlobalsBound = false;
+
+  function splitOptionLabel(rawText) {
+    const text = String(rawText || "").trim();
+    const match = text.match(/^(.+?)\s*[（(]([^（）()]+)[）)]\s*$/);
+    if (!match) {
+      return { main: text, sub: "" };
+    }
+    return { main: match[1].trim(), sub: match[2].trim() };
+  }
+
+  function createMenuCheckSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "md-menu-check");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "20 6 9 17 4 12");
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  function createSelectChevronSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "md-select-chevron");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "6 9 12 15 18 9");
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  function positionSelectMenu(trigger, menu) {
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 780;
+    const width = Math.min(vw - 24, Math.max(rect.width, 180));
+    const left = Math.max(12, Math.min(rect.left, vw - width - 12));
+
+    menu.style.width = `${Math.round(width)}px`;
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.maxHeight = "";
+
+    const spaceBelow = Math.max(0, vh - rect.bottom - 12);
+    const spaceAbove = Math.max(0, rect.top - 12);
+    const naturalH = Math.min(340, menu.scrollHeight || 240);
+
+    if (spaceBelow < naturalH && spaceAbove > spaceBelow) {
+      const maxH = Math.max(140, Math.min(340, spaceAbove));
+      const top = Math.max(12, rect.top - Math.min(naturalH, maxH) - 6);
+      menu.setAttribute("data-placement", "top");
+      menu.style.maxHeight = `${Math.round(maxH)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    } else {
+      const maxH = Math.max(140, Math.min(340, spaceBelow));
+      menu.setAttribute("data-placement", "bottom");
+      menu.style.maxHeight = `${Math.round(maxH)}px`;
+      menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+    }
+  }
+
+  function closeAllMd3Menus(keepResMenu = false, restoreFocusRecord = null) {
+    for (const rec of md3SelectRecords) {
+      if (!rec.menuEl.hidden) {
+        rec.menuEl.hidden = true;
+        rec.trigger.setAttribute("aria-expanded", "false");
+        if (restoreFocusRecord === rec) {
+          rec.trigger.focus();
+        }
+      }
+    }
+    if (!keepResMenu && UI.sim && typeof UI.sim.closeResMenu === "function") {
+      UI.sim.closeResMenu();
+    }
+  }
+
+  function syncOneMd3Select(rec) {
+    const { select, trigger, valueEl, menuEl } = rec;
+    const isDisabled = Boolean(select.disabled);
+    trigger.disabled = isDisabled;
+    if (isDisabled && !menuEl.hidden) {
+      menuEl.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+    }
+
+    const opts = Array.from(select.options);
+    const selectedOpt = opts[select.selectedIndex] || opts[0];
+    const selectedLabel = splitOptionLabel(selectedOpt ? selectedOpt.textContent : "");
+    valueEl.replaceChildren();
+
+    const mainNode = document.createElement("span");
+    mainNode.textContent = selectedLabel.main || "--";
+    valueEl.appendChild(mainNode);
+    if (selectedLabel.sub) {
+      const subNode = document.createElement("span");
+      subNode.className = "md-select-value-sub";
+      subNode.textContent = `(${selectedLabel.sub})`;
+      valueEl.appendChild(subNode);
+    }
+
+    const sig = opts
+      .map((opt) => `${opt.value}:${opt.textContent}:${opt.selected}`)
+      .join("|");
+    if (sig === rec.lastSig) return;
+    rec.lastSig = sig;
+
+    menuEl.replaceChildren();
+    for (const opt of opts) {
+      const { main, sub } = splitOptionLabel(opt.textContent);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "md-menu-option";
+      item.setAttribute("role", "option");
+      item.setAttribute("data-value", opt.value);
+      item.setAttribute("aria-selected", String(opt.selected || opt.value === select.value));
+      item.appendChild(createMenuCheckSvg());
+
+      const body = document.createElement("span");
+      body.className = "md-menu-item-body";
+      const mainSpan = document.createElement("span");
+      mainSpan.className = "md-menu-item-main";
+      mainSpan.textContent = main || opt.value;
+      body.appendChild(mainSpan);
+      if (sub) {
+        const subSpan = document.createElement("span");
+        subSpan.className = "md-menu-item-sub";
+        subSpan.textContent = sub;
+        body.appendChild(subSpan);
+      }
+      item.appendChild(body);
+      menuEl.appendChild(item);
+    }
+  }
+
+  function openMd3SelectMenu(rec) {
+    if (rec.select.disabled) return;
+    closeAllMd3Menus(false);
+    syncOneMd3Select(rec);
+    rec.menuEl.hidden = false;
+    rec.trigger.setAttribute("aria-expanded", "true");
+    positionSelectMenu(rec.trigger, rec.menuEl);
+    const activeOpt =
+      rec.menuEl.querySelector('.md-menu-option[aria-selected="true"]') ||
+      rec.menuEl.querySelector(".md-menu-option");
+    if (activeOpt) activeOpt.focus();
+  }
+
+  function syncMd3Selects() {
+    for (const rec of md3SelectRecords) {
+      syncOneMd3Select(rec);
+    }
+  }
+
+  function bindMd3Selects() {
+    document.querySelectorAll("select.md-select").forEach((select) => {
+      if (select.dataset.md3Bound === "1") return;
+      select.dataset.md3Bound = "1";
+
+      const wrap = document.createElement("div");
+      wrap.className = select.classList.contains("md-select-sm")
+        ? "md-select-wrap md-select-wrap-sm"
+        : "md-select-wrap";
+      select.parentNode.insertBefore(wrap, select);
+      wrap.appendChild(select);
+      select.classList.add("md-select-native-hidden");
+      select.tabIndex = -1;
+      select.setAttribute("aria-hidden", "true");
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "md-select-trigger";
+      if (select.id) trigger.id = `${select.id}Trigger`;
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+
+      const valueEl = document.createElement("span");
+      valueEl.className = "md-select-value";
+      trigger.appendChild(valueEl);
+      trigger.appendChild(createSelectChevronSvg());
+      wrap.appendChild(trigger);
+
+      if (select.id) {
+        const label = document.querySelector(`label[for="${select.id}"]`);
+        if (label) {
+          if (!label.id) label.id = `${select.id}Label`;
+          trigger.setAttribute("aria-labelledby", `${label.id} ${trigger.id}`);
+          label.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (!trigger.disabled) {
+              trigger.focus();
+              openMd3SelectMenu(rec);
+            }
+          });
+        }
+      }
+
+      const menuEl = document.createElement("div");
+      menuEl.className = "md-menu-popover md-select-popover";
+      menuEl.setAttribute("role", "listbox");
+      menuEl.tabIndex = -1;
+      menuEl.hidden = true;
+      if (select.closest("#appearanceSheet")) {
+        menuEl.dataset.ownerSheet = "appearanceSheet";
+      }
+      document.body.appendChild(menuEl);
+
+      const rec = { select, wrap, trigger, valueEl, menuEl, lastSig: "" };
+      md3SelectRecords.push(rec);
+
+      trigger.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (menuEl.hidden) {
+          openMd3SelectMenu(rec);
+        } else {
+          closeAllMd3Menus(false);
+        }
+      });
+
+      trigger.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+          if (menuEl.hidden) {
+            e.preventDefault();
+            openMd3SelectMenu(rec);
+          }
+        } else if (e.key === "Escape" && !menuEl.hidden) {
+          e.preventDefault();
+          closeAllMd3Menus(false, rec);
+        }
+      });
+
+      menuEl.addEventListener("click", (e) => {
+        const opt = e.target instanceof Element ? e.target.closest(".md-menu-option") : null;
+        if (!opt) return;
+        const val = opt.getAttribute("data-value");
+        if (val === null) return;
+        const changed = select.value !== val;
+        select.value = val;
+        syncOneMd3Select(rec);
+        closeAllMd3Menus(false, rec);
+        if (changed) {
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      });
+
+      menuEl.addEventListener("keydown", (e) => {
+        const opts = Array.from(menuEl.querySelectorAll(".md-menu-option"));
+        if (!opts.length) return;
+        const idx = opts.indexOf(document.activeElement);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeAllMd3Menus(false, rec);
+        } else if (e.key === "Tab") {
+          closeAllMd3Menus(false);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          opts[(idx + 1) % opts.length].focus();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          opts[(idx - 1 + opts.length) % opts.length].focus();
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          opts[0].focus();
+        } else if (e.key === "End") {
+          e.preventDefault();
+          opts[opts.length - 1].focus();
+        }
+      });
+
+      select.addEventListener("change", () => syncOneMd3Select(rec));
+    });
+
+    if (!md3SelectGlobalsBound) {
+      md3SelectGlobalsBound = true;
+      document.addEventListener("pointerdown", (e) => {
+        const target = e.target;
+        const insideOpen = md3SelectRecords.some(
+          (rec) =>
+            !rec.menuEl.hidden &&
+            target instanceof Node &&
+            (rec.menuEl.contains(target) || rec.trigger.contains(target))
+        );
+        if (!insideOpen) {
+          closeAllMd3Menus(true);
+        }
+      });
+
+      document.addEventListener(
+        "scroll",
+        (e) => {
+          if (e.target instanceof Element && e.target.closest(".md-menu-popover")) {
+            return;
+          }
+          if (md3SelectRecords.some((rec) => !rec.menuEl.hidden)) {
+            closeAllMd3Menus(true);
+          }
+        },
+        { capture: true, passive: true }
+      );
+
+      window.addEventListener(
+        "resize",
+        () => {
+          for (const rec of md3SelectRecords) {
+            if (!rec.menuEl.hidden) {
+              positionSelectMenu(rec.trigger, rec.menuEl);
+            }
+          }
+        },
+        { passive: true }
+      );
+    }
+
+    syncMd3Selects();
+  }
+
   UI.nav = {
     bindTabNavigation,
     setupEdgeToEdgeInsets,
     dismissStartupOverlay,
     revealStartupTimeoutPanel,
+    bindMd3Selects,
+    syncMd3Selects,
+    closeAllMd3Menus,
   };
 })();

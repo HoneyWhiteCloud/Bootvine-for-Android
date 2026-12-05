@@ -8,6 +8,7 @@ use bootvine_screen::{
             StageColors, TimelineColors, TreeColors,
         },
         config_file::{Config, Timing},
+        font_glyphs::Glyphs,
     },
 };
 use ratatui_core::style::Color;
@@ -464,6 +465,44 @@ pub fn build_monet_colors(rgb: (u8, u8, u8)) -> Colors {
     })
 }
 
+const CONSOLE_GLYPHS: &str =
+    "•‼←↑→↓↔↕↨√×…∟≈≤≥⌂⌠⌡─│┌┐└┘├┤┬┴┼═║╒╔╗╘╙╚╛╝╞╟╠╡╣╦╧╨╩╪╬▀▄█▏▎▍▌▋▊▉▐░▒▓■▬▲▶►▼◀◄◆○◘◙☺☻☼♀♂♠♣♥♦♪♫♬·";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayStyle {
+    #[default]
+    Kmscon,
+    #[serde(alias = "vt", alias = "kernel-console")]
+    Console,
+}
+
+impl DisplayStyle {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kmscon => "kmscon",
+            Self::Console => "console",
+        }
+    }
+
+    #[must_use]
+    pub fn glyphs(self, nerd_icons: bool) -> Glyphs {
+        match self {
+            Self::Console => {
+                Glyphs::fitting(|symbol| symbol.is_ascii() || CONSOLE_GLYPHS.contains(symbol))
+            }
+            Self::Kmscon => {
+                if nerd_icons {
+                    Glyphs::fitting(|_| true)
+                } else {
+                    Glyphs::default()
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum IconMode {
@@ -642,6 +681,7 @@ impl ColumnLayout {
 #[serde(default, rename_all = "kebab-case")]
 pub struct DisplayConfig {
     pub theme: ThemePreset,
+    pub style: DisplayStyle,
     pub monet_seed: String,
     pub columns: u16,
     pub column_layout: ColumnLayout,
@@ -658,6 +698,7 @@ impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreset::TokyoNight,
+            style: DisplayStyle::Kmscon,
             monet_seed: String::new(),
             columns: 68,
             column_layout: ColumnLayout::Auto,
@@ -959,5 +1000,48 @@ monet-seed = "#FF2B7A5B"
             emerald.header.host_background,
             sakura.header.host_background
         );
+    }
+
+    #[test]
+    fn parses_display_styles_and_selects_distinct_glyph_profiles() {
+        use bootvine_screen::screen_settings::font_glyphs::{PowerlineArrow, UnitMarkers};
+        use ratatui_core::symbols::line;
+
+        let default_cfg = FullAndroidConfig::default();
+        assert_eq!(default_cfg.display.style, DisplayStyle::Kmscon);
+
+        let console_cfg = FullAndroidConfig::parse_toml_str("[display]\nstyle = \"console\"\n");
+        assert_eq!(console_cfg.display.style, DisplayStyle::Console);
+
+        let alias_cfg = FullAndroidConfig::parse_toml_str("[display]\nstyle = \"vt\"\n");
+        assert_eq!(alias_cfg.display.style, DisplayStyle::Console);
+
+        let console_glyphs = DisplayStyle::Console.glyphs(true);
+        assert_eq!(console_glyphs.unit_markers, UnitMarkers::Bracketed);
+        assert_eq!(console_glyphs.powerline_arrow, PowerlineArrow::Missing);
+        assert_eq!(console_glyphs.sum_mark, "");
+        assert_eq!(console_glyphs.rule_corner, "─");
+        assert_eq!(console_glyphs.bead, '■');
+        assert_eq!(console_glyphs.waiting_bead, '·');
+        assert_eq!(console_glyphs.stage_done_mark, '■');
+        assert_eq!(
+            (console_glyphs.stage_current, console_glyphs.stage_upcoming),
+            ('◆', '○')
+        );
+        assert_eq!((console_glyphs.done, console_glyphs.failed), ('√', '×'));
+        assert_eq!(console_glyphs.tree, &line::NORMAL);
+
+        let kmscon_glyphs = DisplayStyle::Kmscon.glyphs(true);
+        assert_eq!(
+            kmscon_glyphs.powerline_arrow,
+            PowerlineArrow::Covered('\u{e0b0}')
+        );
+        assert!(matches!(
+            kmscon_glyphs.unit_markers,
+            UnitMarkers::Bare { .. }
+        ));
+        assert_eq!(kmscon_glyphs.bead, '━');
+        assert_eq!(kmscon_glyphs.rule_corner, "╭─");
+        assert_eq!(kmscon_glyphs.sum_mark, "∑ ");
     }
 }

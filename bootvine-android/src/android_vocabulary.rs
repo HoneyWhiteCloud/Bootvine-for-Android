@@ -81,9 +81,7 @@ mod tests {
     #[test]
     fn java_class_names_and_timing_tags_shorten_cleanly() {
         assert_eq!(
-            clean_android_service_label(
-                "com.android.server.am.ActivityManagerService$Lifecycle"
-            ),
+            clean_android_service_label("com.android.server.am.ActivityManagerService$Lifecycle"),
             "ActivityManagerService"
         );
         assert_eq!(

@@ -4,8 +4,9 @@ use std::{
 };
 
 use bootvine_screen::boot_model::{
-    ActiveState, Activity, BootChange, FailureCause, JobKind, JobResult, UnitFacts, UnitKind,
-    UnitTimeouts, boot_origin::BootOrigin,
+    ActiveState, Activity, BootChange, FailureCause, JobKind, JobResult, TransitionTime,
+    UnitDescription, UnitFacts, UnitKind, UnitTimeouts,
+    boot_origin::{BootOrigin, OriginDetail},
 };
 
 use crate::{
@@ -194,7 +195,10 @@ impl AndroidBootSynthesizer {
         boot_id: String,
         min_slow_duration: Duration,
     ) -> Snapshot {
-        let total_dur = self.boot_end.or(self.stage_one_end).unwrap_or(Duration::ZERO);
+        let total_dur = self
+            .boot_end
+            .or(self.stage_one_end)
+            .unwrap_or(Duration::ZERO);
         let total_ms = duration_to_ms(total_dur);
         let stage1_ms = duration_to_ms(self.stage_one_end.unwrap_or(Duration::ZERO));
         #[expect(
@@ -220,10 +224,10 @@ impl AndroidBootSynthesizer {
             boot_id,
             capture_mode,
             host: origin.host.clone(),
-            system: origin
-                .system
-                .clone()
-                .unwrap_or_else(|| "Android".to_owned()),
+            system: match &origin.system {
+                OriginDetail::Known(sys) => sys.clone(),
+                OriginDetail::Unknown => "Android".to_owned(),
+            },
             kernel: origin.kernel.clone(),
             total_ms,
             stage1_ms,
@@ -263,7 +267,7 @@ impl AndroidBootSynthesizer {
                 name: target_name.to_owned(),
                 short_name: target_name.to_owned(),
                 kind: UnitKind::Target,
-                description: Some(description.to_owned()),
+                description: UnitDescription::Text(description.to_owned()),
                 after: previous_targets.clone(),
                 before: Vec::new(),
                 timeouts: UnitTimeouts::default(),
@@ -298,7 +302,10 @@ impl AndroidBootSynthesizer {
                 EARLY_MOUNT_TARGET,
                 Duration::ZERO,
                 at,
-                NodeMeta::new(TimeSource::Kmsg, format!("kmsg: KernelSU driver ({version})")),
+                NodeMeta::new(
+                    TimeSource::Kmsg,
+                    format!("kmsg: KernelSU driver ({version})"),
+                ),
                 TimeConfidence::Synthetic,
             ),
             AndroidEvent::InitStage { at, stage } => {
@@ -418,8 +425,8 @@ impl AndroidBootSynthesizer {
         let job_id = self.allocate_job_id();
         let activity = if activating {
             Activity {
-                state: Some(ActiveState::Activating),
-                inactive_exit: Some(at),
+                state: ActiveState::Activating,
+                inactive_exit: TransitionTime::At(at),
                 ..Activity::default()
             }
         } else {
@@ -452,7 +459,12 @@ impl AndroidBootSynthesizer {
 
     fn attach_dependency(&mut self, waiter: &str, dependency: &str) -> Option<BootChange> {
         let node = self.nodes.get_mut(waiter)?;
-        if !node.facts.after.iter().any(|existing| existing == dependency) {
+        if !node
+            .facts
+            .after
+            .iter()
+            .any(|existing| existing == dependency)
+        {
             node.facts.after.push(dependency.to_owned());
             return Some(BootChange::TrackUnit {
                 facts: node.facts.clone(),
@@ -482,8 +494,8 @@ impl AndroidBootSynthesizer {
             return vec![BootChange::UpdateActivity {
                 unit: unit.to_owned(),
                 activity: Activity {
-                    state: Some(ActiveState::Activating),
-                    inactive_exit: Some(at),
+                    state: ActiveState::Activating,
+                    inactive_exit: TransitionTime::At(at),
                     ..Activity::default()
                 },
             }];
@@ -492,7 +504,11 @@ impl AndroidBootSynthesizer {
             name: unit.to_owned(),
             short_name: short_label.to_owned(),
             kind,
-            description: (kind == UnitKind::Mount).then(|| short_label.to_owned()),
+            description: if kind == UnitKind::Mount {
+                UnitDescription::Text(short_label.to_owned())
+            } else {
+                UnitDescription::Missing
+            },
             after: Vec::new(),
             before: Vec::new(),
             timeouts: UnitTimeouts::default(),
@@ -562,8 +578,12 @@ impl AndroidBootSynthesizer {
             BootChange::UpdateActivity {
                 unit: unit.to_owned(),
                 activity: Activity {
-                    state: Some(state),
-                    active_enter: (result == JobResult::Done).then_some(end_time),
+                    state,
+                    active_enter: if result == JobResult::Done {
+                        TransitionTime::At(end_time)
+                    } else {
+                        TransitionTime::Unreported
+                    },
                     ..Activity::default()
                 },
             },
@@ -605,7 +625,13 @@ impl AndroidBootSynthesizer {
             started_at,
             meta,
         );
-        changes.extend(self.complete_unit_with(unit, JobResult::Done, finished_at, confidence, None));
+        changes.extend(self.complete_unit_with(
+            unit,
+            JobResult::Done,
+            finished_at,
+            confidence,
+            None,
+        ));
         changes
     }
 
@@ -1070,9 +1096,7 @@ impl AndroidBootSynthesizer {
                 at,
                 NodeMeta::new(source, format!("{src_tag}: zygote gc start -> end")),
             )),
-            VendorMilestone::ZygoteGcInitEnd => {
-                Some(self.complete_exact("zygote-gc.service", at))
-            }
+            VendorMilestone::ZygoteGcInitEnd => Some(self.complete_exact("zygote-gc.service", at)),
             _ => None,
         }
     }
@@ -1212,7 +1236,7 @@ impl AndroidBootSynthesizer {
                 name: target_name.to_owned(),
                 short_name: target_name.to_owned(),
                 kind: UnitKind::Target,
-                description: Some(description.to_owned()),
+                description: UnitDescription::Text(description.to_owned()),
                 after: previous_targets.clone(),
                 before: Vec::new(),
                 timeouts: UnitTimeouts::default(),
@@ -1341,7 +1365,10 @@ impl AndroidBootSynthesizer {
             UnitKind::Service,
             parent,
             at,
-            NodeMeta::new(TimeSource::Logcat, format!("logcat: SystemServerTiming {tag}")),
+            NodeMeta::new(
+                TimeSource::Logcat,
+                format!("logcat: SystemServerTiming {tag}"),
+            ),
         ));
         self.open_tid_steps
             .insert(tid, OpenTimingStep { unit_name: unit });
@@ -1499,7 +1526,7 @@ const fn probe_to_time_source(source: ProbeSource) -> TimeSource {
 
 #[cfg(test)]
 mod tests {
-    use bootvine_screen::boot_model::{BootState, Phase, flatten_forest};
+    use bootvine_screen::boot_model::{BootProgress, BootState, Phase, flatten_forest};
 
     use super::*;
     use crate::{
@@ -1618,7 +1645,7 @@ mod tests {
         for change in synth.ingest(boot_done) {
             state.apply(change);
         }
-        assert!(state.is_complete());
+        assert_eq!(state.progress(), BootProgress::Finished);
     }
 
     #[test]
@@ -1661,8 +1688,8 @@ mod tests {
 
         let origin = BootOrigin {
             host: "OnePlus 13 (CPH2653)".to_owned(),
-            system: Some("ColorOS 16".to_owned()),
-            generation: None,
+            system: OriginDetail::Known("ColorOS 16".to_owned()),
+            generation: OriginDetail::Unknown,
             kernel: "Linux 6.6.144-android15".to_owned(),
         };
         let report = synth.build_report(
@@ -1736,7 +1763,7 @@ mod tests {
         }
 
         assert_eq!(state.phase, Phase::Host);
-        assert!(state.is_complete());
+        assert_eq!(state.progress(), BootProgress::Finished);
         assert!(
             state
                 .finished_runs
@@ -1760,7 +1787,7 @@ mod tests {
         for change in synth.ingest(broken) {
             state.apply(change);
         }
-        assert!(state.has_failed("broken_hal.service"));
+        assert!(state.failed.iter().any(|f| f.unit == "broken_hal.service"));
         assert_eq!(state.failed.len(), 1);
     }
 }

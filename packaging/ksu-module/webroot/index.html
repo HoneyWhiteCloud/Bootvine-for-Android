@@ -403,14 +403,15 @@
             <span data-i18n="sim_btn_fade">预览淡出</span>
           </button>
 
-          <!-- @DEMO_START -->
-          <select id="selSimDemoRes" class="md-select tui-sim-demo-select" aria-label="Demo Screen Size">
-            <option value="1080x2376">1080×2376 (Phone)</option>
-            <option value="1440x3168">1440×3168 (QHD+)</option>
-            <option value="1600x2560">1600×2560 (Portrait Tablet)</option>
-            <option value="2560x1600">2560×1600 (Landscape Tablet)</option>
-          </select>
-          <!-- @DEMO_END -->
+          <div class="tui-sim-select-wrap" id="simResDropdown" hidden>
+            <button type="button" class="tui-sim-btn tui-sim-select-btn" id="btnSimRes" aria-haspopup="listbox" aria-expanded="false" aria-label="Device Display Resolution">
+              <span data-sim-res-label>1080×2376</span>
+              <svg class="tui-sim-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+            <div class="md-menu-popover" id="simResMenu" role="listbox" tabindex="-1" hidden></div>
+          </div>
         </div>
 
         <div class="tui-sim-stage" id="tuiSimStage" data-scale="fit" data-orient="portrait">
@@ -463,12 +464,21 @@
           </div>
 
           <div class="md-field">
-            <div class="md-field-head">
-              <label for="cfgColumns" data-i18n="label_columns">终端网格列数（字号缩放）</label>
-              <span class="md-val-badge tabular" id="valColumns">68</span>
-            </div>
-            <input type="range" class="md-slider" id="cfgColumns" min="48" max="116" step="2" value="68" />
-            <p class="md-hint" data-i18n="hint_columns"></p>
+            <label class="md-block-label" for="cfgDisplayStyle" data-i18n="label_display_style">显示排版风格</label>
+            <select id="cfgDisplayStyle" class="md-select">
+              <option value="kmscon" data-i18n="style_kmscon"></option>
+              <option value="console" data-i18n="style_console"></option>
+            </select>
+            <p class="md-hint" data-i18n="hint_display_style"></p>
+          </div>
+
+          <div class="md-field">
+            <label class="md-block-label" for="cfgNerdIcons" data-i18n="label_nerd_icons">图标与符号风格</label>
+            <select id="cfgNerdIcons" class="md-select">
+              <option value="auto" data-i18n="nerd_auto"></option>
+              <option value="always" data-i18n="nerd_always"></option>
+              <option value="never" data-i18n="nerd_never"></option>
+            </select>
           </div>
 
           <div class="md-field">
@@ -482,19 +492,19 @@
 
           <div class="md-field">
             <div class="md-field-head">
+              <label for="cfgColumns" data-i18n="label_columns">终端网格列数（字号缩放）</label>
+              <span class="md-val-badge tabular" id="valColumns">68</span>
+            </div>
+            <input type="range" class="md-slider" id="cfgColumns" min="48" max="116" step="2" value="68" />
+            <p class="md-hint" data-i18n="hint_columns"></p>
+          </div>
+
+          <div class="md-field">
+            <div class="md-field-head">
               <label for="cfgLineHeight" data-i18n="label_line_height">文字行高比例</label>
               <span class="md-val-badge tabular" id="valLineHeight">104%</span>
             </div>
             <input type="range" class="md-slider" id="cfgLineHeight" min="94" max="140" step="2" value="104" />
-          </div>
-
-          <div class="md-field">
-            <label class="md-block-label" for="cfgNerdIcons" data-i18n="label_nerd_icons">图标与符号风格</label>
-            <select id="cfgNerdIcons" class="md-select">
-              <option value="auto" data-i18n="nerd_auto"></option>
-              <option value="always" data-i18n="nerd_always"></option>
-              <option value="never" data-i18n="nerd_never"></option>
-            </select>
           </div>
         </article>
 

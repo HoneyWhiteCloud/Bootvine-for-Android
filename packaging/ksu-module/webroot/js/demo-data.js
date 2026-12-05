@@ -4,11 +4,11 @@
 
   const UI = (window.BootvineUI = window.BootvineUI || {});
 
+  const DEMO_DEVICE_MODES = ["1080x2376", "1440x3168"];
+
   const DEMO_DISPLAY_PRESETS = {
     "1080x2376": "1080x2376 (1440x3168)",
     "1440x3168": "1440x3168",
-    "1600x2560": "1600x2560",
-    "2560x1600": "2560x1600",
   };
 
   function buildDemoMockReport(cfg) {
@@ -24,7 +24,7 @@
     else if (kmsgActive || logcatActive) effectiveTier = "advanced";
 
     const chosenRes = UI.state?.uiPrefs?.simDemoRes || "1080x2376";
-    const displayRes = DEMO_DISPLAY_PRESETS[chosenRes] || chosenRes;
+    const displayRes = DEMO_DISPLAY_PRESETS[chosenRes] || DEMO_DISPLAY_PRESETS["1080x2376"];
 
     return {
       hardware_tier: "full",
@@ -42,6 +42,7 @@
         selinux_mode: "Enforcing",
         root_provider: "KernelSU / BakaSU (35285)",
         display_resolution: displayRes,
+        display_modes: [...DEMO_DEVICE_MODES],
         vendor_probe_id: "phoenix",
         vendor_probe_name: "OPlus Phoenix (/proc/phoenix)",
         printk_devkmsg: "on",
@@ -303,6 +304,7 @@
   }
 
   UI.demo = {
+    DEMO_DEVICE_MODES,
     DEMO_DISPLAY_PRESETS,
     buildDemoMockReport,
     buildDemoBootReport,

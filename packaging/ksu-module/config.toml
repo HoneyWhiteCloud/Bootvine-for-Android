@@ -23,6 +23,7 @@ ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
 
 [display]
 theme = "tokyo-night"
+style = "kmscon"
 columns = 68
 column-layout = "auto"
 pad-top = 0
