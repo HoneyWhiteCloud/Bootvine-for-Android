@@ -83,9 +83,9 @@ git push origin v0.2.5
 本项目上游为 `https://codeberg.org/wvhulle/bootvine.git`。为确保既能持续吸收上游状态机与视图算法改进，又不破坏 Android 端定制能力，遵循以下解耦边界与同步流程：
 
 ### 1. 架构解耦边界
-- **`bootvine-screen/`（上游共享核心层）**：
+- **`bootvine-screen/`（上游共享核心层，已同步至 `v0.2.0`）**：
   - 保持**纯函数与平台无关性**（不引入 Android 路径、`rustix` 系统调用或 `app_process` 逻辑）；
-  - Android 侧针对窄屏手机的增强（如精简双列树布局、`PanelOptions` 子面板显隐控制）统一收敛在 `screen_settings` / `PanelOptions` 可选开关中，默认值尽量贴近上游行为，降低合并冲突面积。
+  - 完整保留上游 `kmscon`（Powerline / Nerd Font）与 `console`（Linux VT 纯 ASCII / Unicode 串珠）两套显示字形风格，Android 侧针对窄屏手机的增强（如精简双列 `TreeColumnMode`、`PanelOptions` 子面板显隐控制）统一收敛在 `screen_settings` / `PanelOptions` 可选开关中，默认值尽量贴近上游行为，降低合并冲突面积。
 - **`bootvine-android/` · `android-surface-host/` · `packaging/ksu-module/`（Android 专属层）**：
   - 100% 独立于上游目录结构，仅通过公开 Rust API 单向调用 `bootvine-screen`，上游同步永远不会波及这些目录。
 

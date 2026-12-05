@@ -9,7 +9,7 @@
 ## 目录
 
 1. [免重打 ZIP 的真机秒级热替换工作流](#一免重打-zip-的真机秒级热替换工作流)
-2. [`bootvine-android` 五种内置运行模式与临时配置覆盖](#二bootvine-android-五种内置运行模式与临时配置覆盖)
+2. [`bootvine-android` 六种内置运行模式与临时配置覆盖](#二bootvine-android-六种内置运行模式与临时配置覆盖)
 3. [采集真机启动快照并在电脑端离线回放（`--root-prefix`）](#三采集真机启动快照并在电脑端离线回放--root-prefix)
 4. [WebUI 调试、远程真机审查与 5 秒超时故障注入](#四webui-调试远程真机审查与-5-秒超时故障注入)
 5. [`SurfaceHost` 原生画布、分辨率与隐藏 API 独立排查](#五surfacehost-原生画布分辨率与隐藏-api-独立排查)
@@ -24,9 +24,9 @@
 模块采用 `skip_mount` 纯免挂载设计，安装过一次基础模块后，日常修改 **WebUI 前端、`SurfaceHost` DEX 或 Rust 二进制** 均**无需重新打包刷入 ZIP，也无需重启手机**，直接通过 `adb` 热推覆盖即可秒级验证：
 
 ```bash
-# 1. 热更新 WebUI 前端（修改 packaging/ksu-module/webroot/* 后，重进管理器 WebUI 立即生效）
+# 1. 热更新 WebUI 前端（包含 css/ 与 js/ 模块化子目录，重进管理器 WebUI 立即生效）
 adb push packaging/ksu-module/webroot/. /data/local/tmp/bv-webroot/
-adb shell su -c "cp -rf /data/local/tmp/bv-webroot/* /data/adb/modules/bootvine/webroot/ && rm -rf /data/local/tmp/bv-webroot"
+adb shell su -c "rm -rf /data/adb/modules/bootvine/webroot/* && cp -rf /data/local/tmp/bv-webroot/* /data/adb/modules/bootvine/webroot/ && rm -rf /data/local/tmp/bv-webroot"
 
 # 2. 热更新 SurfaceHost 画布宿主 JAR
 adb push target/surface-host/bootvine-surface.jar /data/local/tmp/bootvine-surface.jar
@@ -40,9 +40,9 @@ adb shell su -c "/data/adb/modules/bootvine/bin/bootvine-android --mode preview 
 
 ---
 
-## 二、`bootvine-android` 五种内置运行模式与临时配置覆盖
+## 二、`bootvine-android` 六种内置运行模式与临时配置覆盖
 
-守护进程内置 5 种 `--mode` 子模式，并支持通过 `--config` 指定临时配置文件（不污染用户正式 `config.toml`）、通过 `--lang` 强制测试多语言输出：
+守护进程内置 6 种 `--mode` 子模式，并支持通过 `--config` 指定临时配置文件（不污染用户正式 `config.toml`）、通过 `--lang` 强制测试多语言输出：
 
 ```bash
 MODDIR=/data/adb/modules/bootvine
@@ -53,16 +53,19 @@ adb shell su -c "$BIN --mode probe --module-dir $MODDIR --lang zh-CN"
 adb shell su -c "$BIN --mode probe --module-dir $MODDIR --lang zh-TW"
 adb shell su -c "$BIN --mode probe --module-dir $MODDIR --lang en"
 
-# 2. WebUI 消费的结构化 JSON 报告（检查 SDK 溯源 sdk_diagnostics、莫奈种子色 monet_seed、13 项探针）
+# 2. WebUI 消费的结构化 JSON 报告（检查 SDK 溯源 sdk_diagnostics、本机支持分辨率 display_modes、莫奈种子色 monet_seed、13 项探针）
 adb shell su -c "$BIN --mode probe-json --module-dir $MODDIR"
 
-# 3. 纯文本无画布渲染快照（不拉起 SurfaceFlinger，直接在终端打印 68x40 字符树与时间轴，极适合 SSH/ADB 快速看树结构）
+# 3. WebUI 启动报告消费的耗时与节点溯源 JSON（优先读取 /dev/bootvine-report.json，加 --reconstruct 可按当前日志现场重建）
+adb shell su -c "$BIN --mode report-json --module-dir $MODDIR --reconstruct"
+
+# 4. 纯文本无画布渲染快照（不拉起 SurfaceFlinger，直接在终端打印 68x40 字符树与时间轴，极适合 SSH/ADB 快速看树结构）
 adb shell su -c "$BIN --mode dump-text --module-dir $MODDIR"
 
-# 4. 使用临时配置触发全屏预览回放（不改动正式 config.toml）
+# 5. 使用临时配置触发全屏预览回放（不改动正式 config.toml）
 adb shell su -c "cp $MODDIR/config.toml /dev/test-config.toml && sed -i 's/columns = .*/columns = 58/' /dev/test-config.toml && $BIN --mode preview --module-dir $MODDIR --config /dev/test-config.toml"
 
-# 5. 冷启动实时模式（仅由 post-fs-data.sh 在 sys.boot_completed!=1 时拉起）
+# 6. 冷启动实时模式（仅由 post-fs-data.sh 在 sys.boot_completed!=1 时拉起）
 # $BIN --mode live --module-dir $MODDIR
 ```
 
@@ -228,6 +231,7 @@ shellcheck --shell=sh --severity=warning -e SC1091,SC2018,SC2019,SC2034,SC2148,S
   packaging/ksu-module/*.sh packaging/ksu-module/META-INF/com/google/android/update-binary
 
 # 3. WebUI JS 语法与 CI 演示代码剔除演练
+find packaging/ksu-module/webroot -name "*.js" -exec node --check {} +
 TMP_WEB=$(mktemp -d)
 cp -r packaging/ksu-module/webroot/* "$TMP_WEB/"
 python3 ./scripts/strip-webui-demo.py "$TMP_WEB"

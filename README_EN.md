@@ -6,9 +6,9 @@
 
 **Language / 语言**: [简体中文](./README.md) | [繁體中文 (臺灣)](./README_TW.md) | **English**
 
-> Adapted and rewritten for **Android 10–17 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), a structured boot dependency-tree visualizer originally built for Linux (`systemd` / `OpenRC`).
+> Adapted and rewritten for **Android 10–17 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`, with `bootvine-screen` synced to **`v0.2.0`**), featuring multi-vendor event synthesis, 3-tier graceful degradation, a native `SurfaceFlinger` canvas host, and a **5-tab Material Design 3 (Monet Dynamic Color) WebUI**.
 
-Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**.
+Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine—supporting both **`kmscon` (Powerline ribbon · rounded tree · line bars)** and **`console` (plain VT header · `[√]` brackets · `■` bead bars)** styles—with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**, alongside a live **Boot Report & Node Provenance Inspector**, **Proportional Hardware Canvas TUI Simulator**, and **MD3 Save-Path Log Exporter**.
 
 **Documentation**: [English Overview](./docs/STORE.md) · [Docs Index](./docs/README.md) · [Architecture](./docs/ARCHITECTURE.md) · [Compatibility & Kernel Config](./docs/COMPATIBILITY.md) · [Usage, WebUI & Rescue](./docs/USAGE.md) · [Build Guide](./docs/BUILD.md) · [Debugging](./docs/DEBUGGING.md) · [Governance](./docs/GOVERNANCE.md) · [Changelog](./CHANGELOG.md)
 
@@ -18,10 +18,16 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
 
 | Cold-Boot 2-Stage Dependency Tree | MD3 Monet WebUI · Compatibility | MD3 Monet WebUI · Palettes & Layout |
 | :---: | :---: | :---: |
-| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine cold-boot dependency tree canvas" /><br/><sub>Pure-black OLED overlay · Folding Waiting Tree · Slowest-runs Timeline</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 Monet WebUI compatibility dashboard" /><br/><sub>Dark Monet · 3-tier edition evaluation · 13 system &amp; kernel probes</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 Monet WebUI theme and layout configurator" /><br/><sub>Light Monet · Dynamic wallpaper seed + 7 presets · Safe-area insets</sub> |
+| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine cold-boot dependency tree canvas" /><br/><sub>Pure-black OLED overlay · Folding Waiting Tree · Slowest-runs Timeline</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 Monet WebUI compatibility dashboard" /><br/><sub>Dark Monet · 3-tier edition evaluation · 13 system &amp; kernel probes</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 Monet WebUI theme and layout configurator" /><br/><sub>Proportional Canvas TUI Simulator · `kmscon`/`console` styles · Monet + 7 presets</sub> |
 
 <p align="center">
-  <img src="./docs/assets/webui-workbench.png" width="844" alt="Bootvine foldable and tablet wide two-pane workbench" />
+  <img src="./docs/assets/webui-report.png" width="844" alt="Bootvine boot report and node provenance inspector" />
   <br />
-  <sub>Foldable / Tablet Two-Pane Workbench · Floating Capsule Navigation Rail · Full Multi-Column Tree &amp; Proportional Gantt</sub>
+  <sub>Live Boot Report &amp; Node Provenance Inspector · Stage 1/2 Ratio &amp; Milestones · Trusted Slow Tasks &amp; Origin Filtering</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/webui-workbench.png" width="844" alt="Bootvine tablet and foldable wide two-pane workbench" />
+  <br />
+  <sub>Tablet / Foldable Two-Pane Workbench · Landscape Multi-Column Proportional Simulator · `kmscon` / `console` MD3 Style Menu</sub>
 </p>

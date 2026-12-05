@@ -21,7 +21,7 @@
 
 ## 2. 自动评估的三档运行规格（Adaptive Edition Tiers）
 
-`customize.sh` 刷入预检与内置 WebUI 会根据当前设备的内核与系统日志能力自动评估运行档位（亦可在 WebUI 或 `config.toml` 中手动指定 `edition-mode`）：
+`customize.sh` 刷入预检与内置 WebUI 会根据当前设备的内核与系统日志能力自动评估运行档位（亦可在 WebUI 或 `config.toml` 中手动指定 `edition-mode`）；三种运行规格均支持切换 `[display] style = "kmscon" | "console"` 双套显示风格，并在每次冷启动或预览结束时于内存 `/dev/bootvine-report.json` 记录本次启动耗时与节点溯源快照：
 
 | 运行版本 | 判定条件 | 画面与功能表现 |
 | :--- | :--- | :--- |

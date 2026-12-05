@@ -11,13 +11,16 @@ Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or
 
 ## Key Features
 
-- **Structured Two-Stage Boot Visualization**:
-  - Displays a Powerline device/OS/kernel header, **Stage 1 (`Native Init`)** and **Stage 2 (`Android Framework BootPhases`)** milestones, a live directed dependency tree, startup failure diagnostics, and a slowest-task timeline.
+- **Structured Two-Stage Boot Visualization & Dual Display Styles (`bootvine-screen v0.2.0`)**:
+  - Displays a top device/OS/kernel header, **Stage 1 (`Native Init`)** and **Stage 2 (`Android Framework BootPhases`)** milestones, a live directed dependency tree, startup failure diagnostics, and a slowest-task timeline.
+  - **Dual Upstream Display Styles (`[display] style`)**: Switch freely between **`kmscon` Rich Style** (Powerline ribbons, rounded tree connectors, crisp line bars) and classic **`console` VT Style** (plain text rules, `[√]` bracket status marks, `■` block bead bars).
   - **Portrait Phone & Foldable Adaptation**: Automatically selects a compact 2-column tree layout (`Service Tree + Elapsed Timer`, default `68` columns) on candybar phones so service names are never crushed, while unlocking full multi-column tables on unfolded foldables and tablets (`>= 92` columns).
-- **Material Design 3 (Monet) WebUI & Localization**:
-  - Open **WebUI** directly inside **KernelSU Manager** (or APatch / MMRL / KsuWebUIStandalone) with automatic Material You wallpaper color extraction, light/dark themes, and built-in localization (**English**, **Simplified Chinese**, and **Traditional Chinese**).
-  - **Compatibility Dashboard**: Inspects **Active Runtime Edition vs. Max Hardware Capability (`Full` / `Advanced` / `Basic`)**, 13 itemized System / Kernel / Vendor probe checks, native display canvas resolution, and one-tap diagnostic report export.
-  - **Visual Configurator & Instant Replay**: Tune 7 built-in truecolor palettes with a live mini preview, grid columns, camera-cutout safe insets, backdrop opacity, exit fade duration, FPS cap, replay speed, per-source toggles, and RAM-only `/dev/bootvine.log` diagnostics—plus one-tap full-screen preview without rebooting.
+- **5-Tab Material Design 3 (Monet) WebUI & Localization**:
+  - Open **WebUI** directly inside **KernelSU Manager** (or APatch / MMRL / KsuWebUIStandalone) with a floating capsule navigation dock, automatic Material You wallpaper color extraction, light/dark themes, unified MD3 Exposed Dropdown Menus, and built-in localization (**English**, **Simplified Chinese**, and **Traditional Chinese**).
+  - **Live Boot Report & Node Provenance Inspector**: Summarizes total boot duration, Stage 1 / Stage 2 breakdowns, slowest-task rankings, and searchable dependency tree nodes powered by RAM-only `/dev/bootvine-report.json`, with a per-node modal revealing exact timestamps, confidence level (`Exact` / `Derived` / `Estimated`), and raw log evidence.
+  - **Compatibility Dashboard**: Inspects **Active Runtime Edition vs. Max Hardware Capability (`Full` / `Advanced` / `Basic`)**, 13 itemized System / Kernel / Vendor probe checks, native display canvas resolution, and one-tap report copying.
+  - **Proportional Hardware Canvas TUI Simulator & Visual Configurator**: Real-time mini TUI preview matching your device's exact aspect ratio and panel-supported `display_modes` resolutions (with portrait/landscape & fit/fill modes, dynamic `monet` + 7 built-in truecolor palettes, grid columns, safe-area insets, backdrop opacity, and cosine exit fade preview).
+  - **RAM-Only Diagnostics & MD3 Save-Path Exporter**: View `/dev/bootvine.log` and live `config.toml` output, export full diagnostic logs via a built-in MD3 folder picker (compatible with Android 16+ WebViews), and trigger full-screen previews without rebooting.
 - **Multi-Vendor Stage Probes & 3-Tier Graceful Degradation**:
   - Native support for **OnePlus / OPPO / Realme `/proc/phoenix`**, **MediaTek / Xiaomi / Redmi / vivo / Honor `/proc/bootprof`**, **Qualcomm `/sys/kernel/boot_kpi/kpi_values`**, and universal **AOSP `events` buffer `boot_progress_*` milestones**.
   - Gracefully adapts from **Full Edition** to **Advanced Edition** or **Basic Edition** even on stripped kernels with `CONFIG_PRINTK` disabled and `logd` removed.
@@ -74,8 +77,8 @@ CONFIG_KALLSYMS=y
    - On a **fresh install**, press **[Volume +] within 30 seconds** to confirm installation (**[Volume -]** cancels; devices without physical volume keys proceed automatically).
 2. **Seamless Upgrades**:
    - When upgrading an existing Bootvine installation, the installer **skips the Volume-key prompt** and **automatically preserves your existing `/data/adb/modules/bootvine/config.toml`**.
-3. **Configuration & Live Preview**:
-   - Tap **WebUI** on the module card in KernelSU Manager to customize palettes, layout columns, safe-area insets, and probe toggles, or tap **Action** / **Preview** to replay the recorded boot timeline without rebooting.
+3. **Configuration, Boot Report & Live Preview**:
+   - Tap **WebUI** on the module card in KernelSU Manager to inspect boot timings and node provenance, preview palettes and `kmscon` / `console` styles on the proportional hardware canvas simulator, export diagnostics via the MD3 save-path picker, or tap **Action** / **Preview** to replay the recorded boot timeline without rebooting.
 
 ---
 
