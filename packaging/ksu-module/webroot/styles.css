@@ -1006,6 +1006,102 @@ p {
   cursor: pointer;
 }
 
+.md-slider-wrap {
+  position: relative;
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.md-slider-wrap.dragging {
+  cursor: grabbing;
+}
+
+.md-slider-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.md-slider-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background-color: var(--md-sys-color-surface-container-highest);
+  pointer-events: none;
+}
+
+.md-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--slider-pct, 0%);
+  border-radius: var(--shape-full);
+  background-color: var(--md-sys-color-primary);
+}
+
+.md-slider-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--slider-pct, 0%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: var(--md-sys-color-primary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: grab;
+  transition:
+    transform 120ms var(--ease-standard),
+    box-shadow 120ms var(--ease-standard);
+}
+
+.md-slider-thumb::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+@media (hover: hover) {
+  .md-slider-thumb:hover {
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.32),
+      0 0 0 8px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
+  }
+}
+
+.md-slider-native:focus-visible ~ .md-slider-track .md-slider-thumb {
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.32),
+    0 0 0 8px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+}
+
+.md-slider-wrap.dragging .md-slider-thumb {
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.12);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
+}
+
 .md-input {
   width: 100%;
   min-height: 46px;
@@ -1457,7 +1553,7 @@ p {
 .md-save-dock-inner {
   max-width: 692px;
   margin: 0 auto;
-  padding: 10px 12px 10px 18px;
+  padding: 8px 10px 8px 16px;
   border-radius: var(--shape-full);
   background-color: var(--md-sys-color-surface-container-highest);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -1465,13 +1561,35 @@ p {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .save-label {
-  font-size: 13px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  line-height: 1.35;
   font-weight: 500;
   color: var(--md-sys-color-on-surface);
+}
+
+.save-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.save-dock-actions .md-btn {
+  min-height: 38px;
+  padding: 0 13px;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.save-dock-actions .md-icon {
+  width: 16px;
+  height: 16px;
 }
 
 /* MD3 Save-Path Picker Modal */

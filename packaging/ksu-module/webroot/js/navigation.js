@@ -902,6 +902,192 @@
     syncMd3Selects();
   }
 
+  const md3SliderRecords = [];
+
+  function syncOneMd3Slider(rec) {
+    const { input, wrap } = rec;
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const val = Number(input.value);
+    const lo = Number.isFinite(min) ? min : 0;
+    const hi = Number.isFinite(max) ? max : 100;
+    const cur = Number.isFinite(val) ? val : lo;
+    const ratio = hi > lo ? Math.max(0, Math.min(1, (cur - lo) / (hi - lo))) : 0;
+    wrap.style.setProperty("--slider-pct", `${(ratio * 100).toFixed(3)}%`);
+    wrap.classList.toggle("disabled", Boolean(input.disabled));
+  }
+
+  function syncMd3Sliders() {
+    for (const rec of md3SliderRecords) {
+      syncOneMd3Slider(rec);
+    }
+  }
+
+  function snapSliderValue(input, ratio) {
+    const minVal = Number(input.min);
+    const maxVal = Number(input.max);
+    const lo = Number.isFinite(minVal) ? minVal : 0;
+    const hi = Number.isFinite(maxVal) ? maxVal : 100;
+    const clampedRatio = Math.max(0, Math.min(1, ratio));
+    const raw = lo + clampedRatio * (hi - lo);
+    const stepAttr = input.getAttribute("step");
+    if (stepAttr === "any") {
+      return Math.max(lo, Math.min(hi, raw));
+    }
+    const stepStr = stepAttr || "1";
+    const step = Number(stepStr);
+    const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
+    const stepped = Number.isFinite(step) && step > 0 ? lo + Math.round((raw - lo) / step) * step : raw;
+    return Math.max(lo, Math.min(hi, Number(stepped.toFixed(decimals))));
+  }
+
+  function bindMd3Sliders() {
+    document.querySelectorAll("input.md-slider").forEach((input) => {
+      if (input.dataset.md3SliderBound === "1") return;
+      input.dataset.md3SliderBound = "1";
+
+      const wrap = document.createElement("div");
+      wrap.className = "md-slider-wrap";
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      input.classList.add("md-slider-native");
+
+      const trackEl = document.createElement("div");
+      trackEl.className = "md-slider-track";
+      trackEl.setAttribute("aria-hidden", "true");
+
+      const fillEl = document.createElement("div");
+      fillEl.className = "md-slider-fill";
+
+      const thumbEl = document.createElement("div");
+      thumbEl.className = "md-slider-thumb";
+
+      trackEl.appendChild(fillEl);
+      trackEl.appendChild(thumbEl);
+      wrap.appendChild(trackEl);
+
+      const rec = { input, wrap, trackEl, fillEl, thumbEl };
+      md3SliderRecords.push(rec);
+
+      input.addEventListener("input", () => syncOneMd3Slider(rec));
+      input.addEventListener("change", () => syncOneMd3Slider(rec));
+
+      wrap.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || !e.isPrimary || input.disabled) return;
+        const trackRect = trackEl.getBoundingClientRect();
+        if (trackRect.width <= 0) return;
+
+        const minVal = Number(input.min);
+        const maxVal = Number(input.max);
+        const lo = Number.isFinite(minVal) ? minVal : 0;
+        const hi = Number.isFinite(maxVal) ? maxVal : 100;
+        const curVal = Number(input.value);
+        const curRatio = hi > lo ? Math.max(0, Math.min(1, (curVal - lo) / (hi - lo))) : 0;
+        const thumbCenterX = trackRect.left + curRatio * trackRect.width;
+        const grabRadius = e.pointerType === "mouse" ? 20 : 28;
+
+        if (Math.abs(e.clientX - thumbCenterX) > grabRadius) {
+          return;
+        }
+
+        if (e.pointerType === "mouse") {
+          e.preventDefault();
+          input.focus({ preventScroll: true });
+        }
+
+        const pointerId = e.pointerId;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const grabOffset = e.clientX - thumbCenterX;
+        const initialValue = input.value;
+        let dragging = false;
+        let captured = false;
+
+        const cleanup = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onCancel);
+          delete input.dataset.dragging;
+          wrap.classList.remove("dragging");
+          if (captured) {
+            try {
+              if (wrap.hasPointerCapture && wrap.hasPointerCapture(pointerId)) {
+                wrap.releasePointerCapture(pointerId);
+              }
+            } catch (_) {}
+            captured = false;
+          }
+        };
+
+        const onMove = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+
+          if (!dragging) {
+            if (ev.pointerType !== "mouse") {
+              if (Math.abs(dy) > 7 && Math.abs(dy) > Math.abs(dx)) {
+                cleanup();
+                return;
+              }
+              if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(dy) * 1.15) {
+                return;
+              }
+            } else if (Math.abs(dx) < 2) {
+              return;
+            }
+
+            dragging = true;
+            input.dataset.dragging = "1";
+            wrap.classList.add("dragging");
+            try {
+              wrap.setPointerCapture(pointerId);
+              captured = true;
+            } catch (_) {}
+          }
+
+          const rect = trackEl.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const clampedX = Math.max(rect.left, Math.min(rect.right, ev.clientX - grabOffset));
+          const nextRatio = (clampedX - rect.left) / rect.width;
+          const nextVal = snapSliderValue(input, nextRatio);
+          const prev = input.value;
+          input.value = String(nextVal);
+          if (input.value !== prev) {
+            syncOneMd3Slider(rec);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        };
+
+        const onUp = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const wasDragging = dragging;
+          cleanup();
+          if (wasDragging && input.value !== initialValue) {
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        };
+
+        const onCancel = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const wasDragging = dragging;
+          cleanup();
+          if (wasDragging && input.value !== initialValue) {
+            input.value = initialValue;
+            syncOneMd3Slider(rec);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+      });
+    });
+
+    syncMd3Sliders();
+  }
+
   UI.nav = {
     bindTabNavigation,
     setupEdgeToEdgeInsets,
@@ -909,6 +1095,8 @@
     revealStartupTimeoutPanel,
     bindMd3Selects,
     syncMd3Selects,
+    bindMd3Sliders,
+    syncMd3Sliders,
     closeAllMd3Menus,
   };
 })();

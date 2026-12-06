@@ -13,8 +13,8 @@
 - **五大功能分栏 Material Design 3 Expressive 莫奈 WebUI + 多语言（i18n）**：
   - 在 KernelSU / BakaSU / SukiSU / APatch / MMRL 管理器中直接打开模块 **WebUI**，采用 **悬浮胶囊导航栏（Floating Capsule Dock）** 与零重排 `100dvh` 独立滚动工作台（宽屏/折叠屏自动切换左侧悬浮 `NavigationRail` + 双栏等高工作台与双向平滑粘性滚动）；
   - **启动报告与节点耗时溯源（默认首屏）**：自动读取内存快照 `/dev/bootvine-report.json`（或在缺失时由 `--mode report-json --reconstruct` 实时从日志重构），汇总开机总耗时、双阶段耗时拆分与最慢任务排行；支持按关键词/阶段搜索过滤服务节点，点击任意节点可弹出 **时间来源与置信度溯源抽屉**（Exact / Derived / Estimated 与原始日志行）；
-  - **真机比例硬件画布实时模拟器（Canvas TUI Simulator）**：在 WebUI「画布主题」页直接按真实设备宽高比渲染整屏 TUI 效果（随参数、配色、`kmscon`/`console` 风格与安全边距高亮实时重绘）；自动过滤并**仅列出当前设备支持的同比例分辨率档位**（`display_modes`），支持跟随真机 / 竖屏 / 横屏切换、`等比适配 / 铺满宽度` 模式（横屏双栏支持双向平滑粘性跟随滑动）以及余弦淡出动画预览；
-  - **全站统一的 MD3 Exposed Dropdown Menu 与动态配色**：自动接入管理器动态色板或提取当前 Android 系统壁纸主色生成全套 **MD3 莫奈（Monet）深浅色调**，所有下拉选择框统一使用带主/副双行说明与视口自动翻转的 MD3 弹出菜单；开机画布 `theme = "monet"` 同步从 `settings_secure.xml`（兼容明文 XML 与 Android 12+ `ABX0`）读取壁纸种子色，内置 **7 套经典真彩预设**（`Tokyo Night`、`Catppuccin`、`Gruvbox`、`Nord`、`OLED Mono`、`Phosphor`、`Amber CRT`）与简/繁/英完整 i18n；
+  - **真机比例硬件画布实时模拟器（Canvas TUI Simulator）**：在 WebUI「画布主题」页直接按真实设备宽高比渲染整屏 TUI 效果（随参数、配色、`kmscon`/`console` 风格与安全边距高亮实时重绘）；自动过滤并**仅列出当前设备支持的同比例分辨率档位**（`display_modes`），支持跟随真机 / 竖屏 / 横屏切换、`等比适配 / 铺满宽度` 模式（横屏双栏支持双向平滑粘性跟随滑动）以及余弦淡出动画预览（淡出背景优先自动读取 Android 锁屏壁纸，不可用或动态壁纸时默认回退透明棋盘格）；
+  - **全站统一的 MD3 Exposed Dropdown Menu、防误触滑块与动态配色**：自动接入管理器动态色板或提取当前 Android 系统壁纸主色生成全套 **MD3 莫奈（Monet）深浅色调**，所有下拉选择框统一使用带主/副双行说明与视口自动翻转的 MD3 弹出菜单，所有数值滑块采用圆点拖动防误触机制（点击滑块条不跳变、竖向滑屏不冲突）并配合底部悬浮 **撤销 / 保存** 配置条；开机画布 `theme = "monet"` 同步从 `settings_secure.xml`（兼容明文 XML 与 Android 12+ `ABX0`）读取壁纸种子色，内置 **7 套经典真彩预设**（`Tokyo Night`、`Catppuccin`、`Gruvbox`、`Nord`、`OLED Mono`、`Phosphor`、`Amber CRT`）与简/繁/英完整 i18n；
   - **兼容性看板、全参数调优与 MD3 路径选择器导出**：直观展示 **实际生效运行规格 vs 硬件最高支持规格（完整版 / 进阶版 / 基础版）** 与 13 项探针状态，支持一键复制测试报告、查看 `/dev/bootvine.log` 并通过内置 **MD3 目录保存选择器**（规避 Android 16 WebView `AbortError`）一键导出完整诊断日志。
 - **安装前期特性预检、语言自适应与无感覆盖升级**：
   - 刷入模块释放文件前自动识别手机系统语言（简中 / 繁中 / 英文），以适配窄屏终端的单列格式扫描 CPU 架构、多源 Android SDK（防御 `getprop` 隐私伪装）、屏幕分辨率、内核特性与机型探针，给出 **【完整版】/【进阶版】/【基础版】** 评估结论；

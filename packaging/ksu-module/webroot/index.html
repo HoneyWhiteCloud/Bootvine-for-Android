@@ -416,7 +416,7 @@
 
         <div class="tui-sim-stage" id="tuiSimStage" data-scale="fit" data-orient="portrait">
           <div class="tui-sim-bezel" id="tuiSimBezel">
-            <div class="tui-sim-backdrop" aria-hidden="true"></div>
+            <div class="tui-sim-backdrop" id="tuiSimBackdrop" aria-hidden="true"></div>
             <canvas id="tuiSimCanvas" aria-label="Bootvine Live TUI Simulator"></canvas>
           </div>
         </div>
@@ -775,12 +775,21 @@
   <div class="md-save-dock" id="saveBar">
     <div class="md-save-dock-inner">
       <span class="save-label" data-i18n="save_prompt">参数已修改，点击保存立即生效</span>
-      <button type="button" class="md-btn md-btn-filled" id="btnSaveConfig">
-        <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M20 6 9 17l-5-5" />
-        </svg>
-        <span data-i18n="btn_save">保存配置</span>
-      </button>
+      <div class="save-dock-actions">
+        <button type="button" class="md-btn md-btn-tonal md-btn-compact" id="btnUndoConfig">
+          <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 14 4 9l5-5" />
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+          </svg>
+          <span data-i18n="btn_undo">撤销</span>
+        </button>
+        <button type="button" class="md-btn md-btn-filled md-btn-compact" id="btnSaveConfig">
+          <svg class="md-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 6 9 17l-5-5" />
+          </svg>
+          <span data-i18n="btn_save">保存</span>
+        </button>
+      </div>
     </div>
   </div>
 

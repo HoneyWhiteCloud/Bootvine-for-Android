@@ -75,15 +75,24 @@
     };
   }
 
+  const initialUiPrefs = loadUiPrefs();
+
   const state = {
     isNativeBridge: false,
     currentReport: null,
     currentBootReport: null,
     config: { ...DEFAULT_CONFIG },
+    savedConfig: {
+      ...DEFAULT_CONFIG,
+      extra_daemons: [],
+      ignored_failures: [...DEFAULT_CONFIG.ignored_failures],
+    },
+    savedSeedSource: initialUiPrefs.seedSource,
+    undoStack: [],
     isDirty: false,
     hostMonetTokens: null,
     wallpaperSeedHex: "#4f63ac",
-    uiPrefs: loadUiPrefs(),
+    uiPrefs: initialUiPrefs,
     startupDiag: {
       startedAtIso: new Date().toISOString(),
       startedAtPerf: typeof performance !== "undefined" ? performance.now() : Date.now(),

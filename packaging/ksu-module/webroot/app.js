@@ -285,8 +285,103 @@
 
     refreshDynamicValueLabels();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+    if (nav && typeof nav.syncMd3Sliders === "function") nav.syncMd3Sliders();
     sim.sync();
     refreshTomlPreview();
+  }
+
+  let activeEditSession = null;
+
+  function cloneConfig(cfg) {
+    const src = cfg || {};
+    return {
+      ...DEFAULT_CONFIG,
+      ...src,
+      extra_daemons: Array.isArray(src.extra_daemons) ? [...src.extra_daemons] : [],
+      ignored_failures: Array.isArray(src.ignored_failures)
+        ? [...src.ignored_failures]
+        : [...DEFAULT_CONFIG.ignored_failures],
+    };
+  }
+
+  function configsEqual(a, b) {
+    if (!a || !b) return false;
+    const fallbackHex = theme.resolveCanvasMonetSeedHex();
+    return (
+      serializeConfigToToml(a, a.monet_seed || fallbackHex) ===
+      serializeConfigToToml(b, b.monet_seed || fallbackHex)
+    );
+  }
+
+  function clearActiveEditSession() {
+    if (activeEditSession && activeEditSession.timer) {
+      clearTimeout(activeEditSession.timer);
+    }
+    activeEditSession = null;
+  }
+
+  function commitSavedBaseline() {
+    state.savedConfig = cloneConfig(state.config);
+    state.savedSeedSource = state.uiPrefs.seedSource;
+    state.undoStack = [];
+    clearActiveEditSession();
+    markDirty(false);
+  }
+
+  function syncDirtyAndUndo(prevSnapshot, sessionKey, isContinuous) {
+    if (!configsEqual(prevSnapshot.config, state.config)) {
+      if (!activeEditSession || activeEditSession.key !== sessionKey) {
+        state.undoStack.push(prevSnapshot);
+        if (state.undoStack.length > 50) {
+          state.undoStack.shift();
+        }
+      }
+      while (
+        state.undoStack.length > 0 &&
+        configsEqual(state.config, state.undoStack[state.undoStack.length - 1].config)
+      ) {
+        state.undoStack.pop();
+      }
+      if (isContinuous) {
+        clearActiveEditSession();
+        activeEditSession = {
+          key: sessionKey,
+          timer: setTimeout(clearActiveEditSession, 900),
+        };
+      } else {
+        clearActiveEditSession();
+      }
+    } else if (!isContinuous) {
+      clearActiveEditSession();
+    }
+
+    const dirty = !configsEqual(state.config, state.savedConfig);
+    if (!dirty) {
+      state.undoStack = [];
+      clearActiveEditSession();
+    }
+    markDirty(dirty);
+  }
+
+  function undoConfigChanges() {
+    if (!state.isDirty) return;
+    clearActiveEditSession();
+    const snap = state.undoStack.pop() || {
+      config: state.savedConfig,
+      seedSource: state.savedSeedSource,
+    };
+    if (snap.seedSource && snap.seedSource !== state.uiPrefs.seedSource) {
+      state.uiPrefs.seedSource = snap.seedSource;
+      saveUiPrefs();
+      theme.applyMd3DynamicTheme();
+    }
+    populateControlsFromConfig(snap.config);
+    const stillDirty = !configsEqual(state.config, state.savedConfig);
+    if (!stillDirty) {
+      state.undoStack = [];
+    }
+    markDirty(stillDirty);
+    showToast(t("toast_undone"));
   }
 
   function parseCommaList(raw) {
@@ -297,6 +392,10 @@
   }
 
   function collectConfigFromControls(event) {
+    const prevSnapshot = {
+      config: cloneConfig(state.config),
+      seedSource: state.uiPrefs.seedSource,
+    };
     const c = state.config;
     c.columns = Number(document.getElementById("cfgColumns").value) || 68;
     c.column_layout = document.getElementById("cfgColumnLayout").value || "auto";
@@ -338,18 +437,21 @@
 
     refreshDynamicValueLabels();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
-    const targetId = event?.target?.id || "";
+    const targetId = event?.target?.id || "ctrl";
     if (targetId === "cfgPadTop" || targetId === "cfgPadBottom" || targetId === "cfgPadX") {
       sim.setMarginHighlight(1200);
     } else {
       sim.sync();
     }
     refreshTomlPreview();
-    markDirty(true);
+    syncDirtyAndUndo(prevSnapshot, `ctrl:${targetId}`, event?.type === "input");
   }
 
   function refreshTomlPreview() {
-    document.getElementById("tomlPreviewBox").textContent = serializeConfigToToml(state.config);
+    document.getElementById("tomlPreviewBox").textContent = serializeConfigToToml(
+      state.config,
+      theme.resolveCanvasMonetSeedHex()
+    );
   }
 
   function markDirty(dirty) {
@@ -364,7 +466,10 @@
         const banner = document.getElementById("demoBanner");
         if (banner) banner.classList.remove("hidden");
         const mock = UI.demo.buildDemoMockReport(state.config);
-        if (!preserveUnsaved) populateControlsFromConfig(mock.config);
+        if (!preserveUnsaved) {
+          populateControlsFromConfig(mock.config);
+          commitSavedBaseline();
+        }
         renderCompatReport(mock);
         await bootReport.loadBootReport();
         document.getElementById("bootLogBox").textContent =
@@ -395,7 +500,7 @@
       state.currentReport = parsed;
       if (!preserveUnsaved && parsed.config) {
         populateControlsFromConfig(parsed.config);
-        markDirty(false);
+        commitSavedBaseline();
       }
       if (state.uiPrefs.lang === "auto") {
         applyStaticTranslations();
@@ -416,12 +521,12 @@
   }
 
   async function saveConfig() {
-    const tomlText = serializeConfigToToml(state.config);
+    const tomlText = serializeConfigToToml(state.config, theme.resolveCanvasMonetSeedHex());
     if (!state.isNativeBridge) {
       /* @DEMO_START */
       if (ENABLE_BROWSER_DEMO && UI.demo) {
         renderCompatReport(UI.demo.buildDemoMockReport(state.config));
-        markDirty(false);
+        commitSavedBaseline();
         showToast(t("toast_saved"));
       }
       /* @DEMO_END */
@@ -438,7 +543,7 @@
 
     const res = await execRootWithTimeout(cmd, 5000);
     if (res.errno === 0) {
-      markDirty(false);
+      commitSavedBaseline();
       const parsed = parseJsonFromStdout(res.stdout);
       if (parsed) renderCompatReport(parsed);
       showToast(t("toast_saved"));
@@ -544,6 +649,7 @@
       applyStaticTranslations();
     });
     nav.bindMd3Selects();
+    nav.bindMd3Sliders();
 
     document.querySelectorAll("#colorModeSeg .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -555,19 +661,35 @@
 
     document.querySelectorAll(".seed-dot").forEach((dot) => {
       dot.addEventListener("click", () => {
+        const prevSnapshot = {
+          config: cloneConfig(state.config),
+          seedSource: state.uiPrefs.seedSource,
+        };
         state.uiPrefs.seedSource = dot.dataset.seed;
         saveUiPrefs();
         theme.applyMd3DynamicTheme();
-        if (state.config.theme === "monet") markDirty(true);
+        if (state.config.theme === "monet") {
+          state.config.monet_seed = theme.resolveCanvasMonetSeedHex();
+          refreshTomlPreview();
+          syncDirtyAndUndo(prevSnapshot, "seed:monet", false);
+        }
       });
     });
 
     const picker = document.getElementById("customSeedPicker");
     picker.addEventListener("input", () => {
+      const prevSnapshot = {
+        config: cloneConfig(state.config),
+        seedSource: state.uiPrefs.seedSource,
+      };
       state.uiPrefs.seedSource = picker.value;
       saveUiPrefs();
       theme.applyMd3DynamicTheme();
-      if (state.config.theme === "monet") markDirty(true);
+      if (state.config.theme === "monet") {
+        state.config.monet_seed = theme.resolveCanvasMonetSeedHex();
+        refreshTomlPreview();
+        syncDirtyAndUndo(prevSnapshot, "seed:monet", true);
+      }
     });
 
     if (window.matchMedia) {
@@ -583,12 +705,16 @@
 
     document.querySelectorAll(".md-filter-chip[data-theme]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const prevSnapshot = {
+          config: cloneConfig(state.config),
+          seedSource: state.uiPrefs.seedSource,
+        };
         state.config.theme = btn.dataset.theme;
         state.config.monet_seed =
           state.config.theme === "monet" ? theme.resolveCanvasMonetSeedHex() : "";
         sim.sync();
         refreshTomlPreview();
-        markDirty(true);
+        syncDirtyAndUndo(prevSnapshot, "theme", false);
       });
     });
 
@@ -607,10 +733,12 @@
       el.addEventListener("change", collectConfigFromControls);
     }
 
+    document.getElementById("btnUndoConfig").addEventListener("click", undoConfigChanges);
     document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
     document.getElementById("btnTopPreview").addEventListener("click", triggerLivePreview);
     document.getElementById("btnRescanCompat").addEventListener("click", async () => {
       showToast(t("toast_rescan"));
+      sim.probeLockscreenWallpaper();
       await loadProbeAndConfig(state.isDirty);
     });
     document.getElementById("btnCopyReport").addEventListener("click", copyFeedbackReport);
@@ -623,8 +751,12 @@
       }
     });
     document.getElementById("btnResetDefaults").addEventListener("click", () => {
+      const prevSnapshot = {
+        config: cloneConfig(state.config),
+        seedSource: state.uiPrefs.seedSource,
+      };
       populateControlsFromConfig(DEFAULT_CONFIG);
-      markDirty(true);
+      syncDirtyAndUndo(prevSnapshot, "reset", false);
       showToast(t("toast_reset"));
     });
   }
@@ -679,6 +811,7 @@
       await Promise.race([theme.probeAndroidWallpaperSeed(), sleepMs(600)]);
     }
     theme.applyMd3DynamicTheme();
+    sim.probeLockscreenWallpaper();
 
     while (!state.startupDiag.ready) {
       const ok = await loadProbeAndConfig(false, { silentError: true });
@@ -700,7 +833,7 @@
     bindUi();
     applyStaticTranslations();
     populateControlsFromConfig(DEFAULT_CONFIG);
-    markDirty(false);
+    commitSavedBaseline();
     theme.applyMd3DynamicTheme();
 
     runStartupSequence();

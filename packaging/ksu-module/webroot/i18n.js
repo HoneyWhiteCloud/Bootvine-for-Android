@@ -157,9 +157,11 @@
       card_toml: "当前生成的 config.toml",
       btn_reset: "恢复默认",
       save_prompt: "参数已修改，点击保存立即生效",
-      btn_save: "保存配置",
+      btn_save: "保存",
+      btn_undo: "撤销",
 
       toast_saved: "配置已保存并立即生效",
+      toast_undone: "已撤销未保存的修改",
       toast_save_err: "保存失败: {err}",
       toast_preview: "正在拉起全屏预览画布...",
       /* @DEMO_START */
@@ -431,9 +433,11 @@
       card_toml: "目前產生的 config.toml",
       btn_reset: "恢復預設",
       save_prompt: "參數已修改，點擊儲存立即生效",
-      btn_save: "儲存設定",
+      btn_save: "儲存",
+      btn_undo: "撤銷",
 
       toast_saved: "設定已儲存並立即生效",
+      toast_undone: "已撤銷未儲存的修改",
       toast_save_err: "儲存失敗: {err}",
       toast_preview: "正在啟動全螢幕預覽畫布...",
       /* @DEMO_START */
@@ -706,8 +710,10 @@
       btn_reset: "Reset Defaults",
       save_prompt: "Unsaved changes ready to apply",
       btn_save: "Save",
+      btn_undo: "Undo",
 
       toast_saved: "Configuration saved and applied",
+      toast_undone: "Unsaved changes reverted",
       toast_save_err: "Save failed: {err}",
       toast_preview: "Launching full-screen boot preview...",
       /* @DEMO_START */

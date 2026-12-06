@@ -115,24 +115,18 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  background-color: #0d111a;
-  background-image:
-    radial-gradient(circle at 50% 45%, rgba(122, 162, 247, 0.24), transparent 52%),
-    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-  background-size: 100% 100%, 16px 16px, 16px 16px;
-  display: grid;
-  place-items: center;
+  background-color: #161922;
+  background-image: repeating-conic-gradient(#222735 0% 25%, #161922 0% 50%);
+  background-position: 0 0;
+  background-size: 16px 16px;
   pointer-events: none;
 }
 
-.tui-sim-backdrop::after {
-  content: "";
-  width: 28%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  border: 2px solid rgba(187, 154, 247, 0.36);
-  box-shadow: 0 0 22px rgba(122, 162, 247, 0.28);
+.tui-sim-backdrop.has-wallpaper {
+  background-color: #0b0e14;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
 }
 
 #tuiSimCanvas {
