@@ -145,6 +145,7 @@ struct UnitRecord {
     facts: UnitFacts,
     activity: Activity,
     progress: Progress,
+    last_job_kind: Option<JobKind>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,6 +249,7 @@ pub struct BootState {
     pub finished_stages: Vec<FinishedStage>,
     pub finished_runs: Vec<FinishedRun>,
     pub handoff: DisplayHandoff,
+    handoff_started: bool,
     pub run_ending: RunEnding,
     pub milestone_targets: Vec<String>,
     pub shutdown_successor: String,

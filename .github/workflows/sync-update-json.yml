@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           fetch-depth: 0
@@ -47,14 +47,23 @@ jobs:
           import zipfile
 
           repo = os.environ["REPO"]
-          try:
-              raw = subprocess.check_output(
-                  ["gh", "api", f"repos/{repo}/releases/latest"],
-                  text=True,
+          proc = subprocess.run(
+              ["gh", "api", f"repos/{repo}/releases/latest"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              stderr = (proc.stderr or "").strip()
+              if "HTTP 404" in stderr or "Not Found" in stderr:
+                  print(f"No published stable release found yet ({stderr}); skipping.")
+                  sys.exit(0)
+              err_detail = stderr or (proc.stdout or "").strip()
+              print(
+                  f"::error::Failed to query latest release for {repo} (exit {proc.returncode}): {err_detail}",
+                  file=sys.stderr,
               )
-          except subprocess.CalledProcessError as exc:
-              print(f"No published stable release found yet ({exc}); skipping.")
-              sys.exit(0)
+              sys.exit(1)
+          raw = proc.stdout
 
           release = json.loads(raw)
           tag_name = (release.get("tag_name") or "").strip()
@@ -82,24 +91,24 @@ jobs:
           print(f"Selected release asset: {chosen_asset['name']} -> {zip_url}")
 
           prop_values: dict[str, str] = {}
-          prop_path = pathlib.Path("packaging/ksu-module/module.prop")
-          if prop_path.is_file():
-              for line in prop_path.read_text(encoding="utf-8").splitlines():
-                  if "=" in line and not line.lstrip().startswith("#"):
-                      k, v = line.split("=", 1)
-                      prop_values[k.strip()] = v.strip()
-
           req = urllib.request.Request(zip_url, headers={"User-Agent": "bootvine-update-sync"})
           with urllib.request.urlopen(req, timeout=60) as resp:
               zip_bytes = resp.read()
 
           with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-              if "module.prop" in zf.namelist():
-                  zip_prop = zf.read("module.prop").decode("utf-8", errors="replace")
-                  for line in zip_prop.splitlines():
-                      if "=" in line and not line.lstrip().startswith("#"):
-                          k, v = line.split("=", 1)
-                          prop_values[k.strip()] = v.strip()
+              prop_entry = next(
+                  (name for name in zf.namelist() if name.lstrip("./") == "module.prop"),
+                  None,
+              )
+              if not prop_entry:
+                  raise SystemExit(
+                      f"Release asset {chosen_asset['name']} is missing module.prop at archive root"
+                  )
+              zip_prop = zf.read(prop_entry).decode("utf-8", errors="replace")
+              for line in zip_prop.splitlines():
+                  if "=" in line and not line.lstrip().startswith("#"):
+                      k, v = line.split("=", 1)
+                      prop_values[k.strip()] = v.strip()
 
           version = prop_values.get("version") or tag_name
           if version and not version.startswith("v") and tag_name.startswith("v"):
@@ -129,8 +138,11 @@ jobs:
               if changelog_path.is_file()
               else "# Changelog / 更新日志\n\n"
           )
-          heading_pattern = re.compile(rf"^##\s+\[?{re.escape(version)}\]?\b", re.MULTILINE)
+          heading_pattern = re.compile(
+              rf"^##\s+\[?{re.escape(version)}\]?(?:\s|$)", re.MULTILINE
+          )
           body = (release.get("body") or "").replace("\r\n", "\n").strip()
+          changelog_entry = ""
           if body and not heading_pattern.search(changelog_text):
               lines = body.splitlines()
               if lines and lines[0].startswith("# "):
@@ -142,15 +154,19 @@ jobs:
                   maxsplit=1,
               )[0].strip()
               if cleaned:
-                  entry = f"## {version}\n\n{cleaned}\n\n---\n\n"
+                  changelog_entry = f"## {version}\n\n{cleaned}\n\n---\n\n"
                   header_match = re.match(r"^#\s+[^\n]+\n+", changelog_text)
                   if header_match:
                       idx = header_match.end()
-                      changelog_text = changelog_text[:idx] + entry + changelog_text[idx:]
+                      changelog_text = changelog_text[:idx] + changelog_entry + changelog_text[idx:]
                   else:
-                      changelog_text = f"# Changelog / 更新日志\n\n{entry}{changelog_text}"
+                      changelog_text = f"# Changelog / 更新日志\n\n{changelog_entry}{changelog_text}"
                   changelog_path.write_text(changelog_text, encoding="utf-8", newline="\n")
                   print(f"Prepended {version} release notes to CHANGELOG.md")
+
+          pathlib.Path("/tmp/bootvine_changelog_entry.md").write_text(
+              changelog_entry, encoding="utf-8", newline="\n"
+          )
           PY
 
       - name: Commit and push updated manifest (GitHub-signed via GraphQL API)
@@ -158,7 +174,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          if git diff --quiet -- update.json CHANGELOG.md; then
+          if [ -z "$(git status --porcelain -- update.json CHANGELOG.md)" ]; then
             echo "update.json and CHANGELOG.md are already up to date."
             exit 0
           fi
@@ -167,22 +183,60 @@ jobs:
           import json
           import os
           import pathlib
+          import re
           import subprocess
           import sys
 
           repo = os.environ["REPO"]
-          version = json.loads(pathlib.Path("update.json").read_text(encoding="utf-8"))["version"]
+          update_bytes = pathlib.Path("update.json").read_bytes()
+          version = json.loads(update_bytes.decode("utf-8"))["version"]
+          entry_file = pathlib.Path("/tmp/bootvine_changelog_entry.md")
+          changelog_entry = entry_file.read_text(encoding="utf-8") if entry_file.is_file() else ""
+          heading_pattern = re.compile(
+              rf"^##\s+\[?{re.escape(version)}\]?(?:\s|$)", re.MULTILINE
+          )
 
-          changed_files: list[dict[str, str]] = []
-          for rel_path in ("update.json", "CHANGELOG.md"):
-              res = subprocess.run(["git", "diff", "--quiet", "--", rel_path])
-              if res.returncode != 0:
-                  encoded = base64.b64encode(pathlib.Path(rel_path).read_bytes()).decode("ascii")
-                  changed_files.append({"path": rel_path, "contents": encoded})
+          def build_changed_files(base_ref: str) -> list[dict[str, str]]:
+              files: list[dict[str, str]] = []
+              # Always check update.json against base_ref
+              base_update = subprocess.run(
+                  ["git", "show", f"{base_ref}:update.json"],
+                  capture_output=True,
+              )
+              if base_update.returncode != 0 or base_update.stdout != update_bytes:
+                  files.append({
+                      "path": "update.json",
+                      "contents": base64.b64encode(update_bytes).decode("ascii"),
+                  })
 
-          if not changed_files:
-              print("No file diffs detected; skipping commit.")
-              sys.exit(0)
+              # Recompute CHANGELOG.md cleanly against base_ref (handles untracked/concurrent updates)
+              base_cl_proc = subprocess.run(
+                  ["git", "show", f"{base_ref}:CHANGELOG.md"],
+                  capture_output=True,
+              )
+              base_cl_exists = base_cl_proc.returncode == 0
+              base_cl_text = (
+                  base_cl_proc.stdout.decode("utf-8")
+                  if base_cl_exists
+                  else "# Changelog / 更新日志\n\n"
+              )
+              new_cl_text = base_cl_text
+              if changelog_entry and not heading_pattern.search(base_cl_text):
+                  header_match = re.match(r"^#\s+[^\n]+\n+", base_cl_text)
+                  if header_match:
+                      idx = header_match.end()
+                      new_cl_text = base_cl_text[:idx] + changelog_entry + base_cl_text[idx:]
+                  else:
+                      new_cl_text = f"# Changelog / 更新日志\n\n{changelog_entry}{base_cl_text}"
+              new_cl_bytes = new_cl_text.encode("utf-8")
+              if (not base_cl_exists and changelog_entry) or (
+                  base_cl_exists and new_cl_bytes != base_cl_proc.stdout
+              ):
+                  files.append({
+                      "path": "CHANGELOG.md",
+                      "contents": base64.b64encode(new_cl_bytes).decode("ascii"),
+                  })
+              return files
 
           query = """
           mutation($input: CreateCommitOnBranchInput!) {
@@ -192,12 +246,24 @@ jobs:
           }
           """
 
+          base_ref = "HEAD"
           for attempt in (1, 2):
-              ref_raw = subprocess.check_output(
-                  ["gh", "api", f"repos/{repo}/git/ref/heads/main"],
+              if attempt == 2:
+                  subprocess.run(
+                      ["git", "fetch", "--depth=1", "origin", "main"],
+                      check=True,
+                  )
+                  base_ref = "FETCH_HEAD"
+
+              head_oid = subprocess.check_output(
+                  ["git", "rev-parse", base_ref],
                   text=True,
-              )
-              head_oid = json.loads(ref_raw)["object"]["sha"]
+              ).strip()
+              changed_files = build_changed_files(base_ref)
+              if not changed_files:
+                  print("No file diffs detected against main; skipping commit.")
+                  sys.exit(0)
+
               payload = {
                   "query": query,
                   "variables": {
@@ -233,14 +299,18 @@ jobs:
               else:
                   err_detail = (proc.stderr or proc.stdout).strip()
 
-              if attempt == 1 and "expectedHeadOid" in err_detail:
-                  print(f"HEAD advanced concurrently, retrying once ({err_detail})...")
+              if attempt == 1 and (
+                  "Expected branch to point to" in err_detail
+                  or "expectedHeadOid" in err_detail
+              ):
+                  print(f"HEAD advanced concurrently, refetching main and retrying once ({err_detail})...")
                   continue
 
               print(
-                  f"::warning::GraphQL commit to 'main' was blocked ({err_detail}). "
+                  f"::error::GraphQL commit to 'main' failed ({err_detail}). "
                   "If PR-only branch rulesets are active, configure RELEASE_SYNC_TOKEN in Secrets "
-                  "(added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md."
+                  "(added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md.",
+                  file=sys.stderr,
               )
-              sys.exit(0)
+              sys.exit(1)
           PY

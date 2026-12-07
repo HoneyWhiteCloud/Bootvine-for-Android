@@ -29,10 +29,17 @@
   let fadeHoldTimer = 0;
   let marginHighlightUntil = 0;
   let marginClearTimer = 0;
+  let syncRafId = 0;
+  let stickyScrollRafId = 0;
   let lastLayoutSummary = null;
 
   const FONT_STACK =
     '"JetBrains Mono", "Fira Code", "Cascadia Mono", "SFMono-Regular", ui-monospace, Consolas, monospace';
+
+  const supportsAspectRatio =
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("aspect-ratio", "1 / 1");
 
   function parseDisplayResolution(raw) {
     const str = String(raw || "");
@@ -120,9 +127,9 @@
   }
 
   function computeSurfaceGridLayout(ctx, width, height, cfg) {
-    const padXRaw = Number(cfg.pad_x) || 0;
-    const padTopRaw = Number(cfg.pad_top) || 0;
-    const padBottomRaw = Number(cfg.pad_bottom) || 0;
+    const padXRaw = Math.max(0, Math.min(240, Number(cfg.pad_x) || 0));
+    const padTopRaw = Math.max(0, Math.min(400, Number(cfg.pad_top) || 0));
+    const padBottomRaw = Math.max(0, Math.min(400, Number(cfg.pad_bottom) || 0));
 
     const padX = padXRaw > 0 ? padXRaw : Math.max(24, Math.floor(width / 36));
     const padTop = padTopRaw > 0 ? padTopRaw : Math.max(80, Math.floor(height / 25));
@@ -131,7 +138,7 @@
     const usableW = Math.max(320, width - padX * 2);
     const usableH = Math.max(480, height - padTop - padBottom);
 
-    const targetCols = Math.max(44, Math.min(140, Number(cfg.columns) || 68));
+    const targetCols = Math.max(44, Math.min(128, Number(cfg.columns) || 68));
     let effectiveCols = targetCols;
     if (width >= Math.round(height * 0.78) && targetCols <= 76) {
       const aspectBoost = width / Math.max(1, height * 0.56);
@@ -152,8 +159,8 @@
       mWidth = ctx.measureText("M").width || textSize * 0.6;
     }
 
-    const cellW = Math.max(6, Math.round(mWidth));
-    const lineHeightRatio = Math.max(0.85, Math.min(1.8, (Number(cfg.line_height_percent) || 104) / 100));
+    const cellW = Math.max(8, Math.round(mWidth));
+    const lineHeightRatio = Math.max(0.92, Math.min(1.5, (Number(cfg.line_height_percent) || 104) / 100));
     const approxTextHeight = textSize * 1.14;
     const cellH = Math.max(14, Math.round(approxTextHeight * lineHeightRatio));
 
@@ -199,16 +206,31 @@
     return { tree, failures, timeline };
   }
 
+  const TIER_RANK = { basic: 1, advanced: 2, full: 3 };
+
   function computeEffectiveTier(cfg) {
     const mode = cfg.edition_mode || "auto";
-    if (mode === "basic") return "basic";
-    const kmsg = Boolean(cfg.enable_kmsg);
-    const logcat = Boolean(cfg.enable_logcat);
-    const probe = Boolean(cfg.enable_vendor_probe);
-    if (mode === "advanced") return kmsg || logcat ? "advanced" : "basic";
-    if (kmsg && logcat && probe) return "full";
-    if (kmsg || logcat) return "advanced";
-    return "basic";
+    let requested = "basic";
+    if (mode !== "basic") {
+      const kmsg = Boolean(cfg.enable_kmsg);
+      const logcat = Boolean(cfg.enable_logcat);
+      const probe = Boolean(cfg.enable_vendor_probe);
+      if (mode === "advanced") {
+        requested = kmsg || logcat ? "advanced" : "basic";
+      } else if (kmsg && logcat && probe) {
+        requested = "full";
+      } else if (kmsg || logcat) {
+        requested = "advanced";
+      }
+    }
+
+    const hwTier = state.currentReport?.hardware_tier;
+    if (hwTier === "unsupported") return "basic";
+    const hwRank = TIER_RANK[hwTier];
+    if (hwRank && TIER_RANK[requested] > hwRank) {
+      return hwTier;
+    }
+    return requested;
   }
 
   function truncateChars(text, maxChars) {
@@ -225,7 +247,7 @@
     if (!hideSuffix) {
       return `Linux ${k.length > 18 ? k.slice(0, 17) + "…" : k}`;
     }
-    const clean = k.split("-")[0];
+    const clean = k.split("-").slice(0, 2).join("-");
     return `Linux ${clean}`;
   }
 
@@ -392,7 +414,7 @@
       : [];
 
     const hideMs = Number(cfg.hide_shorter_ms) || 0;
-    const maxRuns = Math.max(1, Math.min(10, Number(cfg.max_timeline_runs) || 5));
+    const maxRuns = Math.max(1, Math.min(12, Number(cfg.max_timeline_runs) || 5));
 
     const milestones = [
       {
@@ -503,7 +525,11 @@
         ctx.fillText(label, curX, midY);
 
         const tipX = curX + segW + arrowW;
-        const nextBg = idx + 1 < segments.length ? segments[idx + 1].bg : null;
+        const nextRemaining = maxSegArea - (curX + segW + arrowW - originX);
+        const nextBg =
+          idx + 1 < segments.length && nextRemaining >= cellW * 4
+            ? segments[idx + 1].bg
+            : null;
         if (nextBg) {
           ctx.fillStyle = nextBg;
           ctx.fillRect(curX + segW, yTop, arrowW + 1, cellH);
@@ -1012,15 +1038,16 @@
 
     stageEl.setAttribute("data-scale", scaleMode);
     stageEl.setAttribute("data-orient", oriented.orient);
-    bezelEl.style.aspectRatio = `${oriented.width} / ${oriented.height}`;
+
+    const stageStyle = window.getComputedStyle(stageEl);
+    const padX =
+      (parseFloat(stageStyle.paddingLeft) || 0) + (parseFloat(stageStyle.paddingRight) || 0);
+    const availW = Math.max(180, stageEl.clientWidth - padX);
+    let targetCssW = availW;
 
     if (scaleMode === "fill") {
       bezelEl.style.width = "100%";
     } else {
-      const stageStyle = window.getComputedStyle(stageEl);
-      const padX =
-        (parseFloat(stageStyle.paddingLeft) || 0) + (parseFloat(stageStyle.paddingRight) || 0);
-      const availW = Math.max(180, stageEl.clientWidth - padX);
       const isWide = window.innerWidth >= 840;
       const maxFitH =
         oriented.orient === "landscape"
@@ -1030,11 +1057,20 @@
           : isWide
           ? Math.min(460, Math.max(260, window.innerHeight - 300))
           : Math.min(320, Math.max(200, Math.round(window.innerHeight * 0.52)));
-      const fitW = Math.max(
+      targetCssW = Math.max(
         120,
         Math.floor(Math.min(availW, maxFitH * (oriented.width / oriented.height)))
       );
-      bezelEl.style.width = `${fitW}px`;
+      bezelEl.style.width = `${targetCssW}px`;
+    }
+
+    if (supportsAspectRatio) {
+      bezelEl.style.aspectRatio = `${oriented.width} / ${oriented.height}`;
+      bezelEl.style.height = "";
+    } else {
+      const actualW = bezelEl.clientWidth || targetCssW;
+      const fallbackH = Math.max(120, Math.round(actualW * (oriented.height / oriented.width)));
+      bezelEl.style.height = `${fallbackH}px`;
     }
 
     const rect = bezelEl.getBoundingClientRect();
@@ -1061,7 +1097,7 @@
       accent: rawPal.accent || rawPal.teal || rawPal.primary,
       segText: rawPal.segText || "#1a1b26",
     };
-    const opacity = Math.max(40, Math.min(100, Number(cfg.bg_opacity) || 100)) / 100;
+    const opacity = Math.max(35, Math.min(100, Number(cfg.bg_opacity) || 100)) / 100;
 
     // 1. Canvas background with bg_opacity
     ctx.fillStyle = hexToRgba(pal.bg, opacity);
@@ -1163,7 +1199,11 @@
     if (badge) {
       badge.textContent =
         lastLayoutSummary.resolvedThemeKey === "monet"
-          ? bridge.t("theme_monet_badge", { hex: lastLayoutSummary.monetPalette.primary.toUpperCase() })
+          ? bridge.t("theme_monet_badge", {
+              hex: (
+                lastLayoutSummary.monetPalette.seedHex || lastLayoutSummary.monetPalette.primary
+              ).toUpperCase(),
+            })
           : lastLayoutSummary.resolvedThemeName;
     }
 
@@ -1226,6 +1266,46 @@
     }
   }
 
+  function positionSimResMenu() {
+    const btn = document.getElementById("btnSimRes");
+    const menu = document.getElementById("simResMenu");
+    if (!btn || !menu || menu.hidden) return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 780;
+    const gap = 6;
+    const edgePad = 12;
+
+    menu.style.maxHeight = "";
+    const minW = Math.min(vw - edgePad * 2, Math.max(rect.width, 180));
+    menu.style.minWidth = `${Math.round(minW)}px`;
+
+    const menuRect = menu.getBoundingClientRect();
+    const width = Math.min(vw - edgePad * 2, Math.max(menuRect.width || minW, minW));
+    const left = Math.max(edgePad, Math.min(rect.left, vw - width - edgePad));
+    menu.style.left = `${Math.round(left)}px`;
+
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const naturalH = Math.min(340, menu.scrollHeight || 200);
+
+    if (spaceBelow < naturalH && spaceAbove > spaceBelow) {
+      const maxH = Math.max(48, Math.min(340, spaceAbove));
+      const renderedH = Math.min(naturalH, maxH);
+      const top = Math.max(edgePad, rect.top - renderedH - gap);
+      menu.setAttribute("data-placement", "top");
+      menu.style.maxHeight = `${Math.round(maxH)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    } else {
+      const maxH = Math.max(48, Math.min(340, spaceBelow));
+      const renderedH = Math.min(naturalH, maxH);
+      const top = Math.max(edgePad, Math.min(vh - edgePad - renderedH, rect.bottom + gap));
+      menu.setAttribute("data-placement", "bottom");
+      menu.style.maxHeight = `${Math.round(maxH)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+  }
+
   function openSimResMenu() {
     if (UI.nav && typeof UI.nav.closeAllMd3Menus === "function") {
       UI.nav.closeAllMd3Menus(true);
@@ -1235,27 +1315,44 @@
     if (!btn || !menu) return;
     menu.hidden = false;
     btn.setAttribute("aria-expanded", "true");
+    positionSimResMenu();
     const currentOpt =
       menu.querySelector('.md-menu-option[aria-selected="true"]') ||
       menu.querySelector(".md-menu-option");
     if (currentOpt) currentOpt.focus();
   }
 
-  function createCheckSvg() {
-    const svgNS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("class", "md-menu-check");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "2.4");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    const poly = document.createElementNS(svgNS, "polyline");
-    poly.setAttribute("points", "20 6 9 17 4 12");
-    svg.appendChild(poly);
-    return svg;
+  function isDisplayPanelVisible() {
+    const panel = document.getElementById("panel-display");
+    return Boolean(
+      panel && (panel.classList.contains("active") || panel.classList.contains("leaving"))
+    );
+  }
+
+  function scheduleSync(immediate = false) {
+    if (!canvasEl || !stageEl || !bezelEl) return;
+    if (!isDisplayPanelVisible()) {
+      const cfg = state.config || {};
+      theme.syncMonetCanvasSwatch();
+      document.querySelectorAll("#themeGrid .md-filter-chip").forEach((chip) => {
+        chip.classList.toggle("active", chip.getAttribute("data-theme") === (cfg.theme || "tokyo-night"));
+      });
+      return;
+    }
+    if (immediate) {
+      if (syncRafId) {
+        cancelAnimationFrame(syncRafId);
+        syncRafId = 0;
+      }
+      renderFrame();
+      return;
+    }
+    if (syncRafId) return;
+    syncRafId = requestAnimationFrame(() => {
+      syncRafId = 0;
+      if (!isDisplayPanelVisible()) return;
+      renderFrame();
+    });
   }
 
   function syncSimResMenu(meta) {
@@ -1278,7 +1375,7 @@
       btnLabel.textContent = selected.replace("x", "×");
     }
 
-    const menuKey = `${modes.join(",")}|${selected}|${activeToken}|${nativeToken}|${state.lang}`;
+    const menuKey = `${modes.join(",")}|${selected}|${activeToken}|${nativeToken}|${bridge.activeLang()}`;
     if (menuKey === lastResMenuKey) return;
     lastResMenuKey = menuKey;
 
@@ -1290,7 +1387,7 @@
       opt.setAttribute("role", "option");
       opt.setAttribute("data-res", mode);
       opt.setAttribute("aria-selected", String(mode === selected));
-      opt.appendChild(createCheckSvg());
+      opt.appendChild(bridge.createMenuCheckSvg());
 
       const mainSpan = document.createElement("span");
       mainSpan.className = "md-menu-item-main";
@@ -1336,6 +1433,18 @@
     const dy = fromScroll ? scrollTop - lastPanelScrollTop : 0;
     lastPanelScrollTop = scrollTop;
 
+    const panelStyle = window.getComputedStyle(panel);
+    const padBottom = parseFloat(panelStyle.paddingBottom) || 16;
+    const saveBar = document.getElementById("saveBar");
+    let saveBarClearance = 0;
+    if (saveBar && saveBar.classList.contains("visible")) {
+      const sbRect = saveBar.getBoundingClientRect();
+      if (sbRect.height > 0) {
+        saveBarClearance = sbRect.height + 20;
+      }
+    }
+    const bottomClearance = Math.max(16, padBottom, saveBarClearance);
+
     const viewH = panel.clientHeight;
     const hLeft = stickyPane.offsetHeight;
     const hRight = colStack.offsetHeight;
@@ -1345,11 +1454,11 @@
       [stickyPane, hLeft],
       [colStack, hRight],
     ]) {
-      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - 16) {
+      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - bottomClearance) {
         stickyTops.set(col, 0);
         col.style.top = "0px";
       } else {
-        const minTop = Math.min(0, viewH - colH - 16);
+        const minTop = Math.min(0, viewH - colH - bottomClearance);
         const prev = stickyTops.get(col) ?? 0;
         const next = Math.max(minTop, Math.min(0, prev - dy));
         stickyTops.set(col, next);
@@ -1361,10 +1470,10 @@
   function setMarginHighlight(durationMs = 1200) {
     marginHighlightUntil = Date.now() + durationMs;
     if (marginClearTimer) clearTimeout(marginClearTimer);
-    renderFrame();
+    scheduleSync();
     marginClearTimer = setTimeout(() => {
       marginClearTimer = 0;
-      renderFrame();
+      scheduleSync();
     }, durationMs + 30);
   }
 
@@ -1405,7 +1514,7 @@
     fadeAnimId = requestAnimationFrame(step);
   }
 
-  const MAX_WALLPAPER_BYTES = 12 * 1024 * 1024;
+  const MAX_WALLPAPER_BYTES = 4 * 1024 * 1024;
 
   function resetBackdropToGrid() {
     const el = backdropEl || document.getElementById("tuiSimBackdrop");
@@ -1715,7 +1824,7 @@
 
     if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
       resizeObserver = new ResizeObserver(() => {
-        renderFrame();
+        scheduleSync();
       });
       resizeObserver.observe(stageEl);
     }
@@ -1728,7 +1837,7 @@
         const next = order[(order.indexOf(cur) + 1) % order.length];
         state.uiPrefs.simOrientation = next;
         bridge.saveUiPrefs();
-        renderFrame();
+        scheduleSync(true);
       });
     }
 
@@ -1738,7 +1847,7 @@
         const next = (state.uiPrefs.simScaleMode || "fit") === "fill" ? "fit" : "fill";
         state.uiPrefs.simScaleMode = next;
         bridge.saveUiPrefs();
-        renderFrame();
+        scheduleSync(true);
       });
     }
 
@@ -1754,7 +1863,11 @@
       panelDisplay.addEventListener(
         "scroll",
         () => {
-          syncStickyColumns(true);
+          if (stickyScrollRafId) return;
+          stickyScrollRafId = requestAnimationFrame(() => {
+            stickyScrollRafId = 0;
+            syncStickyColumns(true);
+          });
         },
         { passive: true }
       );
@@ -1762,6 +1875,7 @@
         "resize",
         () => {
           syncStickyColumns(false);
+          closeSimResMenu(false);
         },
         { passive: true }
       );
@@ -1781,6 +1895,10 @@
     const resMenu = document.getElementById("simResMenu");
     const resDropdown = document.getElementById("simResDropdown");
     if (btnRes && resMenu && resDropdown) {
+      if (resMenu.parentNode !== document.body) {
+        document.body.appendChild(resMenu);
+      }
+
       btnRes.addEventListener("click", (e) => {
         e.stopPropagation();
         if (resMenu.hidden) {
@@ -1814,7 +1932,7 @@
         }
         /* @DEMO_END */
         closeSimResMenu(true);
-        renderFrame();
+        scheduleSync(true);
       });
 
       resMenu.addEventListener("keydown", (e) => {
@@ -1824,12 +1942,14 @@
         if (e.key === "Escape") {
           e.preventDefault();
           closeSimResMenu(true);
+        } else if (e.key === "Tab") {
+          closeSimResMenu(false);
         } else if (e.key === "ArrowDown") {
           e.preventDefault();
           opts[(idx + 1) % opts.length].focus();
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
-          opts[(idx - 1 + opts.length) % opts.length].focus();
+          opts[idx <= 0 ? opts.length - 1 : idx - 1].focus();
         } else if (e.key === "Home") {
           e.preventDefault();
           opts[0].focus();
@@ -1840,17 +1960,33 @@
       });
 
       document.addEventListener("pointerdown", (e) => {
-        if (!resMenu.hidden && !(e.target instanceof Node && resDropdown.contains(e.target))) {
+        if (
+          !resMenu.hidden &&
+          !(e.target instanceof Node && (resMenu.contains(e.target) || btnRes.contains(e.target)))
+        ) {
           closeSimResMenu(false);
         }
       });
+
+      document.addEventListener(
+        "scroll",
+        (e) => {
+          if (resMenu.hidden) return;
+          if (e.target instanceof Element && e.target.closest("#simResMenu")) {
+            return;
+          }
+          closeSimResMenu(false);
+        },
+        { capture: true, passive: true }
+      );
     }
 
-    renderFrame();
+    scheduleSync();
   }
 
   UI.sim = {
-    sync: renderFrame,
+    sync: scheduleSync,
+    syncStickyColumns,
     setMarginHighlight,
     playFadePreview,
     probeLockscreenWallpaper,

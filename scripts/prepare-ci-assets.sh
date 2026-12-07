@@ -18,13 +18,22 @@ NERD_FONTS_VERSION="${NERD_FONTS_VERSION:-v3.3.0}"
 FONT_CACHE_DIR="${BOOTVINE_FONT_CACHE_DIR:-$HOME/.cache/bootvine-fonts/$NERD_FONTS_VERSION}"
 CACHED_FONT="$FONT_CACHE_DIR/JetBrainsMonoNerdFontMono-Regular.ttf"
 
+TMP_FONT_DIR=""
+cleanup() {
+  if [ -n "$TMP_FONT_DIR" ] && [ -d "$TMP_FONT_DIR" ]; then
+    rm -rf "$TMP_FONT_DIR"
+  fi
+}
+trap cleanup EXIT
+
 mkdir -p "$(dirname "$FONT_DEST")"
 
 if [ -s "$FONT_DEST" ]; then
   echo "==> [assets] Using existing font at $FONT_DEST ($(wc -c < "$FONT_DEST") bytes)"
 elif [ -s "$CACHED_FONT" ]; then
   echo "==> [assets] Restoring font from cache: $CACHED_FONT"
-  cp "$CACHED_FONT" "$FONT_DEST"
+  cp "$CACHED_FONT" "${FONT_DEST}.tmp.$$"
+  mv -f "${FONT_DEST}.tmp.$$" "$FONT_DEST"
 else
   echo "==> [assets] Downloading JetBrainsMono Nerd Font (${NERD_FONTS_VERSION})..."
   mkdir -p "$FONT_CACHE_DIR"
@@ -34,9 +43,12 @@ else
 
   curl --retry 3 --retry-delay 2 -fsSL "$FONT_URL" -o "$ARCHIVE_PATH"
   tar -xJf "$ARCHIVE_PATH" -C "$TMP_FONT_DIR" JetBrainsMonoNerdFontMono-Regular.ttf
-  cp "$TMP_FONT_DIR/JetBrainsMonoNerdFontMono-Regular.ttf" "$CACHED_FONT"
-  cp "$CACHED_FONT" "$FONT_DEST"
+  cp "$TMP_FONT_DIR/JetBrainsMonoNerdFontMono-Regular.ttf" "${CACHED_FONT}.tmp.$$"
+  mv -f "${CACHED_FONT}.tmp.$$" "$CACHED_FONT"
+  cp "$CACHED_FONT" "${FONT_DEST}.tmp.$$"
+  mv -f "${FONT_DEST}.tmp.$$" "$FONT_DEST"
   rm -rf "$TMP_FONT_DIR"
+  TMP_FONT_DIR=""
   echo "==> [assets] Installed $FONT_DEST ($(wc -c < "$FONT_DEST") bytes)"
 fi
 
@@ -55,15 +67,29 @@ if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
 fi
 
 ANDROID_JAR=""
-for api in 37.0 37 36.1 36 35 34 33 31 30 29; do
-  candidate="$SDK_ROOT/platforms/android-${api}/android.jar"
-  if [ -f "$candidate" ]; then
-    ANDROID_JAR="$candidate"
-    break
-  fi
-done
+if [ -n "${ANDROID_PLATFORM_VERSION:-}" ] && [ -f "$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}/android.jar" ]; then
+  ANDROID_JAR="$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}/android.jar"
+fi
 if [ -z "$ANDROID_JAR" ]; then
-  ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -type f -name 'android.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  for api in 37.0 37 36.1 36 35 34 33 31 30 29; do
+    candidate="$SDK_ROOT/platforms/android-${api}/android.jar"
+    if [ -f "$candidate" ]; then
+      ANDROID_JAR="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$ANDROID_JAR" ]; then
+  ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -type f -name 'android.jar' 2>/dev/null \
+    | awk -F/ '{
+        dir = $(NF - 1);
+        if (dir ~ /^android-[0-9]+(\.[0-9]+)?$/) {
+          ver = substr(dir, 9);
+          split(ver, parts, ".");
+          if (parts[1] + 0 >= 29) print $0;
+        }
+      }' \
+    | sort -V | awk 'END{print}')"
 fi
 if [ -z "$ANDROID_JAR" ]; then
   echo "error: No Android platform android.jar (API >= 29) found under $SDK_ROOT/platforms" >&2
@@ -71,10 +97,12 @@ if [ -z "$ANDROID_JAR" ]; then
 fi
 
 D8_BIN=""
-if [ -x "$SDK_ROOT/build-tools/36.0.0/d8" ]; then
+if [ -n "${ANDROID_BUILD_TOOLS_VERSION:-}" ] && [ -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/d8" ]; then
+  D8_BIN="$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/d8"
+elif [ -x "$SDK_ROOT/build-tools/36.0.0/d8" ]; then
   D8_BIN="$SDK_ROOT/build-tools/36.0.0/d8"
 else
-  D8_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name 'd8' 2>/dev/null | sort -V | tail -n 1 || true)"
+  D8_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name 'd8' -perm /111 2>/dev/null | sort -V | awk 'END{print}')"
 fi
 if [ -z "$D8_BIN" ] || [ ! -x "$D8_BIN" ]; then
   echo "error: d8 tool not found under $SDK_ROOT/build-tools" >&2

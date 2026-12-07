@@ -40,6 +40,16 @@
 >   1. 在上述 Ruleset 顶部的 **Bypass list** 点击 `Add bypass` -> 添加 **`Repository admin`**（模式设为 `Always allow`）；
 >   2. 在个人 **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens** 生成一枚仅限当前仓库 `Contents: Read and write` 权限的 Token，存入仓库 **Settings -> Secrets and variables -> Actions**，命名为 **`RELEASE_SYNC_TOKEN`**。
 
+### 3. 配置官方构建签名密钥（`BOOTVINE_BUILD_SIGN_KEY`）
+为区分官方正式版 Release、CI 非稳定测试构建与用户本地自编译包，打包流水线会通过 [generate-build-info.py](../scripts/generate-build-info.py) 生成包含全量核心文件 SHA-256 清单的 `webroot/js/build-info.js`，并使用 RSA-2048 私钥进行签名；WebUI 启动时由 [build-verify.js](../packaging/ksu-module/webroot/js/build-verify.js) 离线验签并核对设备端已安装文件的实时 SHA-256：
+- 进入仓库 **Settings -> Secrets and variables -> Actions -> New repository secret**：
+  - **Name**：`BOOTVINE_BUILD_SIGN_KEY`
+  - **Secret**：填入与内置公钥配对的 RSA-2048 私钥完整 PKCS#8 PEM 文本（含首尾 `BEGIN` / `END` 标头行，严禁提交至 Git 仓库）。
+- **各构建渠道在 WebUI 顶栏的持久化提示策略**：
+  - **官方正式版（`release` + 官方签名校验通过 + 真机文件 SHA-256 一致）**：不显示提示横幅；
+  - **官方预发布版 / CI 测试构建（`prerelease` / `ci`）**：常驻显示「预发布测试版 / CI 自动构建测试版（非正式稳定版）」横幅；
+  - **用户本地自编译、第三方 Fork 构建或篡改替换文件**：常驻显示「本地自编译构建（非官方构建签名）」横幅。
+
 ---
 
 ## 二、分支命名、提交约定与自动发版 SOP
@@ -64,7 +74,7 @@
   - `fix(surface-host): guard DisplayToken reflection on Android 11`
 
 ### 3. 标签驱动不可变发版流程（Tag -> Immutable Release -> `modules.kernelsu.org` & `update.json`）
-[release.yml](../.github/workflows/release.yml) 集成官方发布 Action `KernelSU-Modules/tools/actions/module-release`，在推送 `v*` 标签时自动同步 `module.prop`、`webroot/index.html` 与 `bootvine-android/Cargo.toml` 版本号，按公式计算全局单调递增的整数 `versionCode`，并通过 **Draft -> 上传单一通用包 `bootvine-<versionCode>-<version>.zip` -> 发布锁定为 Immutable Release** 流程完成发版：
+[release.yml](../.github/workflows/release.yml) 集成官方发布 Action `KernelSU-Modules/tools/actions/module-release`，在推送 `v*` 标签时自动同步 `module.prop` 与 `webroot/index.html` 版本号（`bootvine-android` 在运行期从 `module.prop` 动态读取版本以保持仅 WebUI 更新时后端二进制 SHA-256 恒定，从而支持免重启热更新），按公式计算全局单调递增的整数 `versionCode`，并通过 **Draft -> 上传单一通用包 `bootvine-<versionCode>-<version>.zip` -> 发布锁定为 Immutable Release** 流程完成发版：
 - **手动预检（Dry-Run）**：发版前可在 GitHub Actions 页面手动触发 `Release` 工作流（保持 `dry_run: true`，可选填入拟发版本号如 `v0.2.5`），在不创建 Release、不消耗不可变版本号的前提下完整校验 [module.yaml](../module.yaml)、[STORE.md](./STORE.md)、`module.prop` 与 ZIP 结构。
 - **正式版标签（`vX.Y.Z`，其中 `Y < 100`、`Z < 10`）**：`versionCode = X * 10000 + Y * 100 + Z * 10`（例如 `v0.2.5 -> 250`、`v0.3.0 -> 300`；当补丁号达到 `.9` 后下一版本应进位至 `Y + 1`），自动发布正式不可变 Release，几分钟内同步至 `modules.kernelsu.org` 并触发 `update.json` 在线更新源回写。
 - **预发布标签（`vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`，其中 `N` 为 `1..3`）**：自动映射至上一正式版与目标正式版之间的预留区间（如 `v0.2.5-alpha.1 -> 241`、`-beta.1 -> 244`、`-rc.1 -> 247`），**自动勾选 GitHub `Pre-release`**（注意：RC 同样计入官方 `versionCode` 最高水位线，切勿倒退版本号），不会修改稳定版渠道或 `main` 分支上的 `update.json`。

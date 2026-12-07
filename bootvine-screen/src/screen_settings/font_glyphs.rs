@@ -106,7 +106,20 @@ const PLAIN_SPINNER: [char; 4] = ['|', '/', '-', '\\'];
 const HEAVY_PROGRESS_TIP: [char; 8] = ['╸', '╸', '╸', '╸', '╸', '╸', '╸', '━'];
 const HEAVY_PROGRESS_LINES: [char; 2] = ['━', '─'];
 const BARE_WAITING_MARKS: [char; 2] = ['\u{f04c}', '⏸'];
-const RULE_CORNER: [&str; 2] = ["╭─", "─"];
+const RULE_CORNER: [&str; 3] = ["╭─", "─", "+"];
+const ASCII_TREE: line::Set<'static> = line::Set {
+    vertical: "|",
+    horizontal: "-",
+    top_right: "+",
+    top_left: "+",
+    bottom_right: "+",
+    bottom_left: "`",
+    vertical_left: "+",
+    vertical_right: "|",
+    horizontal_down: "+",
+    horizontal_up: "+",
+    cross: "+",
+};
 const POWERLINE_ARROW: char = '\u{e0b0}';
 const SUM_MARK: [&str; 2] = ["∑ ", ""];
 const ELAPSED_MARK: [&str; 3] = ["\u{f017} ", "⏱ ", ""];
@@ -308,10 +321,10 @@ impl Glyphs {
             } else {
                 NerdIcons::Missing
             },
-            tree: [&line::ROUNDED, &line::THICK]
+            tree: [&line::ROUNDED, &line::THICK, &line::NORMAL]
                 .into_iter()
                 .find(tree_covered)
-                .unwrap_or(&line::NORMAL),
+                .unwrap_or(&ASCII_TREE),
             unit_markers: BARE_WAITING_MARKS
                 .iter()
                 .copied()
@@ -473,5 +486,15 @@ mod tests {
         let glyphs = Glyphs::default();
         assert_eq!((glyphs.done, glyphs.running_mark), ('√', '►'));
         assert_eq!(glyphs.growing_tip, GrowingTip::Eighths(HEAVY_PROGRESS_TIP));
+    }
+
+    #[test]
+    fn ascii_only_fonts_fall_back_to_ascii_tree_and_rule_corner() {
+        let glyphs = Glyphs::fitting(|symbol| symbol.is_ascii());
+        let connectors = TreeConnectors::from(glyphs.tree);
+        assert_eq!(connectors.passing_trunk, "|  ");
+        assert_eq!(connectors.branch, "|- ");
+        assert_eq!(connectors.last_branch, "`- ");
+        assert_eq!(glyphs.rule_corner, "+");
     }
 }

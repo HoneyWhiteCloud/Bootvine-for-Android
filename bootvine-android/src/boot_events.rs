@@ -2,7 +2,7 @@ use std::{fmt::Write as _, fs, str::from_utf8, time::Duration};
 
 use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
 
-use crate::android_config::OriginOverrides;
+use crate::{android_config::OriginOverrides, boot_report::TimeSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeSource {
@@ -42,6 +42,7 @@ pub enum AndroidEvent {
     InitStage {
         at: Duration,
         stage: String,
+        source: TimeSource,
     },
     InitAction {
         at: Duration,
@@ -61,6 +62,7 @@ pub enum AndroidEvent {
         name: String,
         pid: u32,
         status: i32,
+        signal: Option<i32>,
         oneshot: bool,
         took: Option<Duration>,
     },
@@ -114,6 +116,7 @@ pub enum AndroidEvent {
     },
     BootCompleted {
         at: Duration,
+        source: TimeSource,
     },
 }
 
@@ -135,11 +138,25 @@ impl AndroidEvent {
             | Self::SystemTimingBegin { at, .. }
             | Self::SystemTimingComplete { at, .. }
             | Self::SystemFailure { at, .. }
-            | Self::BootCompleted { at } => Some(*at),
+            | Self::BootCompleted { at, .. } => Some(*at),
             Self::BoottimeProperty { started_at, .. } => Some(*started_at),
             Self::ModuleDiscovered { .. } => None,
         }
     }
+}
+
+fn parse_scaled_fraction(frac: &str, max_digits: usize, initial_scale: u64) -> Option<u64> {
+    if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut value = 0_u64;
+    let mut scale = initial_scale;
+    for byte in frac.bytes().take(max_digits) {
+        let digit = u64::from(byte - b'0');
+        value = value.checked_add(digit.checked_mul(scale)?)?;
+        scale /= 10;
+    }
+    Some(value)
 }
 
 fn parse_decimal_seconds(raw: &str) -> Option<Duration> {
@@ -149,17 +166,8 @@ fn parse_decimal_seconds(raw: &str) -> Option<Duration> {
     }
     let (secs_part, frac_part) = trimmed.split_once('.').unwrap_or((trimmed, "0"));
     let secs: u64 = secs_part.parse().inspect_err(|_| ()).ok()?;
-    let mut nanos_digits = String::with_capacity(9);
-    for ch in frac_part.chars().take(9) {
-        if !ch.is_ascii_digit() {
-            return None;
-        }
-        nanos_digits.push(ch);
-    }
-    while nanos_digits.len() < 9 {
-        nanos_digits.push('0');
-    }
-    let nanos: u32 = nanos_digits.parse().inspect_err(|_| ()).ok()?;
+    let nanos_u64 = parse_scaled_fraction(frac_part, 9, 100_000_000)?;
+    let nanos = u32::try_from(nanos_u64).ok()?;
     Some(Duration::new(secs, nanos))
 }
 
@@ -170,17 +178,7 @@ fn parse_decimal_millis(raw: &str) -> Option<Duration> {
     }
     let (ms_part, frac_part) = trimmed.split_once('.').unwrap_or((trimmed, "0"));
     let millis: u64 = ms_part.parse().inspect_err(|_| ()).ok()?;
-    let mut sub_ns_digits = String::with_capacity(6);
-    for ch in frac_part.chars().take(6) {
-        if !ch.is_ascii_digit() {
-            return None;
-        }
-        sub_ns_digits.push(ch);
-    }
-    while sub_ns_digits.len() < 6 {
-        sub_ns_digits.push('0');
-    }
-    let sub_nanos: u64 = sub_ns_digits.parse().inspect_err(|_| ()).ok()?;
+    let sub_nanos = parse_scaled_fraction(frac_part, 6, 100_000)?;
     let total_nanos = millis.checked_mul(1_000_000)?.checked_add(sub_nanos)?;
     Some(Duration::from_nanos(total_nanos))
 }
@@ -211,6 +209,7 @@ pub fn parse_kmsg_or_dmesg_line(line: &str) -> Option<AndroidEvent> {
         return Some(AndroidEvent::InitStage {
             at,
             stage: stage.trim().to_owned(),
+            source: TimeSource::Kmsg,
         });
     }
     if let Some(rest) = init_msg.strip_prefix("processing action (")
@@ -239,28 +238,49 @@ pub fn parse_kmsg_or_dmesg_line(line: &str) -> Option<AndroidEvent> {
             pid,
         });
     }
-    if let Some(rest) = init_msg.strip_prefix("Service '")
-        && let Some((name, after_name)) = rest.split_once("' (pid ")
-        && let Some((pid_str, exit_rest)) = after_name.split_once(") exited with status ")
-    {
-        let pid = pid_str.trim().parse().inspect_err(|_| ()).ok()?;
-        let mut tokens = exit_rest.split_whitespace();
-        let status: i32 = tokens.next()?.parse().inspect_err(|_| ()).ok()?;
-        let oneshot = exit_rest.contains("oneshot");
-        let took = exit_rest
-            .split_once("took ")
-            .and_then(|(_, after_took)| after_took.split_whitespace().next())
-            .and_then(parse_decimal_seconds);
-        return Some(AndroidEvent::NativeServiceExited {
-            at,
-            name: name.to_owned(),
-            pid,
-            status,
-            oneshot,
-            took,
-        });
-    }
-    None
+    parse_init_service_exit(at, init_msg)
+}
+
+fn parse_init_service_exit(at: Duration, init_msg: &str) -> Option<AndroidEvent> {
+    let rest = init_msg.strip_prefix("Service '")?;
+    let (name, after_name) = rest.split_once("' (pid ")?;
+    let (pid_str, detail_rest, is_signal) =
+        if let Some((pid_part, exit_part)) = after_name.split_once(") exited with status ") {
+            (pid_part, exit_part, false)
+        } else if let Some((pid_part, sig_part)) = after_name.split_once(") received signal ") {
+            (pid_part, sig_part, true)
+        } else {
+            return None;
+        };
+    let pid = pid_str.trim().parse().inspect_err(|_| ()).ok()?;
+    let code: i32 = detail_rest
+        .split_whitespace()
+        .next()?
+        .parse()
+        .inspect_err(|_| ())
+        .ok()?;
+    let (status, signal) = if is_signal {
+        if code <= 0 {
+            return None;
+        }
+        (128_i32.checked_add(code).unwrap_or(i32::MAX), Some(code))
+    } else {
+        (code, None)
+    };
+    let oneshot = detail_rest.contains("oneshot");
+    let took = detail_rest
+        .split_once("took ")
+        .and_then(|(_, after_took)| after_took.split_whitespace().next())
+        .and_then(parse_decimal_seconds);
+    Some(AndroidEvent::NativeServiceExited {
+        at,
+        name: name.to_owned(),
+        pid,
+        status,
+        signal,
+        oneshot,
+        took,
+    })
 }
 
 #[must_use]
@@ -268,15 +288,33 @@ pub fn has_kernel_timestamp(line: &str) -> bool {
     split_kernel_timestamp(line).is_some()
 }
 
+fn try_parse_dev_kmsg_header(header: &str) -> Option<Duration> {
+    let without_prio = if header.starts_with('<') {
+        let (_, rest) = header.split_once('>')?;
+        rest.trim_start()
+    } else {
+        header
+    };
+    if without_prio.starts_with('[') {
+        return None;
+    }
+    let mut parts = without_prio.split(',');
+    let prio_str = parts.next()?;
+    let seq_str = parts.next()?;
+    let usec_str = parts.next()?;
+    let _prio: u64 = prio_str.parse().inspect_err(|_| ()).ok()?;
+    let _seq: u64 = seq_str.parse().inspect_err(|_| ()).ok()?;
+    let usec: u64 = usec_str.parse().inspect_err(|_| ()).ok()?;
+    Some(Duration::from_micros(usec))
+}
+
 fn split_kernel_timestamp(line: &str) -> Option<(Duration, &str)> {
-    let trimmed = line.trim_start();
-    if let Some((header, message)) = trimmed.split_once(';') {
-        let mut parts = header.split(',');
-        let _priority = parts.next()?;
-        let _seq = parts.next()?;
-        let usec_str = parts.next()?;
-        let usec: u64 = usec_str.parse().inspect_err(|_| ()).ok()?;
-        return Some((Duration::from_micros(usec), message));
+    let first_line = line.split('\n').next().unwrap_or(line);
+    let trimmed = first_line.trim_start();
+    if let Some((header, message)) = trimmed.split_once(';')
+        && let Some(duration) = try_parse_dev_kmsg_header(header)
+    {
+        return Some((duration, message));
     }
     let without_prio = if trimmed.starts_with('<') {
         let (_, rest) = trimmed.split_once('>')?;
@@ -292,10 +330,11 @@ fn split_kernel_timestamp(line: &str) -> Option<(Duration, &str)> {
 
 #[must_use]
 pub fn parse_phoenix_line(line: &str) -> Option<AndroidEvent> {
-    let mut parts = line.splitn(3, ':');
-    let ms_str = parts.next()?.trim();
-    let proc_str = parts.next()?.trim();
-    let stage = parts.next()?.trim();
+    let (ms_raw, rest) = line.split_once(':')?;
+    let (proc_raw, stage_raw) = rest.rsplit_once(':')?;
+    let ms_str = ms_raw.trim();
+    let proc_str = proc_raw.trim();
+    let stage = stage_raw.trim();
     if stage.is_empty() {
         return None;
     }
@@ -305,7 +344,10 @@ pub fn parse_phoenix_line(line: &str) -> Option<AndroidEvent> {
         .map_or(proc_str, |(pid_part, _)| pid_part.trim());
     let pid = pid_str.parse().unwrap_or(0);
     if stage == "STAGE_ANDROID_BOOT_COMPLETED" {
-        return Some(AndroidEvent::BootCompleted { at });
+        return Some(AndroidEvent::BootCompleted {
+            at,
+            source: TimeSource::Phoenix,
+        });
     }
     Some(AndroidEvent::PhoenixStage {
         at,
@@ -329,7 +371,10 @@ pub fn parse_bootprof_line(line: &str) -> Option<AndroidEvent> {
     }
 
     if payload.contains("BOOT_COMPLETED") || payload.eq_ignore_ascii_case("BOOT_Animation:END") {
-        return Some(AndroidEvent::BootCompleted { at });
+        return Some(AndroidEvent::BootCompleted {
+            at,
+            source: TimeSource::Bootprof,
+        });
     }
 
     let milestone = if payload.contains("INIT:Mount_START") || payload == "Mount_START" {
@@ -387,12 +432,14 @@ pub fn parse_boot_kpi_line(line: &str) -> Option<AndroidEvent> {
         return Some(AndroidEvent::InitStage {
             at,
             stage: "first".to_owned(),
+            source: TimeSource::BootKpi,
         });
     }
     if label.contains("init_second_stage") {
         return Some(AndroidEvent::InitStage {
             at,
             stage: "second".to_owned(),
+            source: TimeSource::BootKpi,
         });
     }
     let milestone = if label.contains("mount_all_start") || label.contains("Mount_START") {
@@ -404,7 +451,10 @@ pub fn parse_boot_kpi_line(line: &str) -> Option<AndroidEvent> {
     } else if label.contains("zygot") && label.contains("preload_end") {
         VendorMilestone::ZygotePreloadEnd
     } else if label.contains("boot_complete") || label.contains("BOOT_COMPLETED") {
-        return Some(AndroidEvent::BootCompleted { at });
+        return Some(AndroidEvent::BootCompleted {
+            at,
+            source: TimeSource::BootKpi,
+        });
     } else {
         return None;
     };
@@ -415,6 +465,20 @@ pub fn parse_boot_kpi_line(line: &str) -> Option<AndroidEvent> {
     })
 }
 
+fn is_relevant_logcat_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "SystemServiceManager"
+            | "SystemServerTiming"
+            | "SystemServerTimingAsync"
+            | "ActivityManagerTiming"
+            | "SystemServer"
+            | "ActivityTaskManager"
+            | "wm_boot_animation_done"
+            | "sf_stop_bootanim"
+    ) || tag.starts_with("boot_progress_")
+}
+
 #[must_use]
 pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
     let trimmed = line.trim_start();
@@ -422,65 +486,132 @@ pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
         return None;
     }
     let (header, message_raw) = trimmed.split_once(':')?;
-    let tokens: Vec<&str> = header.split_whitespace().collect();
-    if tokens.len() < 5 {
+    let mut tokens = header.split_whitespace();
+    let tag = tokens.next_back()?;
+    if !is_relevant_logcat_tag(tag) {
         return None;
     }
-    let at = parse_decimal_seconds(tokens[0])?;
-    let tag = *tokens.last()?;
-    let level = tokens[tokens.len().checked_sub(2)?];
-    let tid_str = tokens[tokens.len().checked_sub(3)?];
+    let level = tokens.next_back()?;
+    let tid_str = tokens.next_back()?;
+    let ts_str = tokens.next()?;
+    let _pid = tokens.next()?;
+    let at = parse_decimal_seconds(ts_str)?;
     let tid: u32 = tid_str.parse().unwrap_or(0);
     let message = message_raw.trim();
     parse_logcat_payload(at, tid, level, tag, message)
 }
 
+const MILLIS_PER_DAY: u64 = 86_400_000;
+const WALLCLOCK_MAX_DELTA_MS: u64 = 60_000;
+const WALLCLOCK_REANCHOR_DRIFT_MS: u64 = 2_000;
+const WALLCLOCK_MAX_BACKWARD_JITTER_MS: u64 = 2_000;
+const AOSP_UPTIME_MAX_MS: u64 = 300_000;
+
+fn wallclock_delta_ms(base_wall: u64, wall_ms: u64) -> Option<u64> {
+    if let Some(delta) = wall_ms.checked_sub(base_wall) {
+        return (delta <= WALLCLOCK_MAX_DELTA_MS).then_some(delta);
+    }
+    let wrapped = MILLIS_PER_DAY
+        .checked_sub(base_wall)?
+        .checked_add(wall_ms)?;
+    (wrapped <= WALLCLOCK_MAX_DELTA_MS).then_some(wrapped)
+}
+
+fn wallclock_step_ms(base_wall: u64, wall_ms: u64) -> Option<u64> {
+    if let Some(forward) = wallclock_delta_ms(base_wall, wall_ms) {
+        return Some(forward);
+    }
+    let backward = if let Some(diff) = base_wall.checked_sub(wall_ms) {
+        diff
+    } else {
+        MILLIS_PER_DAY
+            .checked_sub(wall_ms)?
+            .checked_add(base_wall)?
+    };
+    (backward <= WALLCLOCK_MAX_BACKWARD_JITTER_MS).then_some(0)
+}
+
+fn is_aosp_boot_event_tag(tag: &str) -> bool {
+    tag.starts_with("boot_progress_")
+        || tag == "wm_boot_animation_done"
+        || tag == "sf_stop_bootanim"
+}
+
+fn should_reanchor_wallclock(
+    tag: &str,
+    exact_at: Duration,
+    wall_ms: u64,
+    anchor_mono: Duration,
+    anchor_wall_ms: Option<u64>,
+) -> bool {
+    let Some(base_wall) = anchor_wall_ms else {
+        return true;
+    };
+    if tag == "boot_progress_system_run" {
+        return true;
+    }
+    let Some(mono_delta) = exact_at.checked_sub(anchor_mono) else {
+        return false;
+    };
+    let Some(wall_delta) = wallclock_delta_ms(base_wall, wall_ms) else {
+        return true;
+    };
+    let mono_delta_ms = u64::try_from(mono_delta.as_millis()).unwrap_or(u64::MAX);
+    wall_delta.abs_diff(mono_delta_ms) > WALLCLOCK_REANCHOR_DRIFT_MS
+}
+
 #[must_use]
 pub fn parse_wallclock_logcat_lines(
     text: &str,
-    mut system_server_anchor: Duration,
+    system_server_anchor: Duration,
 ) -> Vec<AndroidEvent> {
-    let mut anchor_wall_ms: Option<u64> = None;
+    let mut cursor_mono = system_server_anchor;
+    let mut cursor_wall_ms: Option<u64> = None;
+    let max_uptime = Duration::from_millis(AOSP_UPTIME_MAX_MS);
     let mut events = Vec::new();
     for line in text.lines() {
         let Some((wall_ms, tid, level, tag, message)) = split_threadtime_logcat_line(line) else {
             continue;
         };
 
-        if let Some(uptime_event) = parse_aosp_event_uptime_tag(tag, message) {
-            if tag == "boot_progress_system_run"
+        if is_aosp_boot_event_tag(tag) {
+            if let Some(uptime_event) = parse_aosp_event_uptime_tag(tag, message)
                 && let Some(exact_at) = uptime_event.timestamp()
             {
-                system_server_anchor = exact_at;
-                anchor_wall_ms = Some(wall_ms);
-            }
-            if uptime_event
-                .timestamp()
-                .is_some_and(|ts| ts <= Duration::from_secs(90))
-            {
+                if should_reanchor_wallclock(tag, exact_at, wall_ms, cursor_mono, cursor_wall_ms)
+                    || exact_at >= cursor_mono
+                {
+                    cursor_mono = exact_at;
+                    cursor_wall_ms = Some(wall_ms);
+                }
                 events.push(uptime_event);
             }
             continue;
         }
 
-        if anchor_wall_ms.is_none()
-            && (tag == "SystemServerTiming" || tag == "SystemServiceManager")
-        {
-            anchor_wall_ms = Some(wall_ms);
+        let initialized_here = cursor_wall_ms.is_none()
+            && (tag == "SystemServerTiming" || tag == "SystemServiceManager");
+        let base_wall = if let Some(prev_wall) = cursor_wall_ms {
+            prev_wall
+        } else if initialized_here {
+            wall_ms
+        } else {
+            continue;
+        };
+        let Some(delta_ms) = wallclock_step_ms(base_wall, wall_ms) else {
+            continue;
+        };
+        let Some(at) = cursor_mono.checked_add(Duration::from_millis(delta_ms)) else {
+            continue;
+        };
+        if at > max_uptime {
+            continue;
         }
-        let Some(base_wall) = anchor_wall_ms else {
-            continue;
-        };
-        let Some(delta_ms) = wall_ms.checked_sub(base_wall) else {
-            continue;
-        };
-        if delta_ms > 60_000 {
-            continue;
-        }
-        let Some(at) = system_server_anchor.checked_add(Duration::from_millis(delta_ms)) else {
-            continue;
-        };
         if let Some(event) = parse_logcat_payload(at, tid, level, tag, message) {
+            if initialized_here || delta_ms > 0 {
+                cursor_wall_ms = Some(wall_ms);
+                cursor_mono = at;
+            }
             events.push(event);
         }
     }
@@ -495,26 +626,34 @@ fn split_threadtime_logcat_line(line: &str) -> Option<(u64, u32, &str, &str, &st
     }
     let after_date = after_date.trim_start();
     let (time_str, after_time) = after_date.split_once(char::is_whitespace)?;
-    let wall_ms = parse_hms_millis(time_str)?;
     let (meta_before_colon, message_raw) = after_time.split_once(':')?;
-    let meta_tokens: Vec<&str> = meta_before_colon.split_whitespace().collect();
-    if meta_tokens.len() < 4 {
+    let mut meta_tokens = meta_before_colon.split_whitespace();
+    let tag = meta_tokens.next_back()?;
+    if !is_relevant_logcat_tag(tag) {
         return None;
     }
-    let tag = *meta_tokens.last()?;
-    let level = meta_tokens[meta_tokens.len().checked_sub(2)?];
-    let tid_str = meta_tokens[meta_tokens.len().checked_sub(3)?];
+    let level = meta_tokens.next_back()?;
+    let tid_str = meta_tokens.next_back()?;
+    let _pid = meta_tokens.next()?;
+    let wall_ms = parse_hms_millis(time_str)?;
     let tid: u32 = tid_str.parse().unwrap_or(0);
     Some((wall_ms, tid, level, tag, message_raw.trim()))
 }
 
+fn parse_fractional_millis(frac: &str) -> Option<u64> {
+    parse_scaled_fraction(frac, 3, 100)
+}
+
 fn parse_hms_millis(hms: &str) -> Option<u64> {
-    let (hms_part, ms_part) = hms.split_once('.')?;
+    let (hms_part, frac_part) = hms.split_once('.')?;
     let mut clock = hms_part.split(':');
     let hours: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
     let minutes: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
     let seconds: u64 = clock.next()?.parse().inspect_err(|_| ()).ok()?;
-    let millis: u64 = ms_part.parse().inspect_err(|_| ()).ok()?;
+    if clock.next().is_some() || hours >= 24 || minutes >= 60 || seconds >= 60 {
+        return None;
+    }
+    let millis = parse_fractional_millis(frac_part)?;
     let total_secs = hours
         .checked_mul(3600)?
         .checked_add(minutes.checked_mul(60)?)?
@@ -532,7 +671,7 @@ fn parse_uptime_millis_payload(message: &str, fallback_at: Duration) -> Duration
     token
         .parse::<u64>()
         .ok()
-        .filter(|ms| *ms > 0 && *ms <= 300_000)
+        .filter(|ms| *ms > 0 && *ms <= AOSP_UPTIME_MAX_MS)
         .map_or(fallback_at, Duration::from_millis)
 }
 
@@ -544,7 +683,7 @@ fn parse_aosp_event_uptime_tag(tag: &str, message: &str) -> Option<AndroidEvent>
         .next()?
         .parse::<u64>()
         .ok()?;
-    if exact_ms == 0 || exact_ms > 300_000 {
+    if exact_ms == 0 || exact_ms > AOSP_UPTIME_MAX_MS {
         return None;
     }
     let at = Duration::from_millis(exact_ms);
@@ -563,7 +702,10 @@ fn map_aosp_boot_event_tag(tag: &str, at: Duration) -> Option<AndroidEvent> {
         "boot_progress_ams_ready" => VendorMilestone::AmsReady,
         "boot_progress_enable_screen" => VendorMilestone::EnableScreen,
         "wm_boot_animation_done" | "sf_stop_bootanim" => {
-            return Some(AndroidEvent::BootCompleted { at });
+            return Some(AndroidEvent::BootCompleted {
+                at,
+                source: TimeSource::EventLog,
+            });
         }
         _ => return None,
     };
@@ -635,6 +777,9 @@ fn parse_logcat_payload(
             });
         }
         if tag == "SystemServerTiming"
+            && !message.is_empty()
+            && !matches!(level, "W" | "E" | "F")
+            && !message.contains(" took to complete:")
             && !message.starts_with("getUserSwitchability")
             && !message.starts_with("TM.")
             && !message.starts_with("hasUserRestriction")
@@ -657,7 +802,10 @@ fn parse_logcat_payload(
         });
     }
     if tag == "ActivityTaskManager" && message.contains("enableScreenAfterBoot") {
-        return Some(AndroidEvent::BootCompleted { at });
+        return Some(AndroidEvent::BootCompleted {
+            at,
+            source: TimeSource::Logcat,
+        });
     }
     None
 }
@@ -774,26 +922,27 @@ pub fn read_system_build_prop_sdk() -> Option<String> {
     fallback_build_sdk
 }
 
+const PLACEHOLDER_EXACT: [&str; 11] = [
+    "", "android", "unknown", "generic", "mainline", "missi", "qssi", "mssi", "essi", "ssi", "gsi",
+];
+
+const PLACEHOLDER_PREFIXES: [&str; 6] = ["missi_", "qssi_", "mssi_", "essi_", "gsi_", "aosp_"];
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 fn is_placeholder_identifier(val: &str) -> bool {
-    let lower = val.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "" | "android"
-            | "unknown"
-            | "generic"
-            | "mainline"
-            | "missi"
-            | "qssi"
-            | "mssi"
-            | "essi"
-            | "ssi"
-            | "gsi"
-    ) || lower.starts_with("missi_")
-        || lower.starts_with("qssi_")
-        || lower.starts_with("mssi_")
-        || lower.starts_with("essi_")
-        || lower.starts_with("gsi_")
-        || lower.starts_with("aosp_")
+    let trimmed = val.trim();
+    PLACEHOLDER_EXACT
+        .iter()
+        .any(|&exact| trimmed.eq_ignore_ascii_case(exact))
+        || PLACEHOLDER_PREFIXES
+            .iter()
+            .any(|&prefix| starts_with_ignore_ascii_case(trimmed, prefix))
 }
 
 #[must_use]
@@ -888,6 +1037,107 @@ struct ParsedOriginProps {
     oplus_rom: Option<String>,
 }
 
+fn apply_product_origin_prop(out: &mut ParsedOriginProps, key: &str, value: &str) {
+    if is_placeholder_identifier(value) {
+        return;
+    }
+    match key {
+        "ro.product.model"
+        | "ro.product.odm.model"
+        | "ro.product.my_manifest.model"
+        | "ro.product.vendor.model"
+        | "ro.product.product.model"
+        | "ro.product.system_ext.model"
+        | "ro.product.system.model"
+            if out.model.is_none() =>
+        {
+            out.model = Some(value.to_owned());
+        }
+        "ro.product.device"
+        | "ro.product.odm.device"
+        | "ro.product.my_manifest.device"
+        | "ro.product.vendor.device"
+        | "ro.product.product.device"
+        | "ro.product.system_ext.device"
+        | "ro.product.system.device"
+        | "ro.build.product"
+            if out.device.is_none() =>
+        {
+            out.device = Some(value.to_owned());
+        }
+        "ro.product.marketname"
+        | "ro.product.odm.marketname"
+        | "ro.product.my_manifest.marketname"
+        | "ro.product.vendor.marketname"
+        | "ro.product.product.marketname"
+        | "ro.product.system_ext.marketname"
+        | "ro.product.system.marketname"
+        | "ro.vendor.oplus.market.name"
+        | "ro.config.marketing_name"
+        | "ro.vivo.market.name"
+            if out.market_name.is_none() =>
+        {
+            out.market_name = Some(value.to_owned());
+        }
+        "ro.product.brand"
+        | "ro.product.odm.brand"
+        | "ro.product.my_manifest.brand"
+        | "ro.product.vendor.brand"
+        | "ro.product.product.brand"
+        | "ro.product.system_ext.brand"
+        | "ro.product.system.brand"
+            if out.brand.is_none() =>
+        {
+            out.brand = Some(value.to_owned());
+        }
+        _ => {}
+    }
+}
+
+fn apply_system_origin_prop(out: &mut ParsedOriginProps, key: &str, value: &str) {
+    match key {
+        "ro.build.display.id" if out.display_id.is_none() => {
+            out.display_id = Some(value.to_owned());
+        }
+        "ro.system.build.version.release" | "ro.build.version.release"
+            if out.android_release.is_none() =>
+        {
+            out.android_release = Some(value.to_owned());
+        }
+        "ro.mi.os.version.incremental"
+            if value.starts_with("OS")
+                && out
+                    .hyperos_name
+                    .as_deref()
+                    .is_none_or(|cur| value.len() > cur.len()) =>
+        {
+            out.hyperos_name = Some(value.to_owned());
+        }
+        "ro.mi.os.version.name" | "ro.mi.os.version.incremental" if out.hyperos_name.is_none() => {
+            out.hyperos_name = Some(value.to_owned());
+        }
+        "ro.miui.ui.version.name" if out.miui_name.is_none() => {
+            out.miui_name = Some(value.to_owned());
+        }
+        "ro.vivo.os.build.display.id" if out.vivo_os_display.is_none() => {
+            out.vivo_os_display = Some(value.to_owned());
+        }
+        "ro.build.version.oneui" if out.oneui_ver.is_none() => {
+            out.oneui_ver = Some(value.to_owned());
+        }
+        "ro.magic.version" | "msc.config.magic.version" if out.magic_ver.is_none() => {
+            out.magic_ver = Some(value.to_owned());
+        }
+        "ro.lineage.version" if out.lineage_ver.is_none() => {
+            out.lineage_ver = Some(value.to_owned());
+        }
+        "ro.build.version.oplusrom" if out.oplus_rom.is_none() => {
+            out.oplus_rom = Some(value.to_owned());
+        }
+        _ => {}
+    }
+}
+
 fn collect_origin_props(props_text: &str) -> ParsedOriginProps {
     let mut out = ParsedOriginProps::default();
     for line in props_text.lines() {
@@ -899,90 +1149,8 @@ fn collect_origin_props(props_text: &str) -> ParsedOriginProps {
         if value.is_empty() {
             continue;
         }
-        match key {
-            "ro.product.model" if !is_placeholder_identifier(value) => {
-                out.model = Some(value.to_owned());
-            }
-            "ro.product.odm.model"
-            | "ro.product.my_manifest.model"
-            | "ro.product.vendor.model"
-            | "ro.product.product.model"
-            | "ro.product.system_ext.model"
-            | "ro.product.system.model"
-                if out.model.is_none() && !is_placeholder_identifier(value) =>
-            {
-                out.model = Some(value.to_owned());
-            }
-            "ro.product.device" if !is_placeholder_identifier(value) => {
-                out.device = Some(value.to_owned());
-            }
-            "ro.product.odm.device"
-            | "ro.product.my_manifest.device"
-            | "ro.product.vendor.device"
-            | "ro.product.product.device"
-            | "ro.product.system_ext.device"
-            | "ro.product.system.device"
-            | "ro.build.product"
-                if out.device.is_none() && !is_placeholder_identifier(value) =>
-            {
-                out.device = Some(value.to_owned());
-            }
-            "ro.product.marketname"
-            | "ro.product.odm.marketname"
-            | "ro.product.my_manifest.marketname"
-            | "ro.product.vendor.marketname"
-            | "ro.product.product.marketname"
-            | "ro.product.system_ext.marketname"
-            | "ro.product.system.marketname"
-            | "ro.vendor.oplus.market.name"
-            | "ro.config.marketing_name"
-            | "ro.vivo.market.name"
-                if out.market_name.is_none() && !is_placeholder_identifier(value) =>
-            {
-                out.market_name = Some(value.to_owned());
-            }
-            "ro.product.brand" if !is_placeholder_identifier(value) => {
-                out.brand = Some(value.to_owned());
-            }
-            "ro.product.odm.brand"
-            | "ro.product.my_manifest.brand"
-            | "ro.product.vendor.brand"
-            | "ro.product.product.brand"
-            | "ro.product.system_ext.brand"
-            | "ro.product.system.brand"
-                if out.brand.is_none() && !is_placeholder_identifier(value) =>
-            {
-                out.brand = Some(value.to_owned());
-            }
-            "ro.build.display.id" => out.display_id = Some(value.to_owned()),
-            "ro.system.build.version.release" => out.android_release = Some(value.to_owned()),
-            "ro.build.version.release" if out.android_release.is_none() => {
-                out.android_release = Some(value.to_owned());
-            }
-            "ro.mi.os.version.incremental"
-                if value.starts_with("OS")
-                    && out
-                        .hyperos_name
-                        .as_deref()
-                        .is_none_or(|cur| value.len() > cur.len()) =>
-            {
-                out.hyperos_name = Some(value.to_owned());
-            }
-            "ro.mi.os.version.name" | "ro.mi.os.version.incremental"
-                if out.hyperos_name.is_none() =>
-            {
-                out.hyperos_name = Some(value.to_owned());
-            }
-            "ro.miui.ui.version.name" => out.miui_name = Some(value.to_owned()),
-            "ro.vivo.os.build.display.id" => out.vivo_os_display = Some(value.to_owned()),
-            "ro.build.version.oneui" => out.oneui_ver = Some(value.to_owned()),
-            "ro.magic.version" | "msc.config.magic.version" if out.magic_ver.is_none() => {
-                out.magic_ver = Some(value.to_owned());
-            }
-            "ro.lineage.version" => out.lineage_ver = Some(value.to_owned()),
-            "ro.build.version.oplusrom" => out.oplus_rom = Some(value.to_owned()),
-            _ => {}
-        }
+        apply_product_origin_prop(&mut out, key, value);
+        apply_system_origin_prop(&mut out, key, value);
     }
     out
 }
@@ -1109,14 +1277,16 @@ pub fn extract_boot_origin_with_options(
         Some(overrides.custom_system.trim().to_owned())
     };
 
+    let trimmed_uname = uname_release.trim();
     let kernel_ver = if overrides.hide_kernel_suffix {
-        uname_release
-            .split('-')
-            .take(2)
-            .collect::<Vec<_>>()
-            .join("-")
+        let mut parts = trimmed_uname.split('-');
+        match (parts.next(), parts.next()) {
+            (Some(first), Some(second)) => format!("{first}-{second}"),
+            (Some(first), None) => first.to_owned(),
+            (None, _) => String::new(),
+        }
     } else {
-        uname_release.trim().to_owned()
+        trimmed_uname.to_owned()
     };
     let kernel = if kernel_ver.is_empty() {
         "Linux".to_owned()
@@ -1155,8 +1325,66 @@ mod tests {
                 name: "artd".to_owned(),
                 pid: 1741,
                 status: 0,
+                signal: None,
                 oneshot: true,
                 took: Some(Duration::from_millis(58_152)),
+            })
+        );
+
+        let sig_line =
+            "<11>[   11.250000] init: Service 'surfaceflinger' (pid 1120) received signal 11";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(sig_line),
+            Some(AndroidEvent::NativeServiceExited {
+                at: Duration::from_millis(11_250),
+                name: "surfaceflinger".to_owned(),
+                pid: 1120,
+                status: 139,
+                signal: Some(11),
+                oneshot: false,
+                took: None,
+            })
+        );
+
+        let sig_oneshot = "14,211,12300000,-;init: Service 'vold' (pid 890) received signal 6 oneshot service took 0.420000 seconds in background";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(sig_oneshot),
+            Some(AndroidEvent::NativeServiceExited {
+                at: Duration::from_millis(12_300),
+                name: "vold".to_owned(),
+                pid: 890,
+                status: 134,
+                signal: Some(6),
+                oneshot: true,
+                took: Some(Duration::from_millis(420)),
+            })
+        );
+
+        let dmesg_with_semicolon = "<14>[    1.500000] init: processing action (post-fs-data) (/vendor/etc/init/foo;bar.rc:10)";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(dmesg_with_semicolon),
+            Some(AndroidEvent::InitAction {
+                at: Duration::from_millis(1_500),
+                action: "post-fs-data".to_owned(),
+            })
+        );
+
+        let dmesg_no_prio_commas_and_semicolon = "[    0.353057] KernelSU: Initialized with driver version: 35285, build: 1, tag: 999; extra";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(dmesg_no_prio_commas_and_semicolon),
+            Some(AndroidEvent::KernelSuReady {
+                at: Duration::from_micros(353_057),
+                version: "35285".to_owned(),
+            })
+        );
+
+        let multiline_kmsg = "14,210,591874410,-;init: ... started service 'zygote' has pid 1998\n SUBSYSTEM=platform\n DEVICE=+platform:init\n";
+        assert_eq!(
+            parse_kmsg_or_dmesg_line(multiline_kmsg),
+            Some(AndroidEvent::NativeServiceStarted {
+                at: Duration::from_micros(591_874_410),
+                name: "zygote".to_owned(),
+                pid: 1998,
             })
         );
     }
@@ -1171,6 +1399,18 @@ mod tests {
                 at: Duration::from_nanos(10_138_849_405),
                 stage: "STAGE_ANDROID_PMS_SCAN_START".to_owned(),
                 pid: 3744,
+            }
+        );
+
+        let binder_line =
+            "      2808.373445 : 1246-Binder:vold     : STAGE_NATIVE_FSMGR_CHECKFS_START";
+        let parsed_binder = parse_phoenix_line(binder_line).expect("binder comm with colon");
+        assert_eq!(
+            parsed_binder,
+            AndroidEvent::PhoenixStage {
+                at: Duration::from_nanos(2_808_373_445),
+                stage: "STAGE_NATIVE_FSMGR_CHECKFS_START".to_owned(),
+                pid: 1246,
             }
         );
     }
@@ -1202,6 +1442,7 @@ mod tests {
             parse_bootprof_line(done),
             Some(AndroidEvent::BootCompleted {
                 at: Duration::from_millis(18_250),
+                source: TimeSource::Bootprof,
             })
         );
     }
@@ -1232,6 +1473,99 @@ mod tests {
                 milestone: VendorMilestone::PmsSystemScanStart,
                 source: ProbeSource::EventLog,
             }
+        );
+    }
+
+    #[test]
+    fn wallclock_logcat_handles_usec_midnight_rollover_ntp_jump_and_slow_boot() {
+        assert_eq!(parse_hms_millis("08:00:09.412"), Some(28_809_412));
+        assert_eq!(parse_hms_millis("08:00:09.412500"), Some(28_809_412));
+        assert_eq!(parse_hms_millis("08:00:09.5"), Some(28_809_500));
+        assert_eq!(parse_hms_millis("08:00:09.05"), Some(28_809_050));
+        assert_eq!(parse_hms_millis("08:00:09.412abc"), None);
+
+        let midnight_and_usec = "\
+12-31 23:59:55.000123  1000  3657  3657 I boot_progress_system_run: 9000
+01-01 00:00:02.500999  1000  3657  3657 I SystemServiceManager: Starting phase 200
+";
+        let midnight_events =
+            parse_wallclock_logcat_lines(midnight_and_usec, Duration::from_secs(8));
+        assert_eq!(midnight_events.len(), 2);
+        assert_eq!(
+            midnight_events[1],
+            AndroidEvent::BootPhase {
+                at: Duration::from_millis(16_500),
+                phase: 200,
+            }
+        );
+
+        let ntp_jump_and_slow = "\
+01-01 08:00:09.412  1000  3657  3657 I boot_progress_system_run: 9412
+12-06 15:40:12.256  1000  3657  3657 I boot_progress_pms_scan_end: 11256
+12-06 15:40:12.400  1000  3657  3657 I SystemServiceManager: Starting phase 500
+12-06 15:42:00.000  1000  3657  3657 I boot_progress_enable_screen: 125000
+";
+        let jump_events = parse_wallclock_logcat_lines(ntp_jump_and_slow, Duration::from_secs(9));
+        assert_eq!(jump_events.len(), 4);
+        assert_eq!(
+            jump_events[2],
+            AndroidEvent::BootPhase {
+                at: Duration::from_millis(11_400),
+                phase: 500,
+            }
+        );
+        assert_eq!(
+            jump_events[3],
+            AndroidEvent::VendorProbe {
+                at: Duration::from_secs(125),
+                milestone: VendorMilestone::EnableScreen,
+                source: ProbeSource::EventLog,
+            }
+        );
+    }
+
+    #[test]
+    fn wallclock_logcat_rolling_cursor_handles_slow_boot_jitter_and_rejects_bad_aosp_tags() {
+        // Without events-buffer anchors: >60s slow boot, small negative cross-buffer jitter,
+        // rejected 0ms / >300s AOSP event tags, and total 300s synthetic cap.
+        let slow_and_jitter = "\
+01-01 08:00:10.000  1000  3000  3000 D SystemServerTiming: StartPackageManagerService
+01-01 08:00:50.000  1000  3000  3000 I SystemServiceManager: Starting phase 200
+01-01 08:01:30.000  1000  3000  3000 I SystemServiceManager: Starting phase 500
+01-01 08:01:29.500  1000  3000  3000 D SystemServerTiming: CrossBufferService
+01-01 08:01:30.250  1000  3000  3000 I SystemServiceManager: Starting phase 600
+01-01 08:01:31.000  1000  3000  3000 I boot_progress_enable_screen: 0
+01-01 08:01:32.000  1000  3000  3000 I boot_progress_enable_screen: 450000
+01-01 08:01:33.000  1000  3000  3000 I sf_stop_bootanim: 0
+01-01 08:01:34.000  1000  3000  3000 I wm_boot_animation_done: 999999
+";
+        let events = parse_wallclock_logcat_lines(slow_and_jitter, Duration::from_secs(10));
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0].timestamp(), Some(Duration::from_secs(10)));
+        assert_eq!(events[1].timestamp(), Some(Duration::from_secs(50)));
+        // >60s total elapsed (80s from initial anchor) accepted via rolling cursor.
+        assert_eq!(events[2].timestamp(), Some(Duration::from_secs(90)));
+        // -500ms cross-buffer jitter clamped to 0ms delta without rewinding cursor.
+        assert_eq!(events[3].timestamp(), Some(Duration::from_secs(90)));
+        // Next forward line advances cleanly from the 08:01:30.000 high-water mark (+250ms).
+        assert_eq!(events[4].timestamp(), Some(Duration::from_millis(90_250)));
+
+        // Synthetic uptime rolling past 300s is bounded by AOSP_UPTIME_MAX_MS.
+        let past_cap = "\
+01-01 08:00:10.000  1000  3000  3000 I SystemServiceManager: Starting phase 100
+01-01 08:01:00.000  1000  3000  3000 I SystemServiceManager: Starting phase 200
+01-01 08:01:50.000  1000  3000  3000 I SystemServiceManager: Starting phase 300
+01-01 08:02:40.000  1000  3000  3000 I SystemServiceManager: Starting phase 400
+01-01 08:03:30.000  1000  3000  3000 I SystemServiceManager: Starting phase 500
+01-01 08:04:20.000  1000  3000  3000 I SystemServiceManager: Starting phase 600
+01-01 08:05:10.000  1000  3000  3000 I SystemServiceManager: Starting phase 1000
+";
+        let capped = parse_wallclock_logcat_lines(past_cap, Duration::from_secs(20));
+        // 20, 70, 120, 170, 220, 270 accepted; 320s rejected.
+        assert_eq!(capped.len(), 6);
+        assert_eq!(
+            capped.last().and_then(AndroidEvent::timestamp),
+            Some(Duration::from_secs(270))
         );
     }
 
@@ -1267,6 +1601,45 @@ mod tests {
                 tid: 4426,
             })
         );
+
+        // Irrelevant tags, empty messages, W/E/F levels, and malformed completion lines are rejected.
+        assert_eq!(
+            parse_monotonic_logcat_line("    10.200  1000  1234  1234 D SurfaceFlinger: vsync"),
+            None
+        );
+        assert_eq!(
+            parse_monotonic_logcat_line("    10.200  1000  3744  3744 D SystemServerTiming:   "),
+            None
+        );
+        assert_eq!(
+            parse_monotonic_logcat_line(
+                "    10.200  1000  3744  3744 W SystemServerTiming: Unfinished trace"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_monotonic_logcat_line(
+                "    10.200  1000  3744  3744 D SystemServerTiming: Foo took to complete: 1.5s"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_boot_kpi_line("init_first_stage_start  0.412"),
+            Some(AndroidEvent::InitStage {
+                at: Duration::from_millis(412),
+                stage: "first".to_owned(),
+                source: TimeSource::BootKpi,
+            })
+        );
+        assert_eq!(
+            parse_phoenix_line(
+                "     17927.054169 : 4426-android.display : STAGE_ANDROID_BOOT_COMPLETED"
+            ),
+            Some(AndroidEvent::BootCompleted {
+                at: Duration::from_nanos(17_927_054_169),
+                source: TimeSource::Phoenix,
+            })
+        );
     }
 
     #[test]
@@ -1291,6 +1664,11 @@ mod tests {
             mi_origin.system,
             OriginDetail::Known("Xiaomi HyperOS OS2.0.102.0.VOBCNXM".to_owned())
         );
+
+        let trimmed_origin = extract_boot_origin(mi_props, "  6.6.50-android15\n");
+        assert_eq!(trimmed_origin.kernel, "Linux 6.6.50-android15");
+        let empty_kernel = extract_boot_origin(mi_props, "   \n");
+        assert_eq!(empty_kernel.kernel, "Linux");
     }
 
     #[test]
@@ -1325,6 +1703,24 @@ mod tests {
         assert_eq!(
             decode_utf8_lines(mixed_bytes),
             "[ro.good.one]: [ok]\n[ro.good.two]: [37]"
+        );
+
+        // Earlier ODM/vendor build.prop values must not be clobbered by later /system or getprop lines.
+        let layered = concat!(
+            "[ro.product.odm.model]: [2410DPN6CC]\n",
+            "[ro.product.odm.device]: [haotian]\n",
+            "[ro.product.odm.brand]: [Xiaomi]\n",
+            "[ro.build.display.id]: [ODM_DISPLAY_1.0]\n",
+            "[ro.product.model]: [GenericSystemModel]\n",
+            "[ro.product.device]: [generic_sys]\n",
+            "[ro.product.brand]: [GenericBrand]\n",
+            "[ro.build.display.id]: [SYSTEM_DISPLAY_0.1]\n",
+        );
+        let layered_origin = extract_boot_origin(layered, "6.6.118-android15");
+        assert_eq!(layered_origin.host, "Xiaomi haotian");
+        assert_eq!(
+            layered_origin.system,
+            OriginDetail::Known("ODM_DISPLAY_1.0".to_owned())
         );
     }
 }

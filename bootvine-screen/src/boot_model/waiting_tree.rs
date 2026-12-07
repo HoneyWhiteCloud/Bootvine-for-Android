@@ -1,10 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use petgraph::{
-    Direction::Incoming,
-    graphmap::DiGraphMap,
-    visit::{Dfs, Walker},
-};
+use petgraph::{Direction::Incoming, graphmap::DiGraphMap};
 
 use super::{
     BootState, FailureKind, JobKind, Outcome, PendingJob, PendingRun, Phase, Progress, RunDeadline,
@@ -17,11 +13,6 @@ type WaitingGraph<'a> = DiGraphMap<&'a str, ()>;
 struct WaitingEdge<'a> {
     waiter: &'a str,
     dependency: &'a str,
-}
-
-struct ReachableSibling<'a> {
-    unit: &'a str,
-    reaches: HashSet<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,16 +88,16 @@ impl UnitRecord {
 impl BootState {
     #[must_use]
     pub fn waiting_forest(&self, finished_since: Duration) -> Vec<TreeNode> {
-        let milestone = |unit: &str| self.milestone_targets.iter().any(|target| target == unit);
+        let milestones: HashSet<&str> = self.milestone_targets.iter().map(String::as_str).collect();
         let mut graph = WaitingGraph::new();
         self.units
             .iter()
             .filter(|(name, record)| match record.progress {
                 Progress::Pending(_) | Progress::Finished(Outcome::Failed(_)) => true,
                 Progress::Finished(Outcome::Succeeded { at }) => {
-                    at >= finished_since || milestone(name)
+                    at >= finished_since || milestones.contains(name.as_str())
                 }
-                Progress::Finished(Outcome::Abandoned) => milestone(name),
+                Progress::Finished(Outcome::Abandoned) => milestones.contains(name.as_str()),
                 Progress::Untouched => false,
             })
             .for_each(|(name, _)| {
@@ -129,21 +120,23 @@ impl BootState {
             .iter()
             .map(String::as_str)
             .filter(|target| graph.contains_node(target))
-            .chain(root.filter(|root| !milestone(root)))
+            .chain(root.filter(|root| !milestones.contains(*root)))
             .collect();
-        let mut unblocked: Vec<&str> = graph
-            .nodes()
-            .filter(|name| {
-                graph.neighbors_directed(name, Incoming).next().is_none() && !stages.contains(name)
-            })
-            .collect();
-        self.sort_siblings(&mut unblocked);
-        let mut leftovers: Vec<&str> = graph.nodes().collect();
-        self.sort_siblings(&mut leftovers);
-        if self.phase == Phase::User {
-            unblocked.clear();
-            leftovers.clear();
-        }
+        let (unblocked, leftovers) = if self.phase == Phase::User {
+            (Vec::new(), Vec::new())
+        } else {
+            let mut unblocked: Vec<&str> = graph
+                .nodes()
+                .filter(|name| {
+                    graph.neighbors_directed(name, Incoming).next().is_none()
+                        && !stages.contains(name)
+                })
+                .collect();
+            self.sort_siblings(&mut unblocked);
+            let mut leftovers: Vec<&str> = graph.nodes().collect();
+            self.sort_siblings(&mut leftovers);
+            (unblocked, leftovers)
+        };
         let mut visited = HashSet::new();
         let mut forest = Vec::new();
         stages
@@ -155,7 +148,7 @@ impl BootState {
                 if visited.contains(top) {
                     return;
                 }
-                let stage = self.grow(top, &graph, &mut visited);
+                let stage = self.grow(top, &graph, &milestones, &mut visited);
                 if stage.row.status != RowStatus::Done || !stage.children.is_empty() {
                     forest.push(stage);
                 }
@@ -167,6 +160,7 @@ impl BootState {
         &'a self,
         unit: &'a str,
         graph: &WaitingGraph<'a>,
+        milestones: &HashSet<&'a str>,
         visited: &mut HashSet<&'a str>,
     ) -> TreeNode {
         visited.insert(unit);
@@ -179,32 +173,38 @@ impl BootState {
             status: record.row_status(),
             chain: Vec::new(),
         };
-        let siblings: Vec<ReachableSibling> = graph
+        let candidates: Vec<&'a str> = graph
             .neighbors(unit)
-            .filter(|dependency| {
-                !visited.contains(dependency)
-                    && !self
-                        .milestone_targets
+            .filter(|dependency| !visited.contains(dependency) && !milestones.contains(dependency))
+            .collect();
+        let mut children: Vec<&'a str> = if candidates.len() <= 1 {
+            candidates
+        } else {
+            let mut stack = Vec::new();
+            let reachable: Vec<HashSet<&'a str>> = candidates
+                .iter()
+                .map(|&sibling| reachable_from(sibling, graph, milestones, visited, &mut stack))
+                .collect();
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|&(child_idx, &child)| {
+                    let child_reaches = &reachable[child_idx];
+                    !candidates
                         .iter()
-                        .any(|target| target == dependency)
-            })
-            .map(|sibling| ReachableSibling {
-                unit: sibling,
-                reaches: Dfs::new(graph, sibling).iter(graph).collect(),
-            })
-            .collect();
-        let mut children: Vec<&str> = siblings
-            .iter()
-            .filter(|child| {
-                !siblings.iter().any(|sibling| {
-                    sibling.unit != child.unit
-                        && sibling.reaches.contains(child.unit)
-                        && !child.reaches.contains(sibling.unit)
+                        .enumerate()
+                        .any(|(sibling_idx, &sibling)| {
+                            sibling_idx != child_idx
+                                && reachable[sibling_idx].contains(child)
+                                && !child_reaches.contains(sibling)
+                        })
                 })
-            })
-            .map(|child| child.unit)
-            .collect();
-        self.sort_siblings(&mut children);
+                .map(|(_, &child)| child)
+                .collect()
+        };
+        if children.len() > 1 {
+            self.sort_siblings(&mut children);
+        }
         visited.extend(children.iter().copied());
         TreeNode {
             row,
@@ -212,7 +212,7 @@ impl BootState {
                 .into_iter()
                 .map(|child| {
                     visited.remove(child);
-                    self.grow(child, graph, visited)
+                    self.grow(child, graph, milestones, visited)
                 })
                 .collect(),
         }
@@ -222,14 +222,10 @@ impl BootState {
         let Some(record) = self.units.get(waiter) else {
             return Vec::new();
         };
-        let takes_down = |waiting_record: &UnitRecord| {
-            matches!(
-                waiting_record.progress,
-                Progress::Pending(PendingJob {
-                    kind: JobKind::TakesDown,
-                    ..
-                })
-            )
+        let takes_down = |waiting_record: &UnitRecord| match waiting_record.progress {
+            Progress::Pending(PendingJob { kind, .. }) => kind == JobKind::TakesDown,
+            Progress::Finished(_) => waiting_record.last_job_kind == Some(JobKind::TakesDown),
+            Progress::Untouched => false,
         };
         let pending_job = |dependency: &&'a str| graph.contains_node(dependency);
         let taking_down = |dependency: &&'a str| takes_down(&self.units[*dependency]);
@@ -267,6 +263,34 @@ impl BootState {
         };
         names.sort_by(|left, right| rank(left).cmp(&rank(right)).then_with(|| left.cmp(right)));
     }
+}
+
+fn reachable_from<'a>(
+    start: &'a str,
+    graph: &WaitingGraph<'a>,
+    milestones: &HashSet<&'a str>,
+    visited: &HashSet<&'a str>,
+    stack: &mut Vec<&'a str>,
+) -> HashSet<&'a str> {
+    stack.clear();
+    stack.extend(
+        graph
+            .neighbors(start)
+            .filter(|dep| !visited.contains(dep) && !milestones.contains(dep)),
+    );
+    if stack.is_empty() {
+        return HashSet::new();
+    }
+    let mut seen = HashSet::new();
+    seen.insert(start);
+    while let Some(node) = stack.pop() {
+        if seen.insert(node) {
+            stack.extend(graph.neighbors(node).filter(|dep| {
+                !visited.contains(dep) && !milestones.contains(dep) && !seen.contains(dep)
+            }));
+        }
+    }
+    seen
 }
 
 #[cfg(test)]
@@ -397,5 +421,76 @@ mod tests {
             ],
         );
         assert_eq!(waiting_rows(&state).len(), 2);
+    }
+
+    #[test]
+    fn finished_and_failed_stopping_units_keep_their_shutdown_nesting() {
+        use crate::boot_model::JobResult;
+        use crate::boot_test_fixtures::MS;
+
+        let mut finished = queued_boot(
+            Phase::Shutdown,
+            Duration::ZERO,
+            [
+                waiting("network.target", &[])
+                    .ordered_before(&["web.service"])
+                    .stopping(),
+                waiting("web.service", &["network.target"]).stopping(),
+            ],
+        );
+        finished.finish_job(2, JobResult::Done, 1000 * MS);
+        assert_eq!(
+            tree_outline(&flatten_forest(finished.waiting_forest(Duration::ZERO))),
+            ["network.target", "  web"]
+        );
+
+        let mut failed = queued_boot(
+            Phase::Shutdown,
+            Duration::ZERO,
+            [
+                waiting("network.target", &[])
+                    .ordered_before(&["web.service"])
+                    .stopping(),
+                waiting("web.service", &["network.target"]).stopping(),
+            ],
+        );
+        failed.finish_job(2, JobResult::Failed, 1000 * MS);
+        assert_eq!(
+            tree_outline(&flatten_forest(failed.waiting_forest(5000 * MS))),
+            ["network.target", "  web"]
+        );
+    }
+
+    #[test]
+    fn ancestor_cycle_does_not_prune_siblings_in_user_phase() {
+        let state = queued_boot(
+            Phase::User,
+            Duration::ZERO,
+            [
+                waiting("default.target", &["p.service"]),
+                waiting("p.service", &["a.service", "b.service"]),
+                waiting("a.service", &["p.service"]),
+                waiting("b.service", &[]),
+            ],
+        );
+        assert_eq!(outline(&state), ["default.target", "  p", "    a", "    b"]);
+    }
+
+    #[test]
+    fn dag_edge_across_milestone_keeps_unit_in_earliest_stage() {
+        let state = queued_boot(
+            Phase::Host,
+            Duration::ZERO,
+            [
+                waiting("basic.target", &["a.service", "c.service"]),
+                waiting("a.service", &["multi-user.target"]),
+                waiting("multi-user.target", &["c.service"]),
+                waiting("c.service", &[]),
+            ],
+        );
+        assert_eq!(
+            outline(&state),
+            ["basic.target", "  a", "  c", "multi-user.target"]
+        );
     }
 }

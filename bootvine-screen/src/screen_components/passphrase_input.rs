@@ -1,6 +1,6 @@
-use std::mem::take;
+use std::mem::replace;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const ROOM_FOR_TYPING: usize = 512;
 
@@ -33,11 +33,22 @@ pub enum KeyEffect {
 
 pub fn type_key(typed: &mut Zeroizing<String>, key: KeyPress) -> KeyEffect {
     match key {
-        KeyPress::Enter => return KeyEffect::Submitted(Zeroizing::new(take(&mut **typed))),
-        KeyPress::Backspace => {
-            typed.pop();
+        KeyPress::Enter => {
+            return KeyEffect::Submitted(Zeroizing::new(replace(
+                &mut **typed,
+                String::with_capacity(ROOM_FOR_TYPING),
+            )));
         }
-        KeyPress::ClearLine => typed.clear(),
+        KeyPress::Backspace => {
+            if let Some(last) = typed.chars().next_back() {
+                let keep_len = typed.len() - last.len_utf8();
+                let mut retained = Zeroizing::new(String::with_capacity(ROOM_FOR_TYPING));
+                retained.push_str(&typed[..keep_len]);
+                typed.zeroize();
+                *typed = retained;
+            }
+        }
+        KeyPress::ClearLine => typed.zeroize(),
         KeyPress::Character(character) if typed.len() + character.len_utf8() <= ROOM_FOR_TYPING => {
             typed.push(character);
         }
@@ -84,5 +95,20 @@ mod tests {
             KeyEffect::Submitted(Zeroizing::new("secret".to_owned()))
         );
         assert_eq!(typed.as_str(), "");
+        assert!(typed.capacity() >= ROOM_FOR_TYPING);
+    }
+
+    #[test]
+    fn backspace_and_clear_preserve_preallocated_capacity() {
+        let mut typed = typed("séc");
+        type_key(&mut typed, KeyPress::Backspace);
+        assert_eq!(typed.as_str(), "sé");
+        assert!(typed.capacity() >= ROOM_FOR_TYPING);
+        type_key(&mut typed, KeyPress::Backspace);
+        assert_eq!(typed.as_str(), "s");
+        assert!(typed.capacity() >= ROOM_FOR_TYPING);
+        type_key(&mut typed, KeyPress::ClearLine);
+        assert_eq!(typed.as_str(), "");
+        assert!(typed.capacity() >= ROOM_FOR_TYPING);
     }
 }

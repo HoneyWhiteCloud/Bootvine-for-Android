@@ -42,6 +42,7 @@
   --shape-xl: 24px;
   --shape-lg: 16px;
   --shape-md: 12px;
+  --shape-sm: 8px;
   --shape-full: 999px;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -82,6 +83,10 @@
   --md-sys-color-on-secondary: #ffffff;
   --md-sys-color-secondary-container: #dbe2f9;
   --md-sys-color-on-secondary-container: #141b2c;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
   --md-status-ok-bg: rgba(25, 135, 68, 0.13);
   --md-status-ok-fg: #146c38;
   --md-status-warn-bg: rgba(181, 102, 0, 0.13);
@@ -183,6 +188,7 @@ p {
 }
 
 .md3-progress-track {
+  stroke: var(--md-sys-color-secondary-container);
   stroke: color-mix(in srgb, var(--md-sys-color-secondary-container) 78%, transparent);
 }
 
@@ -292,7 +298,7 @@ p {
 .md-top-bar {
   position: relative;
   flex-shrink: 0;
-  z-index: 30;
+  z-index: 45;
   padding-top: var(--inset-top);
   background-color: var(--md-sys-color-surface);
   transition-property: background-color;
@@ -417,6 +423,7 @@ p {
   right: 0;
   top: 100%;
   z-index: 35;
+  max-height: calc(100vh - 72px);
   max-height: calc(100dvh - 72px);
   overflow-y: auto;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
@@ -556,6 +563,42 @@ p {
   font-size: 12.5px;
 }
 /* @DEMO_END */
+
+.build-notice-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: calc(100% - 28px);
+  max-width: 692px;
+  margin: 6px auto 2px;
+  padding: 10px 14px;
+  border-radius: var(--shape-lg);
+  background-color: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.build-notice-banner[data-kind="local"],
+.build-notice-banner[data-kind="ci_unsigned"] {
+  background-color: var(--md-status-warn-bg);
+  color: var(--md-status-warn-fg);
+  border-color: var(--md-status-warn-fg);
+}
+
+.build-notice-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 1.5px;
+}
+
+.build-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 
 /* Android MD3 Scaffold Viewport & Pre-Mounted Destination Screens */
 .md-main {
@@ -961,7 +1004,7 @@ p {
   border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 
-.md-card > .md-field:first-of-type {
+.md-card > .card-header + .md-field {
   border-top: none;
   padding-top: 2px;
 }
@@ -1023,6 +1066,11 @@ p {
   cursor: grabbing;
 }
 
+.md-slider-wrap.disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
 .md-slider-native {
   position: absolute;
   inset: 0;
@@ -1063,6 +1111,7 @@ p {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
   transform: translate(-50%, -50%);
   pointer-events: auto;
+  touch-action: none;
   cursor: grab;
   transition:
     transform 120ms var(--ease-standard),
@@ -1074,14 +1123,17 @@ p {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 36px;
-  height: 36px;
+  width: 48px;
+  height: 44px;
   border-radius: 50%;
   transform: translate(-50%, -50%);
 }
 
 @media (hover: hover) {
   .md-slider-thumb:hover {
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.32),
+      0 0 0 6px var(--md-sys-color-primary-container);
     box-shadow:
       0 1px 4px rgba(0, 0, 0, 0.32),
       0 0 0 8px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
@@ -1091,12 +1143,18 @@ p {
 .md-slider-native:focus-visible ~ .md-slider-track .md-slider-thumb {
   box-shadow:
     0 1px 4px rgba(0, 0, 0, 0.32),
+    0 0 0 8px var(--md-sys-color-primary-container);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.32),
     0 0 0 8px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
 }
 
 .md-slider-wrap.dragging .md-slider-thumb {
   cursor: grabbing;
   transform: translate(-50%, -50%) scale(1.12);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    0 0 0 10px var(--md-sys-color-primary-container);
   box-shadow:
     0 2px 6px rgba(0, 0, 0, 0.36),
     0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
@@ -1696,7 +1754,7 @@ p {
 .save-up-btn {
   min-height: 30px;
   padding: 0 10px 0 6px;
-  border-radius: var(--shape-sm);
+  border-radius: var(--shape-md);
   border: none;
   background-color: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface);
@@ -1867,6 +1925,7 @@ p {
   min-height: 64px;
   padding: 6px;
   border-radius: var(--shape-full);
+  background-color: var(--md-sys-color-surface-container-high);
   background-color: color-mix(
     in srgb,
     var(--md-sys-color-surface-container-high) 84%,
@@ -1874,6 +1933,7 @@ p {
   );
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid var(--md-sys-color-outline-variant);
   border: 1px solid
     color-mix(in srgb, var(--md-sys-color-outline-variant) 68%, transparent);
   box-shadow:
@@ -1887,11 +1947,13 @@ p {
 }
 
 :root[data-scheme="light"] .md-nav-bar {
+  background-color: var(--md-sys-color-surface-container-low);
   background-color: color-mix(
     in srgb,
     var(--md-sys-color-surface-container-low) 86%,
     #ffffff
   );
+  border-color: var(--md-sys-color-outline-variant);
   border-color: color-mix(
     in srgb,
     var(--md-sys-color-outline-variant) 75%,
@@ -2095,6 +2157,7 @@ p {
     width: 76px;
     min-height: 0;
     height: auto;
+    max-height: calc(100vh - 32px);
     max-height: calc(100dvh - 32px);
     padding: 6px;
     display: flex;
@@ -2159,6 +2222,18 @@ p {
       );
   }
   /* @DEMO_END */
+
+  .build-notice-banner {
+    width: auto;
+    max-width: none;
+    margin: 6px
+      max(24px, calc(50% - var(--rail-clearance) / 2 - var(--workspace-max) / 2))
+      2px
+      max(
+        calc(var(--rail-clearance) + 12px),
+        calc(50% + var(--rail-clearance) / 2 - var(--workspace-max) / 2)
+      );
+  }
 
   .tab-view {
     padding: 16px
@@ -2301,6 +2376,7 @@ p {
   #panel-logs .md-code-block {
     flex: 1 1 auto;
     min-height: 360px;
+    max-height: max(380px, calc(100vh - 230px));
     max-height: max(380px, calc(100dvh - 230px));
     font-size: 12px;
   }

@@ -1,0 +1,353 @@
+(() => {
+  "use strict";
+
+  const UI = (window.BootvineUI = window.BootvineUI || {});
+  const { MODULE_DIR } = UI.constants;
+  const { state, bridge } = UI;
+  const { t, execRootWithTimeout, recordDiagEvent } = bridge;
+
+  const OFFICIAL_PUBLIC_MODULUS_HEX =
+    "ee0474db019ba14c429b460581bb353fe49c2b9697d231a7122a7506eb560ff5" +
+    "bda56ea31411ab944fa93a50f7033d2f28a13e21394ab0e6ad3e9a9012c75dd0" +
+    "0d984867fd517f42098bdd11382acd240c70f1a14ee8fde23bed398168a04d42" +
+    "170f2f31e7797e476d193eff17a22aad4d64b2cdd90235f79133f6b73d9fc64e" +
+    "870a335d1dd21fdc3815b86173b0573e8676a2833fdfa362fe886e7d1167114c" +
+    "db194c82f199667e62f72a1bf8b23f9e643459c0b397cb64d960d4b99181c74b" +
+    "3ec8a17e3d049c79b3619c2c97af182036af4e717ea4ab875585d1c5228a300d" +
+    "f614fafff79d1b8e38f9c093496df847621d8a527296fae1bd6503c4237d6bed";
+  const OFFICIAL_PUBLIC_EXP = 65537n;
+  const RSA_BLOCK_BYTES = 256;
+
+  // RFC 8017 Section 9.2 DER DigestInfo prefix for SHA-256 (19 bytes)
+  const SHA256_DER_PREFIX = new Uint8Array([
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+    0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+  ]);
+
+  const SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+
+  function rotr32(x, n) {
+    return (x >>> n) | (x << (32 - n));
+  }
+
+  function sha256Bytes(msgBytes) {
+    const bitLen = msgBytes.length * 8;
+    const padLen = ((msgBytes.length + 9 + 63) & ~63);
+    const buf = new Uint8Array(padLen);
+    buf.set(msgBytes, 0);
+    buf[msgBytes.length] = 0x80;
+    const view = new DataView(buf.buffer);
+    view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+    let h0 = 0x6a09e667;
+    let h1 = 0xbb67ae85;
+    let h2 = 0x3c6ef372;
+    let h3 = 0xa54ff53a;
+    let h4 = 0x510e527f;
+    let h5 = 0x9b05688c;
+    let h6 = 0x1f83d9ab;
+    let h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+
+    for (let off = 0; off < padLen; off += 64) {
+      for (let i = 0; i < 16; i += 1) {
+        w[i] = view.getUint32(off + i * 4, false);
+      }
+      for (let i = 16; i < 64; i += 1) {
+        const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+
+      let a = h0;
+      let b = h1;
+      let c = h2;
+      let d = h3;
+      let e = h4;
+      let f = h5;
+      let g = h6;
+      let h = h7;
+
+      for (let i = 0; i < 64; i += 1) {
+        const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) >>> 0;
+
+        h = g;
+        g = f;
+        f = e;
+        e = (d + temp1) >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) >>> 0;
+      }
+
+      h0 = (h0 + a) >>> 0;
+      h1 = (h1 + b) >>> 0;
+      h2 = (h2 + c) >>> 0;
+      h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0;
+      h5 = (h5 + f) >>> 0;
+      h6 = (h6 + g) >>> 0;
+      h7 = (h7 + h) >>> 0;
+    }
+
+    const out = new Uint8Array(32);
+    const outView = new DataView(out.buffer);
+    outView.setUint32(0, h0, false);
+    outView.setUint32(4, h1, false);
+    outView.setUint32(8, h2, false);
+    outView.setUint32(12, h3, false);
+    outView.setUint32(16, h4, false);
+    outView.setUint32(20, h5, false);
+    outView.setUint32(24, h6, false);
+    outView.setUint32(28, h7, false);
+    return out;
+  }
+
+  function modPow(base, exp, mod) {
+    let result = 1n;
+    let b = base % mod;
+    let e = exp;
+    while (e > 0n) {
+      if ((e & 1n) === 1n) {
+        result = (result * b) % mod;
+      }
+      e >>= 1n;
+      if (e > 0n) {
+        b = (b * b) % mod;
+      }
+    }
+    return result;
+  }
+
+  function isHex64(val) {
+    return typeof val === "string" && /^[0-9a-f]{64}$/.test(val);
+  }
+
+  function isSafeRelPath(rel) {
+    return (
+      typeof rel === "string" &&
+      /^[A-Za-z0-9._/-]+$/.test(rel) &&
+      !rel.startsWith("/") &&
+      !rel.includes("..")
+    );
+  }
+
+  function buildCanonicalBytes(info) {
+    const sortedKeys = Object.keys(info.files).sort();
+    const lines = [
+      "bootvine-build-v1",
+      `channel=${info.channel}`,
+      `version=${info.version}`,
+      `version_code=${info.versionCode}`,
+      `commit=${info.commit}`,
+      `bins=${info.bins.join(",")}`,
+    ];
+    for (const rel of sortedKeys) {
+      lines.push(`file:${rel}=${info.files[rel]}`);
+    }
+    return new TextEncoder().encode(lines.join("\n"));
+  }
+
+  function verifyManifestSignature(info) {
+    try {
+      if (!info || typeof info !== "object" || info.schema !== 1) return false;
+      if (!["release", "prerelease", "ci", "local"].includes(info.channel)) return false;
+      if (typeof info.version !== "string" || !info.version) return false;
+      if (!Number.isInteger(info.versionCode) || info.versionCode <= 0) return false;
+      if (typeof info.commit !== "string" || !info.commit) return false;
+      if (!Array.isArray(info.bins) || info.bins.length === 0 || !info.bins.every(isHex64)) return false;
+      if (!info.files || typeof info.files !== "object") return false;
+      const fileKeys = Object.keys(info.files);
+      if (fileKeys.length < 10) return false;
+      for (const k of fileKeys) {
+        if (!isSafeRelPath(k) || !isHex64(info.files[k])) return false;
+      }
+      if (typeof info.signature !== "string" || !/^[0-9a-f]{512}$/.test(info.signature)) {
+        return false;
+      }
+
+      const nBig = BigInt(`0x${OFFICIAL_PUBLIC_MODULUS_HEX}`);
+      const sBig = BigInt(`0x${info.signature}`);
+      if (sBig <= 1n || sBig >= nBig) return false;
+
+      const emBig = modPow(sBig, OFFICIAL_PUBLIC_EXP, nBig);
+      const emHex = emBig.toString(16).padStart(RSA_BLOCK_BYTES * 2, "0");
+      if (emHex.length !== RSA_BLOCK_BYTES * 2) return false;
+
+      const em = new Uint8Array(RSA_BLOCK_BYTES);
+      for (let i = 0; i < RSA_BLOCK_BYTES; i += 1) {
+        em[i] = parseInt(emHex.slice(i * 2, i * 2 + 2), 16);
+      }
+
+      const digest = sha256Bytes(buildCanonicalBytes(info));
+      const tLen = SHA256_DER_PREFIX.length + digest.length;
+      const psEnd = RSA_BLOCK_BYTES - tLen - 1;
+      if (psEnd < 11) return false;
+
+      let diff = em[0] ^ 0x00;
+      diff |= em[1] ^ 0x01;
+      for (let i = 2; i < psEnd; i += 1) {
+        diff |= em[i] ^ 0xff;
+      }
+      diff |= em[psEnd] ^ 0x00;
+      const derStart = psEnd + 1;
+      for (let i = 0; i < SHA256_DER_PREFIX.length; i += 1) {
+        diff |= em[derStart + i] ^ SHA256_DER_PREFIX[i];
+      }
+      const hashStart = derStart + SHA256_DER_PREFIX.length;
+      for (let i = 0; i < digest.length; i += 1) {
+        diff |= em[hashStart + i] ^ digest[i];
+      }
+      return diff === 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function formatMetaLabel(info) {
+    if (!info || typeof info !== "object") return "dev";
+    const parts = [];
+    const ver = typeof info.version === "string" ? info.version.trim() : "";
+    const commit = typeof info.commit === "string" ? info.commit.trim() : "";
+    if (ver) parts.push(ver);
+    if (commit && commit !== "unknown") parts.push(commit);
+    return parts.join(" · ") || "local";
+  }
+
+  function classifyBuildStatus(info, sigValid, liveOk) {
+    const meta = formatMetaLabel(info);
+    const channel = info && typeof info.channel === "string" ? info.channel : "local";
+
+    if (sigValid && liveOk) {
+      if (channel === "release") {
+        return { visible: false, kind: "release", meta };
+      }
+      if (channel === "prerelease") {
+        return { visible: true, kind: "prerelease", meta };
+      }
+      if (channel === "ci") {
+        return { visible: true, kind: "ci", meta };
+      }
+    }
+
+    if (!sigValid && channel === "ci") {
+      return { visible: true, kind: "ci_unsigned", meta };
+    }
+    return { visible: true, kind: "local", meta };
+  }
+
+  function renderBanner() {
+    const banner = document.getElementById("buildNoticeBanner");
+    const textEl = document.getElementById("buildNoticeText");
+    if (!banner || !textEl) return;
+
+    const notice = state.buildNotice;
+    if (!notice || !notice.visible) {
+      banner.classList.add("hidden");
+      banner.removeAttribute("data-kind");
+      return;
+    }
+
+    let i18nKey = "build_notice_local";
+    if (notice.kind === "ci") i18nKey = "build_notice_ci";
+    else if (notice.kind === "ci_unsigned") i18nKey = "build_notice_ci_unsigned";
+    else if (notice.kind === "prerelease") i18nKey = "build_notice_prerelease";
+
+    banner.dataset.kind = notice.kind;
+    textEl.textContent = t(i18nKey, { meta: notice.meta || "local" });
+    banner.classList.remove("hidden");
+  }
+
+  function evaluateInitialSync() {
+    /* @DEMO_START */
+    const demoPreviewKind = new URLSearchParams(window.location.search).get("preview_build_banner");
+    if (demoPreviewKind && ["ci", "ci_unsigned", "prerelease", "local"].includes(demoPreviewKind)) {
+      state.buildNotice = {
+        visible: true,
+        kind: demoPreviewKind,
+        meta: formatMetaLabel(window.BootvineBuildInfo),
+      };
+      renderBanner();
+      return;
+    }
+    /* @DEMO_END */
+
+    if (!state.isNativeBridge) {
+      state.buildNotice = { visible: false, kind: "browser", meta: "" };
+      renderBanner();
+      return;
+    }
+
+    const info = window.BootvineBuildInfo || null;
+    const sigValid = verifyManifestSignature(info);
+    state.buildNotice = classifyBuildStatus(info, sigValid, true);
+    renderBanner();
+  }
+
+  let liveVerifyDone = false;
+
+  async function verifyLiveAndRefresh() {
+    if (!state.isNativeBridge || liveVerifyDone) return;
+    liveVerifyDone = true;
+
+    const info = window.BootvineBuildInfo || null;
+    const sigValid = verifyManifestSignature(info);
+    if (!sigValid) {
+      state.buildNotice = classifyBuildStatus(info, false, false);
+      renderBanner();
+      recordDiagEvent(`build provenance: unofficial/local (channel=${info?.channel || "none"})`);
+      return;
+    }
+
+    const fileKeys = Object.keys(info.files).filter(isSafeRelPath).sort();
+    const quotedTargets = ["'bin/bootvine-android'", ...fileKeys.map((p) => `'${p}'`)].join(" ");
+    const cmd =
+      `cd "${MODULE_DIR}" 2>/dev/null || exit 2; ` +
+      `(command -v sha256sum >/dev/null 2>&1 && sha256sum ${quotedTargets}) || ` +
+      `(/system/bin/sha256sum ${quotedTargets})`;
+
+    const res = await execRootWithTimeout(cmd, 3500);
+    let liveOk = false;
+    if (res.errno === 0 && res.stdout) {
+      const observed = new Map();
+      for (const rawLine of res.stdout.split(/\r?\n/)) {
+        const m = rawLine.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+        if (m) {
+          observed.set(m[2].trim().replace(/^\.\//, ""), m[1].toLowerCase());
+        }
+      }
+      const liveBinHash = observed.get("bin/bootvine-android");
+      if (liveBinHash && info.bins.includes(liveBinHash)) {
+        liveOk = fileKeys.every((rel) => observed.get(rel) === info.files[rel]);
+      }
+    }
+
+    state.buildNotice = classifyBuildStatus(info, sigValid, liveOk);
+    renderBanner();
+    recordDiagEvent(`build provenance: channel=${info.channel}, sig=ok, liveIntegrity=${liveOk}`);
+  }
+
+  UI.buildVerify = {
+    verifyManifestSignature,
+    classifyBuildStatus,
+    evaluateInitialSync,
+    verifyLiveAndRefresh,
+    renderBanner,
+  };
+})();

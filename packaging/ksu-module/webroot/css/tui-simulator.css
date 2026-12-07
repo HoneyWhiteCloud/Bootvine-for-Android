@@ -79,13 +79,15 @@
 }
 
 #simResMenu {
-  position: absolute;
-  top: calc(100% + 6px);
+  position: fixed;
+  top: 0;
   left: 0;
-  min-width: 100%;
+  right: auto;
+  min-width: 180px;
   width: max-content;
-  max-width: min(280px, calc(100vw - 48px));
-  z-index: 40;
+  max-width: min(280px, calc(100vw - 24px));
+  z-index: 95;
+  transform-origin: top center;
 }
 
 .tui-sim-stage {

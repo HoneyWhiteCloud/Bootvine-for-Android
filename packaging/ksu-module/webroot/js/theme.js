@@ -3,7 +3,7 @@
 
   const UI = (window.BootvineUI = window.BootvineUI || {});
   const { state } = UI;
-  const { t, detectNativeBridge, execRoot } = UI.bridge;
+  const { t, detectNativeBridge, execRootWithTimeout } = UI.bridge;
 
   const THEME_PALETTES = {
     "tokyo-night": {
@@ -61,7 +61,7 @@
       fg: "#eceff4",
       soft: "#d8dee9",
       muted: "#616e88",
-      rule: "#4c566a",
+      rule: "#434c5e",
       primary: "#81a1c1",
       secondary: "#b48ead",
       accent: "#88c0d0",
@@ -77,14 +77,14 @@
       fg: "#f4f4f6",
       soft: "#b8b8c2",
       muted: "#686873",
-      rule: "#3e3e46",
+      rule: "#303038",
       primary: "#e4e4ea",
       secondary: "#b4b4c0",
       accent: "#d4d4dc",
       teal: "#9e9eaa",
       ok: "#e8e8ee",
       warn: "#ffffff",
-      err: "#ff8a8a",
+      err: "#ff5c70",
     },
     "phosphor-green": {
       name: "Phosphor CRT",
@@ -93,14 +93,14 @@
       fg: "#7cff9b",
       soft: "#52d672",
       muted: "#287a3e",
-      rule: "#1e5c2f",
+      rule: "#164a24",
       primary: "#4ef57a",
       secondary: "#36c95e",
       accent: "#9dffb3",
       teal: "#64e889",
       ok: "#7cff9b",
       warn: "#d2ff6e",
-      err: "#ff7a7a",
+      err: "#ff6666",
     },
     "amber-crt": {
       name: "Amber CRT",
@@ -109,26 +109,20 @@
       fg: "#ffc864",
       soft: "#e0a242",
       muted: "#8c5e1c",
-      rule: "#634214",
+      rule: "#4d320c",
       primary: "#ffb642",
       secondary: "#e89125",
       accent: "#ffdc8a",
       teal: "#f5a638",
       ok: "#ffc864",
       warn: "#ffe49e",
-      err: "#ff785a",
+      err: "#ff5c40",
     },
   };
 
   function hexToHsl(hex) {
-    const clean = String(hex).replace("#", "").trim();
-    const full =
-      clean.length === 3
-        ? clean
-            .split("")
-            .map((c) => c + c)
-            .join("")
-        : clean.padEnd(6, "0").slice(0, 6);
+    const normalized = normalizeHexColor(hex) || "#4f63ac";
+    const full = normalized.slice(1);
     const num = Number.parseInt(full, 16);
     const r = ((num >> 16) & 255) / 255;
     const g = ((num >> 8) & 255) / 255;
@@ -227,7 +221,13 @@
   }
 
   function resolveCanvasMonetSeedHex() {
-    if (state.uiPrefs.seedSource && state.uiPrefs.seedSource !== "monet") {
+    const fromCfg = normalizeHexColor(state.config?.monet_seed);
+    if (fromCfg) return fromCfg;
+    if (
+      state.config?.theme !== "monet" &&
+      state.uiPrefs.seedSource &&
+      state.uiPrefs.seedSource !== "monet"
+    ) {
       const explicit = normalizeHexColor(state.uiPrefs.seedSource);
       if (explicit) return explicit;
     }
@@ -239,8 +239,6 @@
       const fromWall = normalizeHexColor(state.wallpaperSeedHex);
       if (fromWall) return fromWall;
     }
-    const fromCfg = normalizeHexColor(state.config.monet_seed);
-    if (fromCfg) return fromCfg;
     return normalizeHexColor(state.wallpaperSeedHex) || "#4f63ac";
   }
 
@@ -272,7 +270,7 @@
     return {
       name: t("theme_monet_badge", { hex: cleanHex.toUpperCase() }),
       seedHex: cleanHex,
-      bg: hslToHex(h, nSat, 7),
+      bg: "#000000",
       segText: hslToHex(h, nSat, 7),
       fg: hslToHex(h, nSat, 91),
       soft: hslToHex(h, nSat + 4, 74),
@@ -311,6 +309,37 @@
     return !window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
 
+  const MANAGED_MD3_TOKENS = [
+    "--md-sys-color-background",
+    "--md-sys-color-on-background",
+    "--md-sys-color-surface",
+    "--md-sys-color-surface-container-lowest",
+    "--md-sys-color-surface-container-low",
+    "--md-sys-color-surface-container",
+    "--md-sys-color-surface-container-high",
+    "--md-sys-color-surface-container-highest",
+    "--md-sys-color-on-surface",
+    "--md-sys-color-on-surface-variant",
+    "--md-sys-color-outline",
+    "--md-sys-color-outline-variant",
+    "--md-sys-color-primary",
+    "--md-sys-color-on-primary",
+    "--md-sys-color-primary-container",
+    "--md-sys-color-on-primary-container",
+    "--md-sys-color-secondary",
+    "--md-sys-color-on-secondary",
+    "--md-sys-color-secondary-container",
+    "--md-sys-color-on-secondary-container",
+    "--md-sys-color-tertiary",
+    "--md-sys-color-on-tertiary",
+    "--md-sys-color-tertiary-container",
+    "--md-sys-color-on-tertiary-container",
+    "--md-sys-color-error",
+    "--md-sys-color-on-error",
+    "--md-sys-color-error-container",
+    "--md-sys-color-on-error-container",
+  ];
+
   function generateMd3SchemeFromSeed(seedHex, dark) {
     const { h, s } = hexToHsl(seedHex);
     const pSat = Math.max(46, Math.min(84, s + 12));
@@ -345,6 +374,10 @@
         "--md-sys-color-on-tertiary": hsl(tHue, tSat, 20),
         "--md-sys-color-tertiary-container": hsl(tHue, tSat, 30),
         "--md-sys-color-on-tertiary-container": hsl(tHue, tSat, 92),
+        "--md-sys-color-error": "#ffb4ab",
+        "--md-sys-color-on-error": "#690005",
+        "--md-sys-color-error-container": "#93000a",
+        "--md-sys-color-on-error-container": "#ffdad6",
       };
     }
 
@@ -373,6 +406,10 @@
       "--md-sys-color-on-tertiary": "#ffffff",
       "--md-sys-color-tertiary-container": hsl(tHue, tSat, 90),
       "--md-sys-color-on-tertiary-container": hsl(tHue, tSat, 15),
+      "--md-sys-color-error": "#ba1a1a",
+      "--md-sys-color-on-error": "#ffffff",
+      "--md-sys-color-error-container": "#ffdad6",
+      "--md-sys-color-on-error-container": "#410002",
     };
   }
 
@@ -423,6 +460,10 @@
             "--md-sys-color-on-tertiary": cs.getPropertyValue("--onTertiary").trim(),
             "--md-sys-color-tertiary-container": cs.getPropertyValue("--tertiaryContainer").trim(),
             "--md-sys-color-on-tertiary-container": cs.getPropertyValue("--onTertiaryContainer").trim(),
+            "--md-sys-color-error": cs.getPropertyValue("--error").trim(),
+            "--md-sys-color-on-error": cs.getPropertyValue("--onError").trim(),
+            "--md-sys-color-error-container": cs.getPropertyValue("--errorContainer").trim(),
+            "--md-sys-color-on-error-container": cs.getPropertyValue("--onErrorContainer").trim(),
           });
         } else {
           done(null);
@@ -436,13 +477,25 @@
 
   async function probeAndroidWallpaperSeed() {
     if (!state.isNativeBridge) return;
-    const res = await execRoot("/system/bin/settings get secure theme_customization_overlay_packages 2>/dev/null");
+    const res = await execRootWithTimeout(
+      "/system/bin/settings get secure theme_customization_overlay_packages 2>/dev/null",
+      1500
+    );
     if (res.errno !== 0 || !res.stdout) return;
     const match =
       res.stdout.match(/"android\.theme\.customization\.system_palette"\s*:\s*"#?([0-9a-fA-F]{6,8})"/) ||
       res.stdout.match(/"android\.theme\.customization\.accent_color"\s*:\s*"#?([0-9a-fA-F]{6,8})"/);
     if (match && match[1]) {
-      state.wallpaperSeedHex = `#${match[1].slice(-6)}`;
+      const nextSeed = normalizeHexColor(match[1]);
+      if (nextSeed && nextSeed !== state.wallpaperSeedHex) {
+        state.wallpaperSeedHex = nextSeed;
+        if (!state.hostMonetTokens && state.uiPrefs.seedSource === "monet") {
+          applyMd3DynamicTheme();
+        } else {
+          syncMonetCanvasSwatch();
+          if (UI.sim) UI.sim.sync();
+        }
+      }
     }
   }
 
@@ -463,8 +516,13 @@
     }
 
     const rootStyle = document.documentElement.style;
-    for (const [prop, val] of Object.entries(tokens)) {
-      if (val) rootStyle.setProperty(prop, val);
+    for (const prop of MANAGED_MD3_TOKENS) {
+      const val = tokens[prop];
+      if (val) {
+        rootStyle.setProperty(prop, val);
+      } else {
+        rootStyle.removeProperty(prop);
+      }
     }
 
     document.querySelectorAll("#colorModeSeg .seg-btn").forEach((b) => {

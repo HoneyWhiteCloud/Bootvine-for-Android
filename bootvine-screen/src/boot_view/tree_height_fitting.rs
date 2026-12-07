@@ -1,24 +1,55 @@
 use std::iter::successors;
 
+use super::count_forest_nodes;
 use crate::boot_model::{RowStatus, TreeNode, TreeRow, UnitKind, flatten_forest};
 
 const MIN_FOLDED_LINKS: usize = 2;
 
 pub(super) fn rows_within_height(forest: &[TreeNode], budget: usize) -> Vec<TreeRow> {
-    [forest.to_vec(), fold_forest(forest.to_vec())]
-        .into_iter()
-        .map(flatten_forest)
-        .find(|rows| rows.len() <= budget)
-        .unwrap_or_else(|| {
-            let essential = flatten_forest(prune_to_running(forest.to_vec(), 0)).len();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "when the running units alone exceed the budget there is no spare room \
-                          for folded rows"
-            )]
-            let spare = budget.saturating_sub(essential + 1);
-            flatten_forest(fold_forest(prune_to_running(forest.to_vec(), spare)))
-        })
+    if count_forest_nodes(forest) <= budget {
+        return flatten_borrowed(forest);
+    }
+    let folded = fold_forest(forest.to_vec());
+    if count_forest_nodes(&folded) <= budget {
+        return flatten_forest(folded);
+    }
+    let annotated: Vec<AnnotatedNode<'_>> = forest.iter().map(AnnotatedNode::from_node).collect();
+    let base_folded = fold_forest(prune_annotated(&annotated, 0));
+    let essential = count_forest_nodes(&base_folded);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "when the running units alone exceed the budget there is no spare room \
+                  for folded rows"
+    )]
+    let spare = budget.saturating_sub(essential + 1);
+    if spare == 0 {
+        return flatten_forest(base_folded);
+    }
+    let target_rows = budget - 1;
+    for attempt in (1..=spare).rev() {
+        let candidate = fold_forest(prune_annotated(&annotated, attempt));
+        if count_forest_nodes(&candidate) <= target_rows {
+            return flatten_forest(candidate);
+        }
+    }
+    flatten_forest(base_folded)
+}
+
+fn flatten_borrowed(forest: &[TreeNode]) -> Vec<TreeRow> {
+    let mut rows = Vec::with_capacity(count_forest_nodes(forest));
+    forest
+        .iter()
+        .for_each(|root| flatten_borrowed_node(root, 0, &mut rows));
+    rows
+}
+
+fn flatten_borrowed_node(node: &TreeNode, depth: usize, rows: &mut Vec<TreeRow>) {
+    let mut row = node.row.clone();
+    row.depth = depth;
+    rows.push(row);
+    node.children
+        .iter()
+        .for_each(|child| flatten_borrowed_node(child, depth + 1, rows));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +62,64 @@ enum TreeAnchor {
 enum RunningPath {
     LeadsThere,
     LeadsNowhere,
+}
+
+struct AnnotatedNode<'a> {
+    node: &'a TreeNode,
+    path: RunningPath,
+    children: Vec<AnnotatedNode<'a>>,
+}
+
+impl<'a> AnnotatedNode<'a> {
+    fn from_node(node: &'a TreeNode) -> Self {
+        let children: Vec<Self> = node.children.iter().map(Self::from_node).collect();
+        let path = match node.row.status {
+            RowStatus::Running { .. } | RowStatus::Failed(_) => RunningPath::LeadsThere,
+            RowStatus::Waiting | RowStatus::Done => {
+                if children
+                    .iter()
+                    .any(|child| child.path == RunningPath::LeadsThere)
+                {
+                    RunningPath::LeadsThere
+                } else {
+                    RunningPath::LeadsNowhere
+                }
+            }
+        };
+        Self {
+            node,
+            path,
+            children,
+        }
+    }
+
+    fn keep_on_paths_to_running(&self, anchor: TreeAnchor, spare: &mut usize) -> Option<TreeNode> {
+        if anchor == TreeAnchor::Prunable && self.path == RunningPath::LeadsNowhere {
+            *spare = spare.checked_sub(1)?;
+        }
+        Some(TreeNode {
+            children: self
+                .children
+                .iter()
+                .filter_map(|child| child.keep_on_paths_to_running(TreeAnchor::Prunable, spare))
+                .collect(),
+            row: self.node.row.clone(),
+        })
+    }
+}
+
+fn root_anchor(node: &TreeNode) -> TreeAnchor {
+    match node.row.kind {
+        UnitKind::Target => TreeAnchor::Anchored,
+        _ => TreeAnchor::Prunable,
+    }
+}
+
+fn prune_annotated(annotated: &[AnnotatedNode<'_>], mut spare: usize) -> Vec<TreeNode> {
+    annotated
+        .iter()
+        .filter_map(|root| root.keep_on_paths_to_running(root_anchor(root.node), &mut spare))
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,46 +141,7 @@ fn fold_forest(forest: Vec<TreeNode>) -> Vec<TreeNode> {
         .collect()
 }
 
-fn prune_to_running(forest: Vec<TreeNode>, mut spare: usize) -> Vec<TreeNode> {
-    forest
-        .into_iter()
-        .filter_map(|root| {
-            let anchor = match root.row.kind {
-                UnitKind::Target => TreeAnchor::Anchored,
-                _ => TreeAnchor::Prunable,
-            };
-            root.keep_on_paths_to_running(anchor, &mut spare)
-        })
-        .collect()
-}
-
 impl TreeNode {
-    fn running_path(&self) -> RunningPath {
-        match self.row.status {
-            RowStatus::Running { .. } | RowStatus::Failed(_) => RunningPath::LeadsThere,
-            RowStatus::Waiting | RowStatus::Done => self
-                .children
-                .iter()
-                .map(Self::running_path)
-                .find(|path| *path == RunningPath::LeadsThere)
-                .unwrap_or(RunningPath::LeadsNowhere),
-        }
-    }
-
-    fn keep_on_paths_to_running(self, anchor: TreeAnchor, spare: &mut usize) -> Option<Self> {
-        if anchor == TreeAnchor::Prunable && self.running_path() == RunningPath::LeadsNowhere {
-            *spare = spare.checked_sub(1)?;
-        }
-        Some(Self {
-            children: self
-                .children
-                .into_iter()
-                .filter_map(|child| child.keep_on_paths_to_running(TreeAnchor::Prunable, spare))
-                .collect(),
-            row: self.row,
-        })
-    }
-
     fn chain_role(&self) -> ChainRole {
         match (self.row.status, self.children.as_slice()) {
             (RowStatus::Waiting, [_]) => ChainRole::Link,
@@ -259,5 +309,64 @@ mod tests {
             ],
         );
         assert_eq!(fitted_outline(&state, 0), ["demo.target"]);
+    }
+
+    #[test]
+    fn spare_budget_uses_folded_essential_height() {
+        let state = chain_state(
+            &[
+                (
+                    "root.target",
+                    &[
+                        "a.service",
+                        "s1.service",
+                        "s2.service",
+                        "s3.service",
+                        "s4.service",
+                    ],
+                ),
+                ("a.service", &["b.service"]),
+                ("b.service", &["c.service"]),
+                ("c.service", &["d.service"]),
+                ("d.service", &[]),
+                ("s1.service", &[]),
+                ("s2.service", &[]),
+                ("s3.service", &[]),
+                ("s4.service", &[]),
+            ],
+            "d.service",
+        );
+        // Full folded tree has 7 rows (> budget 6). Unfolded essential has 5 rows (root, a, b, c, d),
+        // while folded essential has 3 rows (root, a > b > c, d). With budget 6, spare = 6 - (3 + 1) = 2.
+        assert_eq!(
+            fitted_outline(&state, 6),
+            ["root.target", "  a > b > c", "    d", "  s1", "  s2"]
+        );
+    }
+
+    #[test]
+    fn restoring_a_sibling_that_unfolds_a_chain_never_exceeds_budget() {
+        // Essential path: root.target -> a -> b -> c -> d (running), folded to 3 rows.
+        // Restoring sibling `idle` directly under `a` breaks the `a > b > c` fold and expands
+        // the tree to 6 rows, which must NOT exceed tight height budgets (4 or 5).
+        let state = chain_state(
+            &[
+                ("root.target", &["a.service"]),
+                ("a.service", &["b.service", "idle.service"]),
+                ("b.service", &["c.service"]),
+                ("c.service", &["d.service"]),
+                ("d.service", &[]),
+                ("idle.service", &[]),
+            ],
+            "d.service",
+        );
+        for budget in 4..=5 {
+            let rows = rows_within_height(&state.waiting_forest(Duration::MAX), budget);
+            assert!(
+                rows.len() < budget,
+                "budget={budget} exceeded: len={} rows={rows:?}",
+                rows.len()
+            );
+        }
     }
 }

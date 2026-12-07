@@ -16,12 +16,13 @@ use unicode_width::UnicodeWidthStr;
 use super::{
     ENDED_TRUNK, RUNNING_ELAPSED, WHOLE_UNITS, fit_width,
     screen_spacing::{ANNOTATION_COLUMN_WIDTH, COLUMN_GAP_WIDTH, TEXT_ROW_HEIGHT},
+    shown_units,
 };
 use crate::{
     boot_model::{FailureKind, RowStatus, RunDeadline, TreeRow, UnitDescription, UnitKind},
     screen_settings::{
         color_scheme::TreeColors,
-        font_glyphs::{Glyphs, TreeConnectors, UnitMarkers},
+        font_glyphs::{Glyphs, NerdIcons, TreeConnectors, UnitMarkers},
     },
 };
 
@@ -30,6 +31,7 @@ const LABEL_SHARE: u16 = 3;
 const DESCRIPTION_SHARE: u16 = 2;
 const SHOW_TIMEOUT_AFTER: Duration = Duration::from_secs(5);
 const TIMEOUT_HEADER: &str = "Timeout";
+const NERD_KIND_EXTRA_WIDTH: u16 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunTimeout {
@@ -85,11 +87,6 @@ enum PhasePlacement {
     OverTheTable,
 }
 
-enum SiblingPosition {
-    Followed,
-    Last,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Reached,
@@ -106,6 +103,9 @@ fn row_role(row: &TreeRow) -> RowRole {
 }
 
 fn spinner_at(now: Duration, frames: &[char]) -> char {
+    if frames.is_empty() {
+        return ' ';
+    }
     let steps = now.as_millis() / SPINNER_STEP.as_millis();
     let frame_count = u128::try_from(frames.len()).expect("a frame count fits in u128");
     frames[usize::try_from(steps % frame_count).expect("a frame index fits in usize")]
@@ -122,11 +122,11 @@ fn label_only_columns(width: u16, timeout: TimeoutColumn) -> Columns {
     }
 }
 
-fn annotated_columns(width: u16, timeout: TimeoutColumn) -> Columns {
+fn annotated_columns(width: u16, kind_width: u16, timeout: TimeoutColumn) -> Columns {
     let constraints = with_trailing_columns(
         vec![
             Fill(LABEL_SHARE),
-            Length(ANNOTATION_COLUMN_WIDTH),
+            Length(kind_width),
             Fill(DESCRIPTION_SHARE),
         ],
         timeout,
@@ -322,6 +322,13 @@ impl UnitTree<'_> {
         fit_width(&label, room, self.glyphs.ellipsis)
     }
 
+    fn kind_column_width(&self) -> u16 {
+        match self.glyphs.icons {
+            NerdIcons::Covered => ANNOTATION_COLUMN_WIDTH + NERD_KIND_EXTRA_WIDTH,
+            NerdIcons::Missing => ANNOTATION_COLUMN_WIDTH,
+        }
+    }
+
     fn columns(&self, width: u16) -> Columns {
         let timeout = if self
             .rows
@@ -339,10 +346,13 @@ impl UnitTree<'_> {
             row.chain.is_empty()
                 && (row.description != UnitDescription::Missing || row.kind.tag().is_some())
         });
-        let annotated = annotated_columns(width, timeout);
+        if !has_annotated_rows {
+            return label_only_columns(width, timeout);
+        }
+        let annotated = annotated_columns(width, self.kind_column_width(), timeout);
         match annotated.annotations {
             AnnotationColumns::Shown { description_width }
-                if has_annotated_rows && description_width >= ANNOTATION_COLUMN_WIDTH =>
+                if description_width >= ANNOTATION_COLUMN_WIDTH =>
             {
                 annotated
             }
@@ -393,7 +403,7 @@ impl UnitTree<'_> {
                     &row.kind.tag().map_or_else(String::new, |tag| {
                         format!("{}{tag}", self.glyphs.icons.kind_icon(row.kind))
                     }),
-                    ANNOTATION_COLUMN_WIDTH,
+                    self.kind_column_width(),
                 ))
                 .fg(self.colors.columns),
                 match (&row.description, columns.annotations) {
@@ -444,7 +454,7 @@ impl Widget for UnitTree<'_> {
         } else {
             self.rows.len()
         };
-        let hidden = self.rows.len() - shown + self.hidden;
+        let hidden = shown_units(&self.rows[shown..]) + self.hidden;
         let overflow = (hidden > 0).then(|| {
             Row::new([
                 format!("{ENDED_TRUNK}{} {hidden} more", self.glyphs.ellipsis)
@@ -453,19 +463,16 @@ impl Widget for UnitTree<'_> {
         });
         let columns = self.columns(area.width);
         let connectors = TreeConnectors::from(self.glyphs.tree);
-        let table = Table::new(
-            self.stages().take(shown).enumerate().map(|(index, stage)| {
-                self.row(
-                    &self.rows[index],
-                    stage,
-                    tree_prefix(self.rows, index, &connectors),
-                    &columns,
-                )
-            }),
-            columns.constraints.clone(),
-        )
-        .column_spacing(COLUMN_GAP_WIDTH)
-        .header(self.header(&columns));
+        let prefixes = tree_prefixes(self.rows, shown, &connectors);
+        let table =
+            Table::new(
+                self.stages().take(shown).zip(prefixes).enumerate().map(
+                    |(index, (stage, prefix))| self.row(&self.rows[index], stage, prefix, &columns),
+                ),
+                columns.constraints.clone(),
+            )
+            .column_spacing(COLUMN_GAP_WIDTH)
+            .header(self.header(&columns));
         match overflow {
             Some(overflow_row) => table.footer(overflow_row),
             None => table,
@@ -478,35 +485,36 @@ impl Widget for UnitTree<'_> {
     }
 }
 
-fn sibling_position(rows: &[TreeRow], index: usize, depth: usize) -> SiblingPosition {
-    if rows[index + 1..]
-        .iter()
-        .take_while(|later_row| later_row.depth >= depth)
-        .any(|later_row| later_row.depth == depth)
-    {
-        SiblingPosition::Followed
-    } else {
-        SiblingPosition::Last
+fn tree_prefixes(rows: &[TreeRow], shown: usize, connectors: &TreeConnectors) -> Vec<String> {
+    let mut prefixes = vec![String::new(); shown];
+    let mut has_following_sibling: Vec<bool> = Vec::new();
+    for (index, row) in rows.iter().enumerate().rev() {
+        let depth = row.depth;
+        has_following_sibling.truncate(depth + 1);
+        if has_following_sibling.len() <= depth {
+            has_following_sibling.resize(depth + 1, false);
+        }
+        if index < shown {
+            let trunks = has_following_sibling[..depth].iter().map(|&followed| {
+                if followed {
+                    connectors.passing_trunk.as_str()
+                } else {
+                    ENDED_TRUNK
+                }
+            });
+            let connector = if has_following_sibling[depth] {
+                connectors.branch.as_str()
+            } else {
+                connectors.last_branch.as_str()
+            };
+            prefixes[index] = once(ENDED_TRUNK)
+                .chain(trunks)
+                .chain(once(connector))
+                .collect();
+        }
+        has_following_sibling[depth] = true;
     }
-}
-
-fn tree_prefix(rows: &[TreeRow], index: usize, connectors: &TreeConnectors) -> String {
-    let depth = rows[index].depth;
-    let trunks =
-        (0..depth).map(
-            |ancestor_depth| match sibling_position(rows, index, ancestor_depth) {
-                SiblingPosition::Followed => connectors.passing_trunk.as_str(),
-                SiblingPosition::Last => ENDED_TRUNK,
-            },
-        );
-    let connector = match sibling_position(rows, index, depth) {
-        SiblingPosition::Followed => connectors.branch.as_str(),
-        SiblingPosition::Last => connectors.last_branch.as_str(),
-    };
-    once(ENDED_TRUNK)
-        .chain(trunks)
-        .chain(once(connector))
-        .collect()
+    prefixes
 }
 
 #[cfg(test)]
@@ -545,10 +553,8 @@ mod tests {
     #[test]
     fn prefixes_close_each_branch_at_its_last_sibling() {
         let rows: Vec<TreeRow> = [0, 0, 1, 1, 2, 0].into_iter().map(at_depth).collect();
-        let connectors = TreeConnectors::from(Glyphs::fitting(|_| false).tree);
-        let prefixes: Vec<String> = (0..rows.len())
-            .map(|index| tree_prefix(&rows, index, &connectors))
-            .collect();
+        let connectors = TreeConnectors::from(Glyphs::fitting(|ch| "│├└─".contains(ch)).tree);
+        let prefixes = tree_prefixes(&rows, rows.len(), &connectors);
         assert_eq!(
             prefixes,
             [
@@ -560,5 +566,69 @@ mod tests {
                 "   └─ ",
             ]
         );
+    }
+
+    #[test]
+    fn empty_spinner_falls_back_to_space_without_panicking() {
+        assert_eq!(spinner_at(Duration::from_secs(1), &[]), ' ');
+    }
+
+    #[test]
+    fn nerd_font_automount_kind_fits_without_truncation() {
+        let rows = [TreeRow {
+            label: "proc-sys-fs-binfmt_misc".to_owned(),
+            kind: UnitKind::Automount,
+            description: UnitDescription::Text("Arbitrary Executable File Formats".to_owned()),
+            ..at_depth(0)
+        }];
+        let glyphs = Glyphs::fitting(|_| true);
+        let tree = UnitTree {
+            phase: Line::from("Stage 2"),
+            rows: &rows,
+            hidden: 0,
+            now: Duration::ZERO,
+            hide_runs_shorter_than: Duration::from_secs(1),
+            compact_columns: false,
+            colors: &TreeColors::default(),
+            glyphs: &glyphs,
+        };
+        let area = Rect::new(0, 0, 110, 4);
+        let mut buf = Buffer::empty(area);
+        tree.render(area, &mut buf);
+        let row_text: String = (0..area.width).map(|col| buf[(col, 1)].symbol()).collect();
+        assert!(row_text.contains("\u{f07c} Automount"), "{row_text}");
+    }
+
+    #[test]
+    fn clipped_folded_chain_rows_count_all_contained_units_as_hidden() {
+        let rows = [
+            TreeRow {
+                label: "multi-user.target".to_owned(),
+                kind: UnitKind::Target,
+                ..at_depth(0)
+            },
+            TreeRow {
+                label: "a".to_owned(),
+                chain: vec!["b".to_owned(), "c".to_owned()],
+                ..at_depth(1)
+            },
+        ];
+        let tree = UnitTree {
+            phase: Line::from("Stage 2"),
+            rows: &rows,
+            hidden: 0,
+            now: Duration::ZERO,
+            hide_runs_shorter_than: Duration::from_secs(1),
+            compact_columns: true,
+            colors: &TreeColors::default(),
+            glyphs: &Glyphs::default(),
+        };
+        // Height 2 = 1 header row + 1 body row -> 0 rows shown, footer shows all 4 hidden units
+        // (1 for multi-user.target + 3 for folded a -> b -> c).
+        let area = Rect::new(0, 0, 40, 2);
+        let mut buf = Buffer::empty(area);
+        tree.render(area, &mut buf);
+        let footer: String = (0..area.width).map(|col| buf[(col, 1)].symbol()).collect();
+        assert!(footer.contains("4 more"), "{footer}");
     }
 }

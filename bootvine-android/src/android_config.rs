@@ -1,4 +1,12 @@
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    process::{Command, Output, Stdio},
+    str::from_utf8,
+    thread,
+    time::{Duration, Instant},
+};
 
 use bootvine_screen::{
     boot_view::PanelOptions,
@@ -280,11 +288,16 @@ fn parse_six_hex_bytes(six: &[u8]) -> Option<(u8, u8, u8)> {
 
 #[must_use]
 pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
-    let trimmed = raw.trim().trim_start_matches('#');
-    let bytes = trimmed.as_bytes();
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    let bytes = stripped.as_bytes();
     match bytes.len() {
         6 => parse_six_hex_bytes(bytes),
-        8 => parse_six_hex_bytes(&bytes[2..8]),
+        8 => {
+            hex_nibble(bytes[0])?;
+            hex_nibble(bytes[1])?;
+            parse_six_hex_bytes(&bytes[2..8])
+        }
         _ => None,
     }
 }
@@ -292,6 +305,54 @@ pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
 #[must_use]
 pub fn format_rgb_hex(rgb: (u8, u8, u8)) -> String {
     format!("#{0:02x}{1:02x}{2:02x}", rgb.0, rgb.1, rgb.2)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|win| win == needle)
+}
+
+fn extract_monet_value_after_key(after_key: &[u8]) -> Option<(u8, u8, u8)> {
+    const NEXT_KEY_PREFIX: &[u8] = b"android.theme.customization";
+    let capped = &after_key[..after_key.len().min(64)];
+    let mut limit = capped
+        .iter()
+        .position(|&b| matches!(b, b'<' | b'>' | b'\0' | b'\n' | b'\r' | b'}' | b','))
+        .unwrap_or(capped.len());
+    if let Some(next_key_pos) = find_subslice(&capped[..limit], NEXT_KEY_PREFIX) {
+        limit = next_key_pos;
+    }
+    let field_slice = &capped[..limit];
+    let colon_pos = field_slice.iter().position(|&b| b == b':')?;
+    let mut val = field_slice[colon_pos.checked_add(1)?..].trim_ascii();
+
+    for quote in [b"&quot;".as_slice(), b"\\\"".as_slice(), b"\"".as_slice()] {
+        if let Some(rest) = val.strip_prefix(quote) {
+            let end = find_subslice(rest, quote).unwrap_or(rest.len());
+            val = rest[..end].trim_ascii();
+            break;
+        }
+    }
+
+    if val.is_empty() || val.eq_ignore_ascii_case(b"null") {
+        return None;
+    }
+    let hex = val
+        .strip_prefix(b"#")
+        .or_else(|| val.strip_prefix(b"0x"))
+        .or_else(|| val.strip_prefix(b"0X"))
+        .unwrap_or(val);
+    match hex.len() {
+        6 => parse_six_hex_bytes(hex),
+        8 => {
+            hex_nibble(hex[0])?;
+            hex_nibble(hex[1])?;
+            parse_six_hex_bytes(&hex[2..8])
+        }
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -308,38 +369,106 @@ pub fn extract_monet_rgb_from_bytes(bytes: &[u8]) -> Option<(u8, u8, u8)> {
             if window != key {
                 continue;
             }
-            let start = idx + key.len();
-            let end = (start + 64).min(bytes.len());
-            let tail = &bytes[start..end];
-            let mut run_start: Option<usize> = None;
-            for (offset, &ch) in tail.iter().enumerate() {
-                if ch.is_ascii_hexdigit() {
-                    if run_start.is_none() {
-                        run_start = Some(offset);
-                    }
-                } else if let Some(s_idx) = run_start {
-                    let hex_slice = &tail[s_idx..offset];
-                    if hex_slice.len() == 6 {
-                        return parse_six_hex_bytes(hex_slice);
-                    }
-                    if hex_slice.len() == 8 {
-                        return parse_six_hex_bytes(&hex_slice[2..8]);
-                    }
-                    run_start = None;
-                }
-            }
-            if let Some(s_idx) = run_start {
-                let hex_slice = &tail[s_idx..];
-                if hex_slice.len() == 6 {
-                    return parse_six_hex_bytes(hex_slice);
-                }
-                if hex_slice.len() == 8 {
-                    return parse_six_hex_bytes(&hex_slice[2..8]);
-                }
+            let Some(start) = idx.checked_add(key.len()) else {
+                continue;
+            };
+            if let Some(rgb) = extract_monet_value_after_key(&bytes[start..]) {
+                return Some(rgb);
             }
         }
     }
     None
+}
+
+pub const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_millis(2000);
+
+#[must_use]
+pub fn decode_utf8_lenient(bytes: &[u8]) -> String {
+    if let Ok(valid) = from_utf8(bytes) {
+        return valid.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match from_utf8(rest) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if let Ok(valid) = from_utf8(&rest[..valid_len]) {
+                    out.push_str(valid);
+                }
+                out.push('\u{FFFD}');
+                let remaining = rest.len().checked_sub(valid_len).unwrap_or(1);
+                let skip = err.error_len().unwrap_or(remaining).max(1);
+                let advance = valid_len.checked_add(skip).unwrap_or(rest.len());
+                rest = &rest[advance.min(rest.len())..];
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now().checked_add(timeout);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let exit_status = status?;
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    Some(Output {
+        status: exit_status,
+        stdout,
+        stderr,
+    })
 }
 
 #[must_use]
@@ -355,9 +484,11 @@ pub fn probe_system_monet_rgb(allow_settings_cmd: bool) -> Option<(u8, u8, u8)> 
         }
     }
     if allow_settings_cmd
-        && let Ok(out) = Command::new("/system/bin/settings")
-            .args(["get", "secure", "theme_customization_overlay_packages"])
-            .output()
+        && let Some(out) = run_command_with_timeout(
+            "/system/bin/settings",
+            &["get", "secure", "theme_customization_overlay_packages"],
+            DEFAULT_CMD_TIMEOUT,
+        )
         && let Some(rgb) = extract_monet_rgb_from_bytes(&out.stdout)
     {
         return Some(rgb);
@@ -610,22 +741,38 @@ impl Default for AndroidRuntimeConfig {
 
 impl AndroidRuntimeConfig {
     #[must_use]
+    pub fn safe_preview_speed(&self) -> f64 {
+        if self.preview_speed.is_finite() {
+            self.preview_speed.clamp(0.5, 8.0)
+        } else {
+            2.5
+        }
+    }
+
+    #[must_use]
     pub fn sanitized(mut self) -> Self {
         self.fps = self.fps.clamp(15, 120);
-        if !self.preview_speed.is_finite() {
-            self.preview_speed = 2.5;
-        }
-        self.preview_speed = self.preview_speed.clamp(0.5, 8.0);
+        self.preview_speed = self.safe_preview_speed();
         self.max_live_seconds = self.max_live_seconds.clamp(20, 300);
         self.sf_wait_seconds = self.sf_wait_seconds.clamp(10, 90);
-        if matches!(self.edition_mode, EditionMode::Basic) {
-            self.sources.enable_kmsg = false;
-            self.sources.enable_logcat = false;
-            self.sources.enable_vendor_probe = false;
-        } else if matches!(self.edition_mode, EditionMode::Advanced) {
-            self.sources.enable_vendor_probe = false;
-        }
         self
+    }
+
+    #[must_use]
+    pub const fn effective_sources(&self) -> SourceToggles {
+        match self.edition_mode {
+            EditionMode::Auto | EditionMode::Full => self.sources,
+            EditionMode::Advanced => SourceToggles {
+                enable_kmsg: self.sources.enable_kmsg,
+                enable_logcat: self.sources.enable_logcat,
+                enable_vendor_probe: false,
+            },
+            EditionMode::Basic => SourceToggles {
+                enable_kmsg: false,
+                enable_logcat: false,
+                enable_vendor_probe: false,
+            },
+        }
     }
 
     #[must_use]
@@ -636,7 +783,7 @@ impl AndroidRuntimeConfig {
 
     #[must_use]
     pub fn preview_speed_ratio(&self) -> (u32, u32) {
-        let clamped = self.preview_speed.clamp(0.5, 8.0);
+        let clamped = self.safe_preview_speed();
         let scaled = (clamped * 100.0).round();
         #[expect(
             clippy::cast_possible_truncation,
@@ -794,48 +941,16 @@ impl FullAndroidConfig {
 
     #[must_use]
     pub fn parse_toml_str(raw_text: &str) -> Self {
-        let Ok(mut root_table) = raw_text.parse::<Table>() else {
+        let Ok(root_table) = raw_text.parse::<Table>() else {
             return Self::default();
         };
 
-        let android = root_table
-            .remove("android")
-            .and_then(|val| val.try_into::<AndroidRuntimeConfig>().ok())
-            .unwrap_or_default()
-            .sanitized();
-
-        let display = root_table
-            .remove("display")
-            .and_then(|val| val.try_into::<DisplayConfig>().ok())
-            .unwrap_or_default()
-            .sanitized();
-
-        let panels = root_table
-            .remove("panels")
-            .and_then(|val| val.try_into::<PanelConfig>().ok())
-            .unwrap_or_default()
-            .sanitized();
-
-        let mut screen_only = Table::new();
-        if let Some(timing_val) = root_table.remove("timing") {
-            let mut merged_timing = default_timing_table();
-            if let Value::Table(user_timing) = timing_val {
-                for (k, v) in user_timing {
-                    merged_timing.insert(k, v);
-                }
-            }
-            screen_only.insert("timing".to_owned(), Value::Table(merged_timing));
-        } else {
-            screen_only.insert("timing".to_owned(), Value::Table(default_timing_table()));
-        }
-        if let Some(colors_val) = root_table.remove("colors") {
-            screen_only.insert("colors".to_owned(), colors_val);
-        }
-
-        let screen = toml::to_string(&screen_only)
-            .ok()
-            .and_then(|serialized| serialized.parse::<Config>().ok())
-            .unwrap_or_else(default_android_screen_config);
+        let android = parse_android_section(root_table.get("android")).sanitized();
+        let display = parse_display_section(root_table.get("display")).sanitized();
+        let panels = parse_panels_section(root_table.get("panels")).sanitized();
+        let timing = parse_timing_resilient(root_table.get("timing"));
+        let colors = parse_colors_resilient(root_table.get("colors"));
+        let screen = Config { colors, timing };
 
         Self {
             screen,
@@ -852,16 +967,207 @@ impl FullAndroidConfig {
 
     #[must_use]
     pub fn resolved_colors_with_monet(&self, detected_monet: Option<(u8, u8, u8)>) -> Colors {
-        match &self.screen.colors {
-            ColorChoice::Configured(explicit) => **explicit,
-            ColorChoice::Automatic => {
-                let fallback_rgb = detected_monet
-                    .or_else(|| parse_hex_rgb(&self.display.monet_seed))
-                    .unwrap_or(DEFAULT_MONET_RGB);
-                self.display.theme.palette_with_monet(fallback_rgb)
+        if self.display.theme == ThemePreset::Custom
+            && let ColorChoice::Configured(explicit) = &self.screen.colors
+        {
+            return **explicit;
+        }
+        let seed_rgb = parse_hex_rgb(&self.display.monet_seed)
+            .or(detected_monet)
+            .unwrap_or(DEFAULT_MONET_RGB);
+        self.display.theme.palette_with_monet(seed_rgb)
+    }
+}
+
+fn parse_field<T: for<'de> Deserialize<'de>>(table: &Table, key: &str, default: T) -> T {
+    table
+        .get(key)
+        .cloned()
+        .and_then(|val| val.try_into::<T>().ok())
+        .unwrap_or(default)
+}
+
+fn parse_f64_field(table: &Table, key: &str, default: f64) -> f64 {
+    match table.get(key) {
+        Some(Value::Float(val)) => *val,
+        Some(Value::Integer(val)) => {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "TOML integer preview-speed values are clamped to 0.5..=8.0"
+            )]
+            let num = *val as f64;
+            num
+        }
+        _ => default,
+    }
+}
+
+fn parse_android_section(section: Option<&Value>) -> AndroidRuntimeConfig {
+    let defaults = AndroidRuntimeConfig::default();
+    let Some(Value::Table(table)) = section else {
+        return defaults;
+    };
+    AndroidRuntimeConfig {
+        enabled_on_boot: parse_field(table, "enabled-on-boot", defaults.enabled_on_boot),
+        edition_mode: parse_field(table, "edition-mode", defaults.edition_mode),
+        fps: parse_field(table, "fps", defaults.fps),
+        preview_speed: parse_f64_field(table, "preview-speed", defaults.preview_speed),
+        max_live_seconds: parse_field(table, "max-live-seconds", defaults.max_live_seconds),
+        sf_wait_seconds: parse_field(table, "sf-wait-seconds", defaults.sf_wait_seconds),
+        sources: SourceToggles {
+            enable_kmsg: parse_field(table, "enable-kmsg", defaults.sources.enable_kmsg),
+            enable_logcat: parse_field(table, "enable-logcat", defaults.sources.enable_logcat),
+            enable_vendor_probe: parse_field(
+                table,
+                "enable-vendor-probe",
+                defaults.sources.enable_vendor_probe,
+            ),
+        },
+        origin: OriginOverrides {
+            show_root_modules: parse_field(
+                table,
+                "show-root-modules",
+                defaults.origin.show_root_modules,
+            ),
+            hide_kernel_suffix: parse_field(
+                table,
+                "hide-kernel-suffix",
+                defaults.origin.hide_kernel_suffix,
+            ),
+            custom_host: parse_field(table, "custom-host", defaults.origin.custom_host),
+            custom_system: parse_field(table, "custom-system", defaults.origin.custom_system),
+        },
+        extra_daemons: parse_field(table, "extra-daemons", defaults.extra_daemons),
+        ignored_failures: parse_field(table, "ignored-failures", defaults.ignored_failures),
+    }
+}
+
+fn parse_display_section(section: Option<&Value>) -> DisplayConfig {
+    let defaults = DisplayConfig::default();
+    let Some(Value::Table(table)) = section else {
+        return defaults;
+    };
+    DisplayConfig {
+        theme: parse_field(table, "theme", defaults.theme),
+        style: parse_field(table, "style", defaults.style),
+        monet_seed: parse_field(table, "monet-seed", defaults.monet_seed),
+        columns: parse_field(table, "columns", defaults.columns),
+        column_layout: parse_field(table, "column-layout", defaults.column_layout),
+        pad_top: parse_field(table, "pad-top", defaults.pad_top),
+        pad_bottom: parse_field(table, "pad-bottom", defaults.pad_bottom),
+        pad_x: parse_field(table, "pad-x", defaults.pad_x),
+        line_height_percent: parse_field(
+            table,
+            "line-height-percent",
+            defaults.line_height_percent,
+        ),
+        nerd_icons: parse_field(table, "nerd-icons", defaults.nerd_icons),
+        bg_opacity: parse_field(table, "bg-opacity", defaults.bg_opacity),
+        fade_out_ms: parse_field(table, "fade-out-ms", defaults.fade_out_ms),
+    }
+}
+
+fn parse_panels_section(section: Option<&Value>) -> PanelConfig {
+    let defaults = PanelConfig::default();
+    let Some(Value::Table(table)) = section else {
+        return defaults;
+    };
+    PanelConfig {
+        show_timeline: parse_field(table, "show-timeline", defaults.show_timeline),
+        max_timeline_runs: parse_field(table, "max-timeline-runs", defaults.max_timeline_runs),
+        show_failures: parse_field(table, "show-failures", defaults.show_failures),
+    }
+}
+
+fn parse_screen_table(table: &Table) -> Option<Config> {
+    toml::to_string(table)
+        .ok()
+        .and_then(|serialized| serialized.parse::<Config>().ok())
+}
+
+pub const MAX_TIMING_DURATION: Duration = Duration::from_secs(60);
+
+fn clamp_timing(mut timing: Timing) -> Timing {
+    timing.keep_finished_units_for = timing.keep_finished_units_for.min(MAX_TIMING_DURATION);
+    timing.hide_runs_shorter_than = timing.hide_runs_shorter_than.min(MAX_TIMING_DURATION);
+    timing.keep_final_frame_for = timing.keep_final_frame_for.min(MAX_TIMING_DURATION);
+    timing.wait_for_display_manager = timing.wait_for_display_manager.min(MAX_TIMING_DURATION);
+    timing
+}
+
+fn parse_timing_resilient(section: Option<&Value>) -> Timing {
+    const KNOWN_TIMING_KEYS: [&str; 4] = [
+        "keep-finished-units-for",
+        "hide-runs-shorter-than",
+        "keep-final-frame-for",
+        "wait-for-display-manager",
+    ];
+    let default_timing = default_android_screen_config().timing;
+    let Some(Value::Table(user_timing)) = section else {
+        return default_timing;
+    };
+
+    let mut merged_timing = default_timing_table();
+    for key in KNOWN_TIMING_KEYS {
+        if let Some(val) = user_timing.get(key) {
+            let mut single_timing = Table::new();
+            single_timing.insert(key.to_owned(), val.clone());
+            let mut probe_root = Table::new();
+            probe_root.insert("timing".to_owned(), Value::Table(single_timing));
+            if parse_screen_table(&probe_root).is_some() {
+                merged_timing.insert(key.to_owned(), val.clone());
             }
         }
     }
+
+    let mut root = Table::new();
+    root.insert("timing".to_owned(), Value::Table(merged_timing));
+    clamp_timing(parse_screen_table(&root).map_or(default_timing, |cfg| cfg.timing))
+}
+
+fn parse_colors_resilient(section: Option<&Value>) -> ColorChoice {
+    let Some(colors_val) = section else {
+        return ColorChoice::Automatic;
+    };
+
+    let mut fast_root = Table::new();
+    fast_root.insert("colors".to_owned(), colors_val.clone());
+    if let Some(cfg) = parse_screen_table(&fast_root) {
+        return cfg.colors;
+    }
+
+    let Value::Table(user_colors) = colors_val else {
+        return ColorChoice::Automatic;
+    };
+
+    let mut valid_colors = Table::new();
+    for (group_key, group_val) in user_colors {
+        let Value::Table(group_table) = group_val else {
+            continue;
+        };
+        let mut valid_group = Table::new();
+        for (color_key, color_val) in group_table {
+            let mut single_group = Table::new();
+            single_group.insert(color_key.clone(), color_val.clone());
+            let mut single_colors = Table::new();
+            single_colors.insert(group_key.clone(), Value::Table(single_group));
+            let mut probe_root = Table::new();
+            probe_root.insert("colors".to_owned(), Value::Table(single_colors));
+            if parse_screen_table(&probe_root).is_some() {
+                valid_group.insert(color_key.clone(), color_val.clone());
+            }
+        }
+        if !valid_group.is_empty() {
+            valid_colors.insert(group_key.clone(), Value::Table(valid_group));
+        }
+    }
+
+    if valid_colors.is_empty() {
+        return ColorChoice::Automatic;
+    }
+    let mut root = Table::new();
+    root.insert("colors".to_owned(), Value::Table(valid_colors));
+    parse_screen_table(&root).map_or(ColorChoice::Automatic, |cfg| cfg.colors)
 }
 
 fn default_timing_table() -> Table {
@@ -954,7 +1260,8 @@ show-failures = false
 "#;
         let parsed = FullAndroidConfig::parse_toml_str(extended);
         assert_eq!(parsed.android.fps, 120);
-        assert!(!parsed.android.sources.enable_vendor_probe);
+        assert!(parsed.android.sources.enable_vendor_probe);
+        assert!(!parsed.android.effective_sources().enable_vendor_probe);
         assert_eq!(parsed.android.origin.custom_host, "My Phone");
         assert_eq!(parsed.display.theme, ThemePreset::CatppuccinMocha);
         assert_eq!(parsed.display.columns, 88);
@@ -994,11 +1301,19 @@ monet-seed = "#FF2B7A5B"
             Some((0x2b, 0x7a, 0x5b))
         );
 
-        let emerald = parsed.resolved_colors_with_monet(None);
-        let sakura = parsed.resolved_colors_with_monet(Some((0xd4, 0x58, 0x7a)));
+        let explicit_emerald = parsed.resolved_colors_with_monet(None);
+        let explicit_beats_detected = parsed.resolved_colors_with_monet(Some((0xd4, 0x58, 0x7a)));
+        assert_eq!(
+            explicit_emerald.header.host_background,
+            explicit_beats_detected.header.host_background
+        );
+
+        let auto_monet = FullAndroidConfig::parse_toml_str("[display]\ntheme = \"monet\"\n");
+        let default_monet = auto_monet.resolved_colors_with_monet(None);
+        let detected_sakura = auto_monet.resolved_colors_with_monet(Some((0xd4, 0x58, 0x7a)));
         assert_ne!(
-            emerald.header.host_background,
-            sakura.header.host_background
+            default_monet.header.host_background,
+            detected_sakura.header.host_background
         );
     }
 
@@ -1043,5 +1358,250 @@ monet-seed = "#FF2B7A5B"
         assert_eq!(kmscon_glyphs.bead, '━');
         assert_eq!(kmscon_glyphs.rule_corner, "╭─");
         assert_eq!(kmscon_glyphs.sum_mark, "∑ ");
+    }
+
+    #[test]
+    fn resilient_parsing_preserves_valid_siblings_in_android_display_and_panels() {
+        let toml_text = r#"
+[android]
+enabled-on-boot = false
+fps = "fast"
+max-live-seconds = -10
+custom-host = "Pixel 9"
+
+[display]
+theme = "nord"
+pad-top = 99999
+columns = 80
+bg-opacity = 300
+
+[panels]
+show-timeline = false
+max-timeline-runs = -3
+show-failures = false
+"#;
+        let parsed = FullAndroidConfig::parse_toml_str(toml_text);
+        assert!(!parsed.android.enabled_on_boot);
+        assert_eq!(parsed.android.fps, 60);
+        assert_eq!(parsed.android.max_live_seconds, 90);
+        assert_eq!(parsed.android.origin.custom_host, "Pixel 9");
+
+        assert_eq!(parsed.display.theme, ThemePreset::Nord);
+        assert_eq!(parsed.display.pad_top, 0);
+        assert_eq!(parsed.display.columns, 80);
+        assert_eq!(parsed.display.bg_opacity, 100);
+
+        assert!(!parsed.panels.show_timeline);
+        assert_eq!(parsed.panels.max_timeline_runs, 5);
+        assert!(!parsed.panels.show_failures);
+    }
+
+    #[test]
+    fn resilient_parsing_isolates_invalid_timing_from_colors_and_sibling_timing() {
+        let toml_text = r#"
+[display]
+theme = "custom"
+
+[timing]
+keep-finished-units-for = "900ms"
+keep-final-frame-for = "soon"
+bogus-key = "5s"
+
+[colors.tree]
+failed-unit = "red"
+"#;
+        let parsed = FullAndroidConfig::parse_toml_str(toml_text);
+        assert_eq!(
+            parsed.screen.timing.keep_finished_units_for,
+            Duration::from_millis(900)
+        );
+        assert_eq!(
+            parsed.screen.timing.keep_final_frame_for,
+            Duration::from_secs(2)
+        );
+        assert!(matches!(parsed.screen.colors, ColorChoice::Configured(_)));
+        assert_eq!(parsed.resolved_colors().tree.failed_unit, Color::Red);
+    }
+
+    #[test]
+    fn resilient_parsing_isolates_invalid_colors_from_timing_and_sibling_colors() {
+        let toml_text = r#"
+[display]
+theme = "custom"
+
+[timing]
+keep-final-frame-for = "4s"
+
+[colors.tree]
+failed-unit = "red"
+bogus = "not-a-color"
+"#;
+        let parsed = FullAndroidConfig::parse_toml_str(toml_text);
+        assert_eq!(
+            parsed.screen.timing.keep_final_frame_for,
+            Duration::from_secs(4)
+        );
+        assert!(matches!(parsed.screen.colors, ColorChoice::Configured(_)));
+        assert_eq!(parsed.resolved_colors().tree.failed_unit, Color::Red);
+
+        let all_bad_colors = r#"
+[timing]
+keep-final-frame-for = "3s"
+
+[colors.tree]
+bogus = "red"
+"#;
+        let parsed_bad = FullAndroidConfig::parse_toml_str(all_bad_colors);
+        assert_eq!(
+            parsed_bad.screen.timing.keep_final_frame_for,
+            Duration::from_secs(3)
+        );
+        assert_eq!(parsed_bad.screen.colors, ColorChoice::Automatic);
+    }
+
+    #[test]
+    fn edition_mode_preserves_saved_sources_while_effective_sources_applies_mask() {
+        let basic_toml = r#"
+[android]
+edition-mode = "basic"
+enable-kmsg = true
+enable-logcat = true
+enable-vendor-probe = true
+"#;
+        let basic = FullAndroidConfig::parse_toml_str(basic_toml);
+        assert!(basic.android.sources.enable_kmsg);
+        assert!(basic.android.sources.enable_logcat);
+        assert!(basic.android.sources.enable_vendor_probe);
+        let eff_basic = basic.android.effective_sources();
+        assert!(!eff_basic.enable_kmsg);
+        assert!(!eff_basic.enable_logcat);
+        assert!(!eff_basic.enable_vendor_probe);
+
+        let adv_toml = r#"
+[android]
+edition-mode = "advanced"
+enable-kmsg = true
+enable-logcat = false
+enable-vendor-probe = true
+"#;
+        let adv = FullAndroidConfig::parse_toml_str(adv_toml);
+        assert!(adv.android.sources.enable_vendor_probe);
+        let eff_adv = adv.android.effective_sources();
+        assert!(eff_adv.enable_kmsg);
+        assert!(!eff_adv.enable_logcat);
+        assert!(!eff_adv.enable_vendor_probe);
+    }
+
+    #[test]
+    fn decode_utf8_lenient_preserves_valid_chunks_around_invalid_bytes() {
+        assert_eq!(decode_utf8_lenient(b"hello utf8"), "hello utf8");
+        assert_eq!(
+            decode_utf8_lenient(b"pre\xff\xfe mid\xe2\x82"),
+            "pre\u{FFFD}\u{FFFD} mid\u{FFFD}"
+        );
+    }
+
+    #[test]
+    fn run_command_with_timeout_returns_output_and_enforces_deadline() {
+        if Path::new("/bin/sh").exists() {
+            let ok = run_command_with_timeout(
+                "/bin/sh",
+                &["-c", "printf ok"],
+                Duration::from_millis(1000),
+            );
+            let out = ok.expect("fast command should finish before timeout");
+            assert!(out.status.success());
+            assert_eq!(out.stdout, b"ok");
+
+            let timed_out =
+                run_command_with_timeout("/bin/sh", &["-c", "sleep 2"], Duration::from_millis(60));
+            assert!(timed_out.is_none());
+        }
+    }
+
+    #[test]
+    fn preset_themes_ignore_explicit_colors_table_unless_theme_is_custom() {
+        let nord_with_colors = r#"
+[display]
+theme = "nord"
+
+[colors.tree]
+failed-unit = "red"
+"#;
+        let parsed_nord = FullAndroidConfig::parse_toml_str(nord_with_colors);
+        assert_eq!(parsed_nord.resolved_colors(), ThemePreset::Nord.palette());
+
+        let custom_with_colors = r#"
+[display]
+theme = "custom"
+
+[colors.tree]
+failed-unit = "red"
+"#;
+        let parsed_custom = FullAndroidConfig::parse_toml_str(custom_with_colors);
+        assert_eq!(parsed_custom.resolved_colors().tree.failed_unit, Color::Red);
+    }
+
+    #[test]
+    fn extract_monet_rgb_stops_at_boundaries_and_rejects_empty_or_null_values() {
+        // Empty system_palette must not spill into adjacent id="123456" or defaultValue="000000"
+        let empty_xml = br#"<setting name="theme_customization_overlay_packages" value="{&quot;android.theme.customization.system_palette&quot;:&quot;&quot;}" id="123456" defaultValue="000000" />"#;
+        assert_eq!(extract_monet_rgb_from_bytes(empty_xml), None);
+
+        // Null value must not spill into adjacent JSON fields
+        let null_json = br#"{"android.theme.customization.system_palette":null,"id":"123456"}"#;
+        assert_eq!(extract_monet_rgb_from_bytes(null_json), None);
+
+        let quoted_null = br#"{"android.theme.customization.system_palette":"null","id":"abcdef"}"#;
+        assert_eq!(extract_monet_rgb_from_bytes(quoted_null), None);
+
+        // ABX0-style NUL boundary must block scanning into next record
+        let abx_like = b"android.theme.customization.system_palette\":\"\"}\0\x01\x02123456\0";
+        assert_eq!(extract_monet_rgb_from_bytes(abx_like), None);
+
+        // Empty system_palette falls back to valid accent_color in the same payload
+        let fallback_accent = br##"{"android.theme.customization.system_palette":"","android.theme.customization.accent_color":"#ff12ab34"}"##;
+        assert_eq!(
+            extract_monet_rgb_from_bytes(fallback_accent),
+            Some((0x12, 0xab, 0x34))
+        );
+
+        // Invalid alpha bytes rejected in both parse_hex_rgb and monet extraction
+        assert_eq!(parse_hex_rgb("#ZZ112233"), None);
+        assert_eq!(parse_hex_rgb("####112233"), None);
+        assert_eq!(parse_hex_rgb("##112233"), None);
+        assert_eq!(parse_hex_rgb("#112233"), Some((0x11, 0x22, 0x33)));
+        assert_eq!(parse_hex_rgb("112233"), Some((0x11, 0x22, 0x33)));
+        assert_eq!(parse_hex_rgb("#ff112233"), Some((0x11, 0x22, 0x33)));
+        assert_eq!(parse_hex_rgb("80abcdef"), Some((0xab, 0xcd, 0xef)));
+    }
+
+    #[test]
+    fn non_finite_preview_speed_falls_back_to_default_ratio() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let cfg = AndroidRuntimeConfig {
+                preview_speed: bad,
+                ..AndroidRuntimeConfig::default()
+            };
+            assert_eq!(cfg.preview_speed_ratio(), (250, 100));
+            assert!((cfg.safe_preview_speed() - 2.5).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn timing_durations_are_clamped_to_sixty_seconds() {
+        let toml_text = r#"
+[timing]
+keep-finished-units-for = "150s"
+hide-runs-shorter-than = "90s"
+keep-final-frame-for = "1500s"
+wait-for-display-manager = "300s"
+"#;
+        let parsed = FullAndroidConfig::parse_toml_str(toml_text);
+        let cap = Duration::from_secs(60);
+        assert_eq!(parsed.screen.timing.keep_finished_units_for, cap);
+        assert_eq!(parsed.screen.timing.hide_runs_shorter_than, cap);
+        assert_eq!(parsed.screen.timing.keep_final_frame_for, cap);
+        assert_eq!(parsed.screen.timing.wait_for_display_manager, cap);
     }
 }

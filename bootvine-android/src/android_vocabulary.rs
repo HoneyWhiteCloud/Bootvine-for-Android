@@ -44,15 +44,23 @@ pub fn android_vocabulary() -> ManagerVocabulary {
     }
 }
 
+const STRIPPED_UNIT_SUFFIXES: [&str; 5] = [".service", ".mount", ".target", ".socket", ".apex"];
+
 #[must_use]
 pub fn clean_android_service_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let without_lifecycle = trimmed
+    let trimmed = raw.trim().trim_end_matches('.');
+    let without_unit = STRIPPED_UNIT_SUFFIXES
+        .iter()
+        .find_map(|suffix| trimmed.strip_suffix(suffix))
+        .unwrap_or(trimmed)
+        .trim_end_matches('.');
+    let without_lifecycle = without_unit
         .strip_suffix("$Lifecycle")
-        .or_else(|| trimmed.strip_suffix("$LifeCycle"))
-        .unwrap_or(trimmed);
+        .or_else(|| without_unit.strip_suffix("$LifeCycle"))
+        .unwrap_or(without_unit);
     let base = without_lifecycle
         .rsplit_once('.')
+        .filter(|(_, class_name)| !class_name.is_empty())
         .map_or(without_lifecycle, |(_, class_name)| class_name);
     let stripped = base
         .strip_prefix("Start")
@@ -92,6 +100,16 @@ mod tests {
             clean_android_service_label("MakeWindowManagerServiceReady"),
             "MakeWindowManagerServiceReady"
         );
+        assert_eq!(
+            clean_android_service_label("system_server.service"),
+            "system_server"
+        );
+        assert_eq!(clean_android_service_label("foo."), "foo");
+        assert_eq!(
+            clean_android_service_label("fstab-mountall.mount"),
+            "fstab-mountall"
+        );
+        assert_eq!(clean_android_service_label("com.android.art.apex"), "art");
     }
 
     #[test]

@@ -1,11 +1,14 @@
 use std::str::from_utf8;
 
 use ratatui_core::{
-    buffer::{Buffer, Cell},
+    buffer::{Buffer, Cell, CellDiffOption, CellWidth},
     style::{Color, Modifier},
 };
 
 pub const FRAME_MAGIC: [u8; 4] = *b"BVF1";
+pub const CELL_FLAG_BOLD: u8 = 0x01;
+pub const CELL_FLAG_WIDE_LEAD: u8 = 0x02;
+pub const CELL_FLAG_SKIP_TRAIL: u8 = 0x04;
 
 const DEFAULT_FG_RGB: [u8; 3] = [0xc0, 0xca, 0xf5];
 const PURE_BLACK_RGB: [u8; 3] = [0x00, 0x00, 0x00];
@@ -17,6 +20,8 @@ pub struct DirtyCell {
     pub fg_rgb: [u8; 3],
     pub bg_rgb: [u8; 3],
     pub bold: bool,
+    pub wide_lead: bool,
+    pub skip_trail: bool,
     pub symbol: String,
 }
 
@@ -87,10 +92,66 @@ fn indexed_to_rgb(index: u8) -> [u8; 3] {
 }
 
 fn cell_visually_equal(left: &Cell, right: &Cell) -> bool {
-    left.symbol() == right.symbol()
+    left.diff_option == right.diff_option
+        && left.symbol() == right.symbol()
         && left.fg == right.fg
         && left.bg == right.bg
         && left.modifier.contains(Modifier::BOLD) == right.modifier.contains(Modifier::BOLD)
+}
+
+fn is_skip_cell(cell: &Cell) -> bool {
+    cell.diff_option == CellDiffOption::Skip
+}
+
+fn collect_dirty_mask(previous: Option<&Buffer>, current: &Buffer, full_clear: bool) -> Vec<bool> {
+    let total = current.content.len();
+    if full_clear {
+        return vec![true; total];
+    }
+    let Some(prev) = previous else {
+        return vec![true; total];
+    };
+    let mut base_dirty = vec![false; total];
+    for (index, cell) in current.content.iter().enumerate() {
+        let unchanged = prev
+            .content
+            .get(index)
+            .is_some_and(|prev_cell| cell_visually_equal(prev_cell, cell));
+        base_dirty[index] = !unchanged;
+    }
+    let mut expanded = base_dirty.clone();
+    let width = usize::from(current.area.width);
+    if width > 0 {
+        for (index, &is_dirty) in base_dirty.iter().enumerate() {
+            if !is_dirty {
+                continue;
+            }
+            let col_offset = index % width;
+            let curr = &current.content[index];
+            let prev_cell = prev.content.get(index);
+            if col_offset > 0 {
+                let left_wide = current.content[index - 1].cell_width() > 1
+                    || prev
+                        .content
+                        .get(index - 1)
+                        .is_some_and(|c| c.cell_width() > 1);
+                let self_skip = is_skip_cell(curr) || prev_cell.is_some_and(is_skip_cell);
+                if self_skip || left_wide {
+                    expanded[index - 1] = true;
+                }
+            }
+            if col_offset + 1 < width {
+                let self_wide =
+                    curr.cell_width() > 1 || prev_cell.is_some_and(|c| c.cell_width() > 1);
+                let next_skip = current.content.get(index + 1).is_some_and(is_skip_cell)
+                    || prev.content.get(index + 1).is_some_and(is_skip_cell);
+                if self_wide || next_skip {
+                    expanded[index + 1] = true;
+                }
+            }
+        }
+    }
+    expanded
 }
 
 #[must_use]
@@ -98,47 +159,64 @@ pub fn encode_frame_diff(previous: Option<&Buffer>, current: &Buffer) -> Vec<u8>
     let cols = current.area.width;
     let rows = current.area.height;
     let full_clear = previous.is_none_or(|prev| prev.area != current.area);
-    let mut dirty_cells = Vec::new();
+    let dirty_mask = collect_dirty_mask(previous, current, full_clear);
+    let estimated_dirty = if full_clear {
+        current.content.len()
+    } else {
+        dirty_mask.iter().filter(|&&dirty| dirty).count()
+    };
 
-    for (index, cell) in current.content.iter().enumerate() {
-        let unchanged = !full_clear
-            && previous
-                .and_then(|prev| prev.content.get(index))
-                .is_some_and(|prev_cell| cell_visually_equal(prev_cell, cell));
-        if unchanged {
-            continue;
-        }
-        let (col, row) = current.pos_of(index);
-        dirty_cells.push(DirtyCell {
-            col,
-            row,
-            fg_rgb: color_to_rgb(cell.fg, DEFAULT_FG_RGB),
-            bg_rgb: color_to_rgb(cell.bg, PURE_BLACK_RGB),
-            bold: cell.modifier.contains(Modifier::BOLD),
-            symbol: cell.symbol().to_owned(),
-        });
-    }
-
-    let mut out = Vec::with_capacity(13 + dirty_cells.len() * 14);
+    let mut out = Vec::with_capacity(13 + estimated_dirty * 14);
     out.extend_from_slice(&FRAME_MAGIC);
     out.extend_from_slice(&cols.to_be_bytes());
     out.extend_from_slice(&rows.to_be_bytes());
     out.push(u8::from(full_clear));
-    let count = u32::try_from(dirty_cells.len()).expect("frame cell count fits in u32");
-    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&0_u32.to_be_bytes());
 
-    for cell in dirty_cells {
-        out.extend_from_slice(&cell.col.to_be_bytes());
-        out.extend_from_slice(&cell.row.to_be_bytes());
-        out.extend_from_slice(&cell.fg_rgb);
-        out.extend_from_slice(&cell.bg_rgb);
-        out.push(u8::from(cell.bold));
-        let bytes = cell.symbol.as_bytes();
-        let clipped_len = bytes.len().min(usize::from(u8::MAX));
-        let len_byte = u8::try_from(clipped_len).expect("clipped length fits in u8");
+    let mut count = 0_u32;
+    for (index, cell) in current.content.iter().enumerate() {
+        if !dirty_mask[index] {
+            continue;
+        }
+        let (col, row) = current.pos_of(index);
+        let fg_rgb = color_to_rgb(cell.fg, DEFAULT_FG_RGB);
+        let bg_rgb = color_to_rgb(cell.bg, PURE_BLACK_RGB);
+        let is_wide_continuation = col > current.area.x
+            && current.content[index - 1].cell_width() > 1
+            && !is_skip_cell(&current.content[index - 1])
+            && matches!(cell.symbol(), "" | " ");
+        let skip_trail = is_skip_cell(cell) || is_wide_continuation;
+        let wide_lead = !skip_trail && cell.cell_width() > 1;
+        let bold = !skip_trail && cell.modifier.contains(Modifier::BOLD);
+        let mut flags = 0_u8;
+        if bold {
+            flags |= CELL_FLAG_BOLD;
+        }
+        if wide_lead {
+            flags |= CELL_FLAG_WIDE_LEAD;
+        }
+        if skip_trail {
+            flags |= CELL_FLAG_SKIP_TRAIL;
+        }
+        let (sym_bytes, len_byte) = if skip_trail {
+            (&[][..], 0_u8)
+        } else {
+            let symbol = cell.symbol();
+            let clipped_len = symbol.floor_char_boundary(usize::from(u8::MAX));
+            let len_byte = u8::try_from(clipped_len).expect("clipped length fits in u8");
+            (&symbol.as_bytes()[..clipped_len], len_byte)
+        };
+
+        out.extend_from_slice(&col.to_be_bytes());
+        out.extend_from_slice(&row.to_be_bytes());
+        out.extend_from_slice(&fg_rgb);
+        out.extend_from_slice(&bg_rgb);
+        out.push(flags);
         out.push(len_byte);
-        out.extend_from_slice(&bytes[..clipped_len]);
+        out.extend_from_slice(sym_bytes);
+        count = count.checked_add(1).expect("frame cell count fits in u32");
     }
+    out[9..13].copy_from_slice(&count.to_be_bytes());
     out
 }
 
@@ -155,8 +233,16 @@ pub fn decode_frame_packet(packet: &[u8]) -> Option<DecodedFrame> {
     ]))
     .inspect_err(|_| ())
     .ok()?;
+    let max_cells = usize::from(cols).checked_mul(usize::from(rows))?;
+    if count > max_cells {
+        return None;
+    }
     let mut cursor = 13usize;
-    let mut cells = Vec::with_capacity(count);
+    let initial_cap = packet
+        .len()
+        .checked_sub(13)
+        .map_or(0, |rem| (rem / 12).min(count));
+    let mut cells = Vec::with_capacity(initial_cap);
     for _ in 0..count {
         let next_header = cursor.checked_add(12)?;
         if next_header > packet.len() {
@@ -164,9 +250,15 @@ pub fn decode_frame_packet(packet: &[u8]) -> Option<DecodedFrame> {
         }
         let col = u16::from_be_bytes([packet[cursor], packet[cursor + 1]]);
         let row = u16::from_be_bytes([packet[cursor + 2], packet[cursor + 3]]);
+        if col >= cols || row >= rows {
+            return None;
+        }
         let fg_rgb = [packet[cursor + 4], packet[cursor + 5], packet[cursor + 6]];
         let bg_rgb = [packet[cursor + 7], packet[cursor + 8], packet[cursor + 9]];
-        let bold = packet[cursor + 10] != 0;
+        let flags = packet[cursor + 10];
+        let bold = (flags & CELL_FLAG_BOLD) != 0;
+        let wide_lead = (flags & CELL_FLAG_WIDE_LEAD) != 0;
+        let skip_trail = (flags & CELL_FLAG_SKIP_TRAIL) != 0;
         let sym_len = usize::from(packet[cursor + 11]);
         let sym_end = next_header.checked_add(sym_len)?;
         if sym_end > packet.len() {
@@ -182,9 +274,14 @@ pub fn decode_frame_packet(packet: &[u8]) -> Option<DecodedFrame> {
             fg_rgb,
             bg_rgb,
             bold,
+            wide_lead,
+            skip_trail,
             symbol,
         });
         cursor = sym_end;
+    }
+    if cursor != packet.len() {
+        return None;
     }
     Some(DecodedFrame {
         cols,
@@ -226,5 +323,148 @@ mod tests {
         assert_eq!(decoded_second.cells[0].symbol, "g");
         assert_eq!(decoded_second.cells[1].col, 3);
         assert_eq!(decoded_second.cells[1].symbol, "o");
+    }
+
+    #[test]
+    fn decode_rejects_excessive_count_and_encode_clips_utf8_on_char_boundary() {
+        let mut bogus_over_grid = Vec::new();
+        bogus_over_grid.extend_from_slice(&FRAME_MAGIC);
+        bogus_over_grid.extend_from_slice(&4u16.to_be_bytes());
+        bogus_over_grid.extend_from_slice(&2u16.to_be_bytes());
+        bogus_over_grid.push(0);
+        bogus_over_grid.extend_from_slice(&9u32.to_be_bytes());
+        assert_eq!(decode_frame_packet(&bogus_over_grid), None);
+
+        let mut bogus_huge = Vec::new();
+        bogus_huge.extend_from_slice(&FRAME_MAGIC);
+        bogus_huge.extend_from_slice(&100u16.to_be_bytes());
+        bogus_huge.extend_from_slice(&100u16.to_be_bytes());
+        bogus_huge.push(0);
+        bogus_huge.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(decode_frame_packet(&bogus_huge), None);
+
+        let mut long_buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+        let mut overlong = String::from("a");
+        overlong.push_str(&"中".repeat(100));
+        long_buf[(0, 0)].set_symbol(&overlong);
+        let packet = encode_frame_diff(None, &long_buf);
+        let decoded = decode_frame_packet(&packet).expect("valid clipped utf8 packet");
+        assert_eq!(decoded.cells.len(), 1);
+        assert_eq!(decoded.cells[0].symbol.len(), 253);
+        assert!(decoded.cells[0].symbol.starts_with("a中"));
+    }
+
+    #[test]
+    fn dirty_diff_expands_wide_glyph_lead_and_trail_cells_without_duplicates() {
+        let area = Rect::new(0, 0, 4, 1);
+        let mut first = Buffer::empty(area);
+        first.set_string(0, 0, "中文", Style::new().fg(Color::White));
+        assert_eq!(first[(0, 0)].cell_width(), 2);
+        assert_eq!(first[(2, 0)].cell_width(), 2);
+
+        // Overwriting only the trail cell (1, 0) must also emit lead cell (0, 0).
+        let mut trail_overwritten = first.clone();
+        trail_overwritten[(1, 0)].set_symbol("x");
+        let packet_a = encode_frame_diff(Some(&first), &trail_overwritten);
+        let decoded_a = decode_frame_packet(&packet_a).expect("valid trail diff");
+        let cols_a: Vec<u16> = decoded_a.cells.iter().map(|c| c.col).collect();
+        assert_eq!(cols_a, [0, 1]);
+
+        // Overwriting only the lead cell (0, 0) must also emit its trail cell (1, 0).
+        let mut lead_overwritten = first.clone();
+        lead_overwritten[(0, 0)].set_symbol("a");
+        let packet_b = encode_frame_diff(Some(&first), &lead_overwritten);
+        let decoded_b = decode_frame_packet(&packet_b).expect("valid lead diff");
+        let cols_b: Vec<u16> = decoded_b.cells.iter().map(|c| c.col).collect();
+        assert_eq!(cols_b, [0, 1]);
+
+        // Explicit CellDiffOption::Skip changes are detected and expand to the lead cell.
+        let narrow = Buffer::empty(area);
+        let mut with_skip = narrow.clone();
+        with_skip[(1, 0)].set_diff_option(CellDiffOption::Skip);
+        let packet_c = encode_frame_diff(Some(&narrow), &with_skip);
+        let decoded_c = decode_frame_packet(&packet_c).expect("valid skip diff");
+        let cols_c: Vec<u16> = decoded_c.cells.iter().map(|c| c.col).collect();
+        assert_eq!(cols_c, [0, 1]);
+        assert!(decoded_c.cells[1].skip_trail);
+        assert!(decoded_c.cells[1].symbol.is_empty());
+    }
+
+    #[test]
+    fn encodes_authoritative_width_and_skip_flags_for_symbols_cjk_flags_and_skip() {
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        // 1-col symbol '🛡' followed immediately by 'o', then 2-col CJK '中', then 2-col flag '🇨🇳'.
+        buf.set_string(0, 0, "🛡o中🇨🇳", Style::new().fg(Color::White).bold());
+        buf[(7, 0)].set_diff_option(CellDiffOption::Skip);
+
+        let packet = encode_frame_diff(None, &buf);
+        let decoded = decode_frame_packet(&packet).expect("valid packet with flags");
+        assert_eq!(decoded.cells.len(), 8);
+
+        // Col 0: 1-col symbol '🛡' must NOT be marked wide_lead.
+        assert_eq!(decoded.cells[0].symbol, "🛡");
+        assert!(decoded.cells[0].bold);
+        assert!(!decoded.cells[0].wide_lead);
+        assert!(!decoded.cells[0].skip_trail);
+
+        // Col 1: 'o' immediately follows 1-col symbol without skip_trail.
+        assert_eq!(decoded.cells[1].symbol, "o");
+        assert!(!decoded.cells[1].wide_lead);
+        assert!(!decoded.cells[1].skip_trail);
+
+        // Col 2..3: 2-col CJK '中' lead + skip_trail continuation (0 symbol bytes).
+        assert_eq!(decoded.cells[2].symbol, "中");
+        assert!(decoded.cells[2].bold);
+        assert!(decoded.cells[2].wide_lead);
+        assert!(!decoded.cells[2].skip_trail);
+        assert!(decoded.cells[3].skip_trail);
+        assert!(!decoded.cells[3].wide_lead);
+        assert!(decoded.cells[3].symbol.is_empty());
+
+        // Col 4..5: 2-col regional indicator '🇨🇳' lead + skip_trail continuation.
+        assert_eq!(decoded.cells[4].symbol, "🇨🇳");
+        assert!(decoded.cells[4].wide_lead);
+        assert!(!decoded.cells[4].skip_trail);
+        assert!(decoded.cells[5].skip_trail);
+        assert!(!decoded.cells[5].wide_lead);
+        assert!(decoded.cells[5].symbol.is_empty());
+
+        // Col 7: explicit CellDiffOption::Skip emits CELL_FLAG_SKIP_TRAIL with sym_len == 0.
+        assert!(decoded.cells[7].skip_trail);
+        assert!(!decoded.cells[7].wide_lead);
+        assert!(!decoded.cells[7].bold);
+        assert!(decoded.cells[7].symbol.is_empty());
+    }
+
+    #[test]
+    fn decode_rejects_out_of_bounds_cells_and_trailing_garbage() {
+        let mut valid_buf = Buffer::empty(Rect::new(0, 0, 2, 2));
+        valid_buf.set_string(0, 0, "a", Style::new());
+        let mut with_trailing = encode_frame_diff(None, &valid_buf);
+        with_trailing.push(0xFF);
+        assert_eq!(decode_frame_packet(&with_trailing), None);
+
+        // Out-of-bounds col (col == cols == 2).
+        let mut oob_col = Vec::new();
+        oob_col.extend_from_slice(&FRAME_MAGIC);
+        oob_col.extend_from_slice(&2u16.to_be_bytes());
+        oob_col.extend_from_slice(&2u16.to_be_bytes());
+        oob_col.push(0);
+        oob_col.extend_from_slice(&1u32.to_be_bytes());
+        oob_col.extend_from_slice(&2u16.to_be_bytes()); // col == cols
+        oob_col.extend_from_slice(&0u16.to_be_bytes()); // row == 0
+        oob_col.extend_from_slice(&[0xff, 0xff, 0xff]);
+        oob_col.extend_from_slice(&[0x00, 0x00, 0x00]);
+        oob_col.push(0);
+        oob_col.push(1);
+        oob_col.push(b'x');
+        assert_eq!(decode_frame_packet(&oob_col), None);
+
+        // Out-of-bounds row (row == rows == 2).
+        let mut oob_row = oob_col;
+        oob_row[13..15].copy_from_slice(&0u16.to_be_bytes()); // col == 0
+        oob_row[15..17].copy_from_slice(&2u16.to_be_bytes()); // row == rows
+        assert_eq!(decode_frame_packet(&oob_row), None);
     }
 }

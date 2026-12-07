@@ -4,7 +4,7 @@
   const UI = (window.BootvineUI = window.BootvineUI || {});
   const { MODULE_DIR, BIN_PATH, ENABLE_BROWSER_DEMO } = UI.constants;
   const { state } = UI;
-  const { t, execRootWithTimeout, parseJsonFromStdout, showToast } = UI.bridge;
+  const { t, execRootWithTimeout, parseJsonFromStdout, showToast, copyTextToClipboard } = UI.bridge;
 
   let nodeFilter = "all";
   let nodeSearchQuery = "";
@@ -157,11 +157,14 @@
 
   function renderBootReport(report) {
     state.currentBootReport = report;
-    const totalMs = Math.max(1, Number(report.total_ms) || 0);
+    const rawTotalMs = Math.max(0, Number(report.total_ms) || 0);
     const s1Ms = Math.max(0, Number(report.stage1_ms) || 0);
     const s2Ms = Math.max(0, Number(report.stage2_ms) || 0);
-    const s1Pct = Math.max(0, Math.min(100, Math.round((s1Ms / totalMs) * 100)));
-    const s2Pct = Math.max(0, 100 - s1Pct);
+    const hasDuration = rawTotalMs > 0 && s1Ms + s2Ms > 0;
+    const s1Pct = hasDuration
+      ? Math.max(0, Math.min(100, Math.round((s1Ms / rawTotalMs) * 100)))
+      : 0;
+    const s2Pct = hasDuration ? Math.max(0, 100 - s1Pct) : 0;
 
     document.getElementById("repTotalTime").textContent = formatMsDuration(report.total_ms);
     document.getElementById("repCaptureBadge").textContent =
@@ -174,8 +177,12 @@
       fails: report.failure_count ?? 0,
     });
 
-    document.getElementById("repStage1Seg").style.width = `${s1Pct}%`;
-    document.getElementById("repStage2Seg").style.width = `${s2Pct}%`;
+    const seg1El = document.getElementById("repStage1Seg");
+    const seg2El = document.getElementById("repStage2Seg");
+    seg1El.style.width = `${s1Pct}%`;
+    seg2El.style.width = `${s2Pct}%`;
+    seg1El.classList.toggle("is-empty", s1Pct <= 0);
+    seg2El.classList.toggle("is-empty", s2Pct <= 0);
     document.getElementById("repStage1Stat").textContent = t("rep_stage1_stat", {
       dur: formatMsDuration(s1Ms),
       pct: s1Pct,
@@ -268,29 +275,43 @@
     }
 
     renderBootNodesList(report);
-    if (UI.sim) UI.sim.sync();
   }
 
+  let reportLoadSeq = 0;
+  let reportLoadInFlight = 0;
+
   async function loadBootReport({ forceReconstruct = false } = {}) {
-    if (!state.isNativeBridge) {
-      /* @DEMO_START */
-      if (ENABLE_BROWSER_DEMO && UI.demo) {
-        renderBootReport(UI.demo.buildDemoBootReport(state.config));
+    const seq = (reportLoadSeq += 1);
+    const refreshBtn = document.getElementById("btnRefreshReport");
+    reportLoadInFlight += 1;
+    if (refreshBtn) refreshBtn.disabled = true;
+
+    try {
+      if (!state.isNativeBridge) {
+        /* @DEMO_START */
+        if (ENABLE_BROWSER_DEMO && UI.demo) {
+          if (seq !== reportLoadSeq) return false;
+          renderBootReport(UI.demo.buildDemoBootReport(state.config));
+        }
+        /* @DEMO_END */
+        return true;
       }
-      /* @DEMO_END */
-      return true;
+      const flag = forceReconstruct ? " --reconstruct" : "";
+      const res = await execRootWithTimeout(
+        `"${BIN_PATH}" --mode report-json${flag} --module-dir "${MODULE_DIR}"`,
+        4500
+      );
+      if (seq !== reportLoadSeq) return false;
+      const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
+      if (parsed) {
+        renderBootReport(parsed);
+        return true;
+      }
+      return false;
+    } finally {
+      reportLoadInFlight = Math.max(0, reportLoadInFlight - 1);
+      if (refreshBtn) refreshBtn.disabled = reportLoadInFlight > 0;
     }
-    const flag = forceReconstruct ? " --reconstruct" : "";
-    const res = await execRootWithTimeout(
-      `"${BIN_PATH}" --mode report-json${flag} --module-dir "${MODULE_DIR}"`,
-      4500
-    );
-    const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
-    if (parsed) {
-      renderBootReport(parsed);
-      return true;
-    }
-    return false;
   }
 
   async function copyBootReportSummary() {
@@ -313,23 +334,15 @@
       );
     }
     const text = lines.join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
-    showToast(t("toast_rep_copied"));
+    const ok = await copyTextToClipboard(text);
+    showToast(t(ok ? "toast_rep_copied" : "toast_copy_err"));
   }
 
   function bindBootReportUi() {
     document.getElementById("btnRefreshReport")?.addEventListener("click", async () => {
-      await loadBootReport({ forceReconstruct: true });
-      showToast(t("toast_rep_refreshed"));
+      if (reportLoadInFlight > 0) return;
+      const ok = await loadBootReport({ forceReconstruct: true });
+      showToast(t(ok ? "toast_rep_refreshed" : "toast_rep_refresh_err"));
     });
     document.getElementById("btnCopyBootSummary")?.addEventListener("click", copyBootReportSummary);
     document.getElementById("btnInspectFirstFailure")?.addEventListener("click", () => {

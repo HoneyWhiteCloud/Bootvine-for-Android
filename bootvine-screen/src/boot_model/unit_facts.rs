@@ -39,7 +39,9 @@ pub enum RunDeadline {
 impl TimeLimit {
     pub(super) fn deadline_from(self, started_at: Duration) -> RunDeadline {
         match self {
-            Self::Within(limit) => RunDeadline::At(started_at + limit),
+            Self::Within(limit) => {
+                RunDeadline::At(started_at.checked_add(limit).unwrap_or(Duration::MAX))
+            }
             Self::Unlimited => RunDeadline::Unlimited,
         }
     }
@@ -170,7 +172,7 @@ pub(super) fn summary(facts: &UnitFacts) -> UnitDescription {
     };
     if description_label(facts).is_some()
         || *description == facts.name
-        || description.eq_ignore_ascii_case(&display_label(facts))
+        || description.eq_ignore_ascii_case(&facts.short_name)
     {
         return UnitDescription::Missing;
     }
@@ -220,5 +222,21 @@ mod tests {
             UnitDescription::Missing
         );
         assert_eq!(described("demo.service", ""), UnitDescription::Missing);
+    }
+
+    #[test]
+    fn deadline_from_clamps_overflowing_durations_to_max() {
+        assert_eq!(
+            TimeLimit::Within(Duration::MAX).deadline_from(Duration::from_secs(5)),
+            RunDeadline::At(Duration::MAX)
+        );
+        assert_eq!(
+            TimeLimit::Within(Duration::from_secs(10)).deadline_from(Duration::MAX),
+            RunDeadline::At(Duration::MAX)
+        );
+        assert_eq!(
+            TimeLimit::Unlimited.deadline_from(Duration::MAX),
+            RunDeadline::Unlimited
+        );
     }
 }

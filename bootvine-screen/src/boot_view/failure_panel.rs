@@ -80,14 +80,14 @@ impl FailurePanel<'_> {
         .collect()
     }
 
-    fn block(&self, failed: &FailedUnit, width: usize) -> Vec<Line<'static>> {
+    fn block(&self, failed: &FailedUnit, width: usize, max_log_lines: usize) -> Vec<Line<'static>> {
         #[expect(
             clippy::disallowed_methods,
             reason = "a terminal narrower than the indent leaves no room for log lines"
         )]
         let log_room = width.saturating_sub(TEXT_INDENT.width());
         once(self.headline(failed, width))
-            .chain(log_lines(failed).iter().map(|line| {
+            .chain(log_lines(failed).iter().take(max_log_lines).map(|line| {
                 format!(
                     "{TEXT_INDENT}{}",
                     fit_width(line, log_room, self.glyphs.ellipsis)
@@ -106,11 +106,9 @@ impl FailurePanel<'_> {
         self.newest_first
             .iter()
             .flat_map(|failed| {
-                let mut block = self.block(failed, width);
-                let kept_log_lines = (block.len() - 1).min(spare_rows);
+                let kept_log_lines = log_lines(failed).len().min(spare_rows);
                 spare_rows -= kept_log_lines;
-                block.truncate(1 + kept_log_lines);
-                block
+                self.block(failed, width, kept_log_lines)
             })
             .collect()
     }

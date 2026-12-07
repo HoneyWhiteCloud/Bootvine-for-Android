@@ -70,7 +70,7 @@ impl BootState {
                         reached_at,
                     };
                     cursor.consumed = cursor.consumed.max(upto);
-                    cursor.previous = reached_at;
+                    cursor.previous = cursor.previous.max(reached_at);
                     row
                 }))
             })
@@ -139,5 +139,29 @@ mod tests {
         assert_eq!(milestones[0].label, "shutdown.target");
         assert_eq!(milestones[0].finished_units, 2);
         assert_eq!(state.progress(), BootProgress::InProgress);
+    }
+
+    #[test]
+    fn out_of_order_milestones_do_not_roll_previous_timestamp_backward() {
+        let mut state = queued_boot(
+            Phase::Host,
+            Duration::ZERO,
+            [
+                waiting("sysinit.target", &[]),
+                waiting("basic.target", &[]),
+                waiting("multi-user.target", &[]),
+            ],
+        );
+        state.finish_job(1, JobResult::Done, 5000 * MS);
+        state.finish_job(2, JobResult::Done, 2000 * MS);
+        state.finish_job(3, JobResult::Done, 7000 * MS);
+        let milestones = state.milestones();
+        assert_eq!(milestones.len(), 3);
+        assert_eq!(milestones[0].started_at, Duration::ZERO);
+        assert_eq!(milestones[0].reached_at, 5000 * MS);
+        assert_eq!(milestones[1].started_at, 2000 * MS);
+        assert_eq!(milestones[1].reached_at, 2000 * MS);
+        assert_eq!(milestones[2].started_at, 5000 * MS);
+        assert_eq!(milestones[2].reached_at, 7000 * MS);
     }
 }

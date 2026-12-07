@@ -9,7 +9,6 @@
     t,
     detectNativeBridge,
     execRootWithTimeout,
-    sleepMs,
     showToast,
     utf8ToBase64,
     shQuote,
@@ -24,10 +23,18 @@
   let saveInProgress = false;
 
   async function loadBootLog() {
-    if (!state.isNativeBridge) return;
-    const res = await execRootWithTimeout(`if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}"; fi`, 2500);
+    if (!state.isNativeBridge) return true;
+    const res = await execRootWithTimeout(
+      `if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}"; fi`,
+      2500
+    );
+    if (res.errno !== 0) {
+      return false;
+    }
     const text = (res.stdout || "").trim();
-    document.getElementById("bootLogBox").textContent = text || t("log_empty");
+    const box = document.getElementById("bootLogBox");
+    if (box) box.textContent = text || t("log_empty");
+    return true;
   }
 
   function formatExportTimestamp(date = new Date()) {
@@ -104,7 +111,11 @@
       lines.push(
         "",
         "--- In-Memory Serialized config.toml ---",
-        serializeConfigToToml(state.config, UI.theme?.resolveCanvasMonetSeedHex()).trim(),
+        serializeConfigToToml(
+          state.config,
+          "",
+          state.preservedColorsToml
+        ).trim(),
         "",
         "--- UI Log Buffer ---",
         domLog
@@ -116,7 +127,9 @@
   }
 
   function normalizeSaveDir(raw) {
-    let p = String(raw || DEFAULT_SAVE_DIR).trim().replace(/\\/g, "/");
+    let p = String(raw ?? "");
+    if (!p.trim()) p = DEFAULT_SAVE_DIR;
+    p = p.replace(/\\/g, "/");
     p = p.replace(/^\/storage\/emulated\/0(?=\/|$)/, "/sdcard");
     p = p.replace(/^\/storage\/self\/primary(?=\/|$)/, "/sdcard");
     p = p.replace(/\/+/g, "/");
@@ -164,15 +177,15 @@
     renderSaveDirEmptyState(listEl, t("save_dir_loading"));
 
     const listCmd =
-      `mkdir -p ${shQuote(normalized)} 2>/dev/null || true; ` +
+      `if [ -d ${shQuote(normalized)} ]; then ` +
       `cd ${shQuote(normalized)} 2>/dev/null && ` +
-      `for d in */; do [ -d "$d" ] && printf '%s\\n' "\${d%/}"; done`;
+      `for d in */; do [ -d "$d" ] && printf '%s\\n' "\${d%/}"; done; ` +
+      `fi`;
     const res = await execRootWithTimeout(listCmd, 2500);
     if (seq !== saveDirLoadSeq) return;
 
     const folders = (res.stdout || "")
       .split(/\r?\n/)
-      .map((s) => s.trim())
       .filter((s) => s.length > 0 && s !== "*" && !s.startsWith("."))
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
@@ -239,36 +252,69 @@
       const content = await buildDiagnosticBundleText();
       const b64 = utf8ToBase64(content);
 
-      let savedViaKsuDownload = false;
-      if (
-        targetDir === "/sdcard/Download" &&
-        typeof window.ksu_download !== "undefined" &&
-        typeof window.ksu_download.save === "function"
-      ) {
-        try {
-          await execRootWithTimeout(`rm -f ${shQuote(fullPath)} 2>/dev/null || true`, 1200);
-          window.ksu_download.save(b64, fileName);
-          await sleepMs(380);
-          const checkRes = await execRootWithTimeout(
-            `[ -s ${shQuote(fullPath)} ] && echo OK || echo MISS`,
-            1500
-          );
-          if ((checkRes.stdout || "").includes("OK")) {
-            savedViaKsuDownload = true;
+      let writeErr = null;
+      if (detectNativeBridge()) {
+        const tmpPath = `${fullPath}.tmp`;
+        const MAX_B64_CHUNK = 49152;
+        const mkdirRes = await execRootWithTimeout(
+          `mkdir -p ${shQuote(targetDir)} && rm -f ${shQuote(tmpPath)}`,
+          2500
+        );
+        if (mkdirRes.errno !== 0) {
+          writeErr = mkdirRes.stderr || `errno=${mkdirRes.errno}`;
+        } else {
+          const totalChunks = Math.max(1, Math.ceil(b64.length / MAX_B64_CHUNK));
+          for (let i = 0; i < totalChunks; i += 1) {
+            const chunk = b64.slice(i * MAX_B64_CHUNK, (i + 1) * MAX_B64_CHUNK);
+            const redir = i === 0 ? ">" : ">>";
+            const chunkCmd = `printf '%s' '${chunk}' | /system/bin/base64 -d ${redir} ${shQuote(tmpPath)}`;
+            const chunkRes = await execRootWithTimeout(chunkCmd, 3500);
+            if (chunkRes.errno !== 0) {
+              writeErr = chunkRes.stderr || `errno=${chunkRes.errno}`;
+              break;
+            }
           }
-        } catch (_) {}
+
+          if (writeErr !== null) {
+            await execRootWithTimeout(`rm -f ${shQuote(tmpPath)} 2>/dev/null`, 1200);
+          } else {
+            const finalizeRes = await execRootWithTimeout(
+              `[ -s ${shQuote(tmpPath)} ] && mv -f ${shQuote(tmpPath)} ${shQuote(fullPath)}`,
+              2500
+            );
+            if (finalizeRes.errno !== 0) {
+              await execRootWithTimeout(`rm -f ${shQuote(tmpPath)} 2>/dev/null`, 1200);
+              writeErr = finalizeRes.stderr || `errno=${finalizeRes.errno}`;
+            } else {
+              await execRootWithTimeout(
+                `chmod 0664 ${shQuote(fullPath)} 2>/dev/null; ` +
+                  `/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${shQuote("file://" + fullPath)} >/dev/null 2>&1; ` +
+                  `true`,
+                2500
+              );
+            }
+          }
+        }
+      } else {
+        writeErr = "native bridge unavailable";
       }
 
-      if (!savedViaKsuDownload) {
-        const writeCmd =
-          `mkdir -p ${shQuote(targetDir)} && ` +
-          `printf '%s' '${b64}' | /system/bin/base64 -d > ${shQuote(fullPath)} && ` +
-          `chmod 0664 ${shQuote(fullPath)} 2>/dev/null || true; ` +
-          `/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${shQuote("file://" + fullPath)} >/dev/null 2>&1 || true; ` +
-          `[ -s ${shQuote(fullPath)} ]`;
-        const writeRes = await execRootWithTimeout(writeCmd, 3500);
-        if (writeRes.errno !== 0) {
-          showToast(t("toast_export_err", { err: writeRes.stderr || `errno=${writeRes.errno}` }));
+      if (writeErr !== null) {
+        let savedViaFallback = false;
+        if (
+          targetDir === "/sdcard/Download" &&
+          typeof window.ksu_download !== "undefined" &&
+          typeof window.ksu_download.save === "function"
+        ) {
+          try {
+            window.ksu_download.save(b64, fileName);
+            savedViaFallback = true;
+          } catch (dlErr) {
+            writeErr = String(dlErr?.message || dlErr || writeErr);
+          }
+        }
+        if (!savedViaFallback) {
+          showToast(t("toast_export_err", { err: writeErr }));
           return;
         }
       }
@@ -358,7 +404,7 @@
       }
       if (detectNativeBridge()) {
         const res = await execRootWithTimeout(
-          `/system/bin/am start -a android.intent.action.VIEW -d '${targetUrl}' >/dev/null 2>&1`,
+          `/system/bin/am start -a android.intent.action.VIEW -d ${shQuote(targetUrl)} >/dev/null 2>&1`,
           1800
         );
         if (res.errno === 0) return;
@@ -369,8 +415,8 @@
 
   function bindLogsUi() {
     document.getElementById("btnRefreshLog")?.addEventListener("click", async () => {
-      await loadBootLog();
-      showToast(t("toast_log_refreshed"));
+      const ok = await loadBootLog();
+      if (ok) showToast(t("toast_log_refreshed"));
     });
     document.getElementById("btnExportLog")?.addEventListener("click", exportDiagnosticLogs);
     document.getElementById("btnLogsOpenGithub")?.addEventListener("click", () => {

@@ -1,10 +1,13 @@
-use std::{env, fmt::Write as _, fs, path::Path, process::Command, time::Duration};
+use std::{env, fmt::Write as _, fs, path::Path, time::Duration};
 
 use bootvine_screen::boot_model::boot_origin::OriginDetail;
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
-    android_config::{EditionMode, FullAndroidConfig, format_rgb_hex, probe_system_monet_rgb},
+    android_config::{
+        DEFAULT_CMD_TIMEOUT, EditionMode, FullAndroidConfig, MAX_TIMING_DURATION,
+        decode_utf8_lenient, format_rgb_hex, probe_system_monet_rgb, run_command_with_timeout,
+    },
     boot_events::{
         decode_utf8_lines, extract_boot_origin, has_kernel_timestamp, parse_boottime_properties,
         read_system_build_prop_sdk, supplement_props_from_partitions,
@@ -120,6 +123,7 @@ pub struct FeatureCheck {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemMetadata {
+    pub module_version: String,
     pub detected_lang: String,
     pub arch: String,
     pub sdk_int: u32,
@@ -176,7 +180,7 @@ fn tr<'a>(lang: UiLang, cn: &'a str, tw: &'a str, en: &'a str) -> &'a str {
 }
 
 fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let out = run_command_with_timeout(program, args, DEFAULT_CMD_TIMEOUT)?;
     if !out.status.success() && out.stdout.is_empty() {
         return None;
     }
@@ -326,10 +330,20 @@ fn parse_wm_sizes(wm_out: Option<&str>) -> WmSizes {
 }
 
 fn parse_res_pair(raw: &str) -> Option<(u32, u32)> {
-    let head = raw.trim().split(['@', '(', ' ']).next()?.trim();
-    let (w_str, h_str) = head.split_once(['x', '×', 'X'])?;
+    let head = raw.trim().split(['@', '(', ' ', '-']).next()?.trim();
+    let (w_str, h_raw) = head.split_once(['x', '×', 'X'])?;
     let w: u32 = w_str.trim().parse().ok()?;
-    let h: u32 = h_str.trim().parse().ok()?;
+    let h_trimmed = h_raw.trim();
+    let h_digits_end = h_trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    let h_str = &h_trimmed[..h_digits_end];
+    let suffix = &h_trimmed[h_digits_end..];
+    let suffix_ok = suffix.is_empty()
+        || (suffix.starts_with(['p', 'P', 'i', 'I'])
+            && suffix[1..].bytes().all(|b| b.is_ascii_digit()));
+    if !suffix_ok {
+        return None;
+    }
+    let h: u32 = h_str.parse().ok()?;
     if w > 100 && h > 100 && w <= 16_384 && h <= 16_384 {
         Some((w, h))
     } else {
@@ -337,13 +351,19 @@ fn parse_res_pair(raw: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn collect_drm_modes_lines() -> Vec<String> {
+fn collect_drm_modes_lines_from(drm_root: &Path) -> Vec<String> {
     let mut lines = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+    let Ok(entries) = fs::read_dir(drm_root) else {
         return lines;
     };
     for entry in entries.flatten() {
-        let modes_path = entry.path().join("modes");
+        let dir = entry.path();
+        if let Ok(status) = fs::read_to_string(dir.join("status"))
+            && status.trim().eq_ignore_ascii_case("disconnected")
+        {
+            continue;
+        }
+        let modes_path = dir.join("modes");
         if let Ok(modes_text) = fs::read_to_string(modes_path) {
             for line in modes_text.lines() {
                 let trimmed = line.trim();
@@ -354,6 +374,10 @@ fn collect_drm_modes_lines() -> Vec<String> {
         }
     }
     lines
+}
+
+fn collect_drm_modes_lines() -> Vec<String> {
+    collect_drm_modes_lines_from(Path::new("/sys/class/drm"))
 }
 
 fn extract_dumpsys_mode_pairs(dumpsys_display: &str) -> Vec<(u32, u32)> {
@@ -408,6 +432,14 @@ fn aspect_within_tolerance(cand: (u32, u32), reference: Option<(u32, u32)>) -> b
     lhs * 100 >= rhs * 94 && lhs * 100 <= rhs * 106
 }
 
+const fn canonical_dim(dim: (u32, u32)) -> (u32, u32) {
+    if dim.0 <= dim.1 {
+        (dim.0, dim.1)
+    } else {
+        (dim.1, dim.0)
+    }
+}
+
 fn collect_device_display_modes(
     wm_out: Option<&str>,
     drm_modes: &[String],
@@ -422,10 +454,11 @@ fn collect_device_display_modes(
     let reference = active.or_else(|| drm_pairs.first().copied());
 
     let mut extras = Vec::new();
-    if let Some(p) = sizes.physical
-        && Some(p) != active
-    {
-        extras.push(p);
+    if let Some(p) = sizes.physical {
+        let norm_p = normalize_and_match_aspect(p, reference);
+        if active.is_none_or(|act| canonical_dim(norm_p) != canonical_dim(act)) {
+            extras.push(norm_p);
+        }
     }
     for cand in drm_pairs {
         let norm = normalize_and_match_aspect(cand, reference);
@@ -450,7 +483,7 @@ fn collect_device_display_modes(
         ordered.push(format!("{aw}x{ah}"));
     }
     for (w, h) in extras {
-        if Some((w, h)) != active {
+        if active.is_none_or(|act| canonical_dim((w, h)) != canonical_dim(act)) {
             let label = format!("{w}x{h}");
             if !ordered.contains(&label) {
                 ordered.push(label);
@@ -554,9 +587,10 @@ pub fn evaluate_tiers_localized(
     };
     let hw_summary = hardware_tier_summary(lang, hw_tier, probes.vendor_kernel_probe);
 
-    let active_kmsg = core.kmsg_with_timestamps && config.android.sources.enable_kmsg;
-    let active_logcat = core.framework_logcat_ok && config.android.sources.enable_logcat;
-    let active_probe = any_stage_probe && config.android.sources.enable_vendor_probe;
+    let effective_sources = config.android.effective_sources();
+    let active_kmsg = core.kmsg_with_timestamps && effective_sources.enable_kmsg;
+    let active_logcat = core.framework_logcat_ok && effective_sources.enable_logcat;
+    let active_probe = any_stage_probe && effective_sources.enable_vendor_probe;
 
     let computed_effective = if active_kmsg && active_logcat && active_probe {
         BootvineTier::Full
@@ -659,27 +693,51 @@ fn is_supported_android_arch(arch: &str) -> bool {
         || arch.starts_with("armv8")
 }
 
+const fn graphics_layer_tag(sdk_int: u32) -> &'static str {
+    if sdk_int >= 31 { "BLAST" } else { "Legacy" }
+}
+
+fn load_dmesg_sample(log_path: &Path, fallback: impl FnOnce() -> Option<String>) -> String {
+    fs::read(log_path)
+        .ok()
+        .map(|bytes| decode_utf8_lenient(&bytes))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(fallback)
+        .unwrap_or_default()
+}
+
+fn has_printk_timestamps(dmesg_sample: &str, kmsg_readable: bool) -> bool {
+    if dmesg_sample.is_empty() {
+        kmsg_readable
+    } else {
+        dmesg_sample.lines().take(200).any(has_kernel_timestamp)
+    }
+}
+
 fn probe_system_section(inp: &SystemProbeInputs<'_>) -> (bool, Vec<FeatureCheck>) {
     let lang = inp.lang;
     let arch_ok = is_supported_android_arch(inp.arch);
     let sdk_ok = inp.sdk_int >= 29;
-    let layer_tag = if inp.sdk_int >= 33 { "BLAST" } else { "Legacy" };
+    let layer_tag = graphics_layer_tag(inp.sdk_int);
     let sdk_label = if inp.sdk_int == 0 {
         tr(lang, "无法判定 SDK", "無法判定 SDK", "Cannot determine SDK").to_owned()
     } else {
         format!("SDK {} ({layer_tag})", inp.sdk_int)
     };
 
-    let app_process_ok = Path::new("/system/bin/app_process").exists();
+    let app_process_ok = Path::new("/system/bin/app_process64").exists()
+        || Path::new("/system/bin/app_process32").exists()
+        || Path::new("/system/bin/app_process").exists();
     let services_jar_ok = Path::new("/system/framework/services.jar").exists();
-    let sf_check = run_cmd("/system/bin/service", &["check", "SurfaceFlinger"]).unwrap_or_default();
-    let sf_ok = sf_check.contains(": found")
-        || lookup_prop(inp.props_text, "init.svc.surfaceflinger").is_some_and(|v| v == "running");
+    let sf_ok = lookup_prop(inp.props_text, "init.svc.surfaceflinger")
+        .is_some_and(|v| v == "running")
+        || run_cmd("/system/bin/service", &["check", "SurfaceFlinger"])
+            .is_some_and(|out| out.contains(": found"));
     let host_deps_ok = app_process_ok && services_jar_ok && sf_ok;
     let root_ok = Path::new("/data/adb").exists()
         || open(
             "/dev/kmsg",
-            OFlags::RDONLY | OFlags::NONBLOCK,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .is_ok();
@@ -757,21 +815,16 @@ fn probe_kernel_section(lang: UiLang) -> (bool, bool, String, Vec<FeatureCheck>)
         .map_or_else(|_| "on".to_owned(), |s| s.trim().to_owned());
     let dev_kmsg_open_ok = open(
         "/dev/kmsg",
-        OFlags::RDONLY | OFlags::NONBLOCK,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .is_ok();
     let kmsg_readable = dev_kmsg_open_ok && printk_devkmsg != "off";
 
-    let dmesg_sample = fs::read_to_string("/data/adb/ksu/log/dmesg.log")
-        .ok()
-        .or_else(|| run_cmd("/system/bin/dmesg", &[]))
-        .unwrap_or_default();
-    let printk_ts_ok = if dmesg_sample.is_empty() {
-        kmsg_readable
-    } else {
-        dmesg_sample.lines().take(25).any(has_kernel_timestamp)
-    };
+    let dmesg_sample = load_dmesg_sample(Path::new("/data/adb/ksu/log/dmesg.log"), || {
+        run_cmd("/system/bin/dmesg", &[])
+    });
+    let printk_ts_ok = has_printk_timestamps(&dmesg_sample, kmsg_readable);
     let ksu_hooks_present = dmesg_sample.contains("KernelSU:")
         || env::var_os("KSU").is_some()
         || Path::new("/data/adb/ksud").exists();
@@ -1095,16 +1148,84 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
     }
 }
 
+fn is_unmasked_android_release(val: &str, sdk_int: u32) -> bool {
+    !val.is_empty() && (val != "6.0.1" || sdk_int < 29)
+}
+
+fn resolve_android_release(
+    props_text: &str,
+    sdk_int: u32,
+    fetch_prop: impl Fn(&str) -> Option<String>,
+) -> String {
+    lookup_prop(props_text, "ro.system.build.version.release")
+        .filter(|s| is_unmasked_android_release(s, sdk_int))
+        .or_else(|| {
+            lookup_prop(props_text, "ro.build.version.release")
+                .filter(|s| is_unmasked_android_release(s, sdk_int))
+        })
+        .or_else(|| {
+            fetch_prop("ro.system.build.version.release")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| is_unmasked_android_release(s, sdk_int))
+        })
+        .or_else(|| {
+            fetch_prop("ro.build.version.release")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| is_unmasked_android_release(s, sdk_int))
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn parse_uname_rm(raw: Option<&str>) -> (String, String) {
+    if let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty())
+        && let Some((release, machine)) = trimmed.rsplit_once(char::is_whitespace)
+    {
+        let rel = release.trim();
+        let arch = machine.trim();
+        if !rel.is_empty() && !arch.is_empty() {
+            return (arch.to_owned(), rel.to_owned());
+        }
+    }
+    (env::consts::ARCH.to_owned(), "unknown".to_owned())
+}
+
+fn parse_module_prop_version(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=')
+            && key.trim() == "version"
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return if trimmed.starts_with('v') {
+                    Some(trimmed.to_owned())
+                } else {
+                    Some(format!("v{trimmed}"))
+                };
+            }
+        }
+    }
+    None
+}
+
+fn read_module_version(module_dir: &Path) -> String {
+    fs::read(module_dir.join("module.prop"))
+        .ok()
+        .map(|bytes| decode_utf8_lenient(&bytes))
+        .and_then(|text| parse_module_prop_version(&text))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
 #[must_use]
 pub fn probe_live_compatibility_with_lang(
     module_dir: &Path,
     config: &FullAndroidConfig,
     explicit_lang: Option<UiLang>,
 ) -> CompatReport {
-    let arch = run_cmd("/system/bin/uname", &["-m"])
-        .map_or_else(|| env::consts::ARCH.to_owned(), |s| s.trim().to_owned());
-    let uname_r = run_cmd("/system/bin/uname", &["-r"])
-        .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned());
+    let (arch, uname_r) = parse_uname_rm(run_cmd("/system/bin/uname", &["-r", "-m"]).as_deref());
     let raw_props = run_cmd("/system/bin/getprop", &[]).unwrap_or_default();
     let props_text = supplement_props_from_partitions(&raw_props);
     let lang = detect_system_language(&props_text, explicit_lang);
@@ -1112,8 +1233,11 @@ pub fn probe_live_compatibility_with_lang(
 
     let installer_sdk = env::var("BOOTVINE_INSTALLER_API").ok();
     let build_prop_sdk = read_system_build_prop_sdk();
-    let system_sdk = run_cmd("/system/bin/getprop", &["ro.system.build.version.sdk"]);
-    let build_sdk = run_cmd("/system/bin/getprop", &["ro.build.version.sdk"]);
+    let prop_lookup_or_cmd = |key: &str| {
+        lookup_prop(&props_text, key).or_else(|| run_cmd("/system/bin/getprop", &[key]))
+    };
+    let system_sdk = prop_lookup_or_cmd("ro.system.build.version.sdk");
+    let build_sdk = prop_lookup_or_cmd("ro.build.version.sdk");
     let dump_sdk = lookup_prop(&raw_props, "ro.build.version.sdk");
     let (sdk_int, sdk_diagnostics) = resolve_sdk(&SdkReadings {
         installer: installer_sdk.as_deref(),
@@ -1122,23 +1246,15 @@ pub fn probe_live_compatibility_with_lang(
         build: build_sdk.as_deref(),
         dump: dump_sdk.as_deref(),
     });
-    let android_release = lookup_prop(&props_text, "ro.system.build.version.release")
-        .or_else(|| lookup_prop(&props_text, "ro.build.version.release"))
-        .or_else(|| {
-            run_cmd("/system/bin/getprop", &["ro.system.build.version.release"])
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            run_cmd("/system/bin/getprop", &["ro.build.version.release"])
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty() && (s != "6.0.1" || sdk_int < 29))
-        })
-        .unwrap_or_else(|| "unknown".to_owned());
+    let android_release = resolve_android_release(&props_text, sdk_int, |prop| {
+        run_cmd("/system/bin/getprop", &[prop])
+    });
     let root_provider = detect_root_provider();
     let selinux_mode = detect_selinux_mode();
     let (display_resolution, display_modes) = probe_display_metadata(lang);
-    let monet_seed = probe_system_monet_rgb(true).map_or_else(String::new, format_rgb_hex);
+    let allow_settings_monet = sdk_int == 0 || sdk_int >= 31;
+    let monet_seed =
+        probe_system_monet_rgb(allow_settings_monet).map_or_else(String::new, format_rgb_hex);
 
     let (hard_requirements_met, mut checks) = probe_system_section(&SystemProbeInputs {
         lang,
@@ -1172,6 +1288,7 @@ pub fn probe_live_compatibility_with_lang(
     CompatReport {
         lang,
         meta: SystemMetadata {
+            module_version: read_module_version(module_dir),
             detected_lang: lang.code().to_owned(),
             arch,
             sdk_int,
@@ -1328,11 +1445,16 @@ fn json_escape(input: &str) -> String {
 
 fn write_json_meta_and_checks(out: &mut String, report: &CompatReport) {
     let m = &report.meta;
+    let module_ver = if m.module_version.is_empty() {
+        "unknown"
+    } else {
+        m.module_version.as_str()
+    };
     out.push_str("  \"meta\": {\n");
     let _ = writeln!(
         out,
-        "    \"module_version\": \"v{}\",",
-        json_escape(env!("CARGO_PKG_VERSION"))
+        "    \"module_version\": \"{}\",",
+        json_escape(module_ver)
     );
     let _ = writeln!(
         out,
@@ -1406,10 +1528,16 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
     let _ = writeln!(
         out,
         "    \"keep_finished_ms\": {}, \"hide_shorter_ms\": {}, \"keep_final_ms\": {}, \"wait_dm_ms\": {},",
-        t.keep_finished_units_for.as_millis(),
-        t.hide_runs_shorter_than.as_millis(),
-        t.keep_final_frame_for.as_millis(),
-        t.wait_for_display_manager.as_millis()
+        t.keep_finished_units_for
+            .min(MAX_TIMING_DURATION)
+            .as_millis(),
+        t.hide_runs_shorter_than
+            .min(MAX_TIMING_DURATION)
+            .as_millis(),
+        t.keep_final_frame_for.min(MAX_TIMING_DURATION).as_millis(),
+        t.wait_for_display_manager
+            .min(MAX_TIMING_DURATION)
+            .as_millis()
     );
     let _ = writeln!(
         out,
@@ -1417,7 +1545,7 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
         a.enabled_on_boot,
         a.edition_mode.as_str(),
         a.fps,
-        a.preview_speed
+        a.safe_preview_speed()
     );
     let _ = writeln!(
         out,
@@ -1652,5 +1780,183 @@ mod tests {
         let drm = vec!["1080x2400".to_owned()];
         let modes = collect_device_display_modes(Some(wm), &drm, None);
         assert_eq!(modes, vec!["1080x2400"]);
+    }
+
+    #[test]
+    fn probe_json_preserves_user_source_toggles_under_basic_edition() {
+        let cfg = FullAndroidConfig::parse_toml_str(
+            "[android]\nedition-mode = \"basic\"\nenable-kmsg = true\nenable-logcat = true\nenable-vendor-probe = true\n",
+        );
+        let core = CoreCapabilities {
+            hard_requirements_met: true,
+            kmsg_with_timestamps: true,
+            framework_logcat_ok: true,
+        };
+        let probes = ProbeCapabilities {
+            vendor_kernel_probe: true,
+            aosp_event_probe: true,
+            ksu_hooks_present: true,
+        };
+        let (hw, hw_sum, eff, eff_sum) = evaluate_tiers(core, probes, &cfg);
+        assert_eq!(eff, BootvineTier::Basic);
+
+        let report = CompatReport {
+            lang: UiLang::En,
+            meta: SystemMetadata::default(),
+            core,
+            probes,
+            checks: Vec::new(),
+            hardware_tier: hw,
+            hardware_summary: hw_sum,
+            effective_tier: eff,
+            effective_summary: eff_sum,
+        };
+        let json = format_json_report(&report, &cfg);
+        assert!(json.contains("\"effective_tier\": \"basic\""));
+        assert!(json.contains("\"enable_kmsg\": true"));
+        assert!(json.contains("\"enable_logcat\": true"));
+        assert!(json.contains("\"enable_vendor_probe\": true"));
+    }
+
+    #[test]
+    fn blast_layer_threshold_starts_at_android_12_sdk_31() {
+        assert_eq!(graphics_layer_tag(29), "Legacy");
+        assert_eq!(graphics_layer_tag(30), "Legacy");
+        assert_eq!(graphics_layer_tag(31), "BLAST");
+        assert_eq!(graphics_layer_tag(33), "BLAST");
+        assert_eq!(graphics_layer_tag(36), "BLAST");
+    }
+
+    #[test]
+    fn parses_drm_mode_suffixes_and_deduplicates_rotated_physical_sizes() {
+        assert_eq!(parse_res_pair("1080x2400p60"), Some((1080, 2400)));
+        assert_eq!(parse_res_pair("1920x1080i"), Some((1920, 1080)));
+        assert_eq!(parse_res_pair("1440x3168@120"), Some((1440, 3168)));
+        assert_eq!(parse_res_pair("1080x2400-60"), Some((1080, 2400)));
+        assert_eq!(parse_res_pair("1080x2400bogus"), None);
+
+        let rotated_wm = "Physical size: 1600x2560\nOverride size: 2560x1600\n";
+        let modes = collect_device_display_modes(Some(rotated_wm), &[], None);
+        assert_eq!(modes, vec!["2560x1600"]);
+
+        let drm_with_suffixes = vec!["1080x2400p60".to_owned(), "1440x3200-120".to_owned()];
+        let modes2 = collect_device_display_modes(None, &drm_with_suffixes, None);
+        assert_eq!(modes2, vec!["1080x2400", "1440x3200"]);
+    }
+
+    #[test]
+    fn skips_disconnected_drm_connectors_and_scans_200_dmesg_lines() {
+        use std::process::id as current_pid;
+
+        let temp_root = env::temp_dir().join(format!("bootvine-drm-test-{}", current_pid()));
+        let _ = fs::remove_dir_all(&temp_root);
+        let disc = temp_root.join("card0-HDMI-A-1");
+        let conn = temp_root.join("card0-DSI-1");
+        fs::create_dir_all(&disc).expect("create disconnected dir");
+        fs::create_dir_all(&conn).expect("create connected dir");
+        fs::write(disc.join("status"), "disconnected\n").expect("write status");
+        fs::write(disc.join("modes"), "1920x1080p60\n").expect("write modes");
+        fs::write(conn.join("status"), "connected\n").expect("write status");
+        fs::write(conn.join("modes"), "1080x2400p120\n").expect("write modes");
+
+        let lines = collect_drm_modes_lines_from(&temp_root);
+        let _ = fs::remove_dir_all(&temp_root);
+        assert_eq!(lines, vec!["1080x2400p120"]);
+
+        let mut dmesg = String::new();
+        for idx in 0..40 {
+            let _ = writeln!(dmesg, "header line {idx} without timestamp");
+        }
+        dmesg.push_str("<6>[    1.234567] init: init first stage started!\n");
+        assert!(has_printk_timestamps(&dmesg, false));
+    }
+
+    #[test]
+    fn android_release_anti_spoofing_rejects_masked_6_0_1_on_modern_sdk() {
+        let masked_props = "[ro.build.version.release]: [6.0.1]\n";
+        let resolved = resolve_android_release(masked_props, 35, |key| {
+            if key == "ro.system.build.version.release" {
+                Some("15\n".to_owned())
+            } else {
+                Some("6.0.1\n".to_owned())
+            }
+        });
+        assert_eq!(resolved, "15");
+
+        let legacy_resolved = resolve_android_release(masked_props, 23, |_| None);
+        assert_eq!(legacy_resolved, "6.0.1");
+    }
+
+    #[test]
+    fn json_report_sanitizes_non_finite_preview_speed_and_parses_combined_uname() {
+        let mut cfg = FullAndroidConfig::default();
+        cfg.android.preview_speed = f64::NAN;
+        let report = CompatReport {
+            lang: UiLang::En,
+            meta: SystemMetadata::default(),
+            core: CoreCapabilities::default(),
+            probes: ProbeCapabilities::default(),
+            checks: Vec::new(),
+            hardware_tier: BootvineTier::Basic,
+            hardware_summary: String::new(),
+            effective_tier: BootvineTier::Basic,
+            effective_summary: String::new(),
+        };
+        let json = format_json_report(&report, &cfg);
+        assert!(json.contains("\"preview_speed\": 2.50"));
+        assert!(!json.contains("\"preview_speed\": NaN"));
+
+        cfg.android.preview_speed = f64::INFINITY;
+        let json_inf = format_json_report(&report, &cfg);
+        assert!(json_inf.contains("\"preview_speed\": 2.50"));
+        assert!(!json_inf.contains("\"preview_speed\": inf"));
+
+        cfg.android.preview_speed = f64::NEG_INFINITY;
+        let json_neg_inf = format_json_report(&report, &cfg);
+        assert!(json_neg_inf.contains("\"preview_speed\": 2.50"));
+        assert!(!json_neg_inf.contains("\"preview_speed\": -inf"));
+
+        assert_eq!(
+            parse_uname_rm(Some("6.6.30-android15-8-g1234 aarch64\n")),
+            ("aarch64".to_owned(), "6.6.30-android15-8-g1234".to_owned())
+        );
+    }
+
+    #[test]
+    fn empty_dmesg_log_falls_back_to_live_dmesg_command() {
+        use std::process::id as current_pid;
+
+        let temp_path = env::temp_dir().join(format!("bootvine-empty-dmesg-{}.log", current_pid()));
+        fs::write(&temp_path, b"   \n").expect("write empty dmesg log");
+        let sample = load_dmesg_sample(&temp_path, || {
+            Some("<6>[    1.234567] init: init first stage started!\n".to_owned())
+        });
+        let _ = fs::remove_file(&temp_path);
+        assert!(sample.contains("init first stage started"));
+
+        let mut cfg = FullAndroidConfig::default();
+        cfg.screen.timing.keep_final_frame_for = Duration::from_mins(25);
+        let report = CompatReport {
+            lang: UiLang::En,
+            meta: SystemMetadata::default(),
+            core: CoreCapabilities::default(),
+            probes: ProbeCapabilities::default(),
+            checks: Vec::new(),
+            hardware_tier: BootvineTier::Basic,
+            hardware_summary: String::new(),
+            effective_tier: BootvineTier::Basic,
+            effective_summary: String::new(),
+        };
+        let json = format_json_report(&report, &cfg);
+        assert!(json.contains("\"keep_final_ms\": 60000"));
+        assert!(json.contains("\"module_version\": \"unknown\","));
+        assert_eq!(
+            parse_module_prop_version("id=bootvine\nversion=v0.2.7\nversionCode=270\n"),
+            Some("v0.2.7".to_owned())
+        );
+        assert_eq!(
+            parse_module_prop_version("# comment\nversion = 0.2.8 \n"),
+            Some("v0.2.8".to_owned())
+        );
     }
 }

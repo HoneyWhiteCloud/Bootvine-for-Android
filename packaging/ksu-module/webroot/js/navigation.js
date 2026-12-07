@@ -109,6 +109,8 @@
 
         let released = false;
         const fadeOut = () => {
+          window.removeEventListener("pointerup", fadeOut);
+          window.removeEventListener("pointercancel", fadeOut);
           if (released) return;
           released = true;
           const elapsed = performance.now() - startedAt;
@@ -126,8 +128,8 @@
           }, waitMs);
         };
 
-        window.addEventListener("pointerup", fadeOut, { once: true, passive: true });
-        window.addEventListener("pointercancel", fadeOut, { once: true, passive: true });
+        window.addEventListener("pointerup", fadeOut, { passive: true });
+        window.addEventListener("pointercancel", fadeOut, { passive: true });
       },
       { passive: true }
     );
@@ -316,7 +318,7 @@
       activeIndex = index;
       syncTopBarScrolled();
       if (nextPanel.id === "panel-display" && UI.sim) {
-        requestAnimationFrame(() => UI.sim.sync());
+        UI.sim.sync(true);
       }
 
       if (!canAnimate) return;
@@ -498,12 +500,14 @@
           const seq = pointerSeq;
           pendingClickSeq = seq;
           const clearSeq = () => {
+            window.removeEventListener("pointerup", clearSeq);
+            window.removeEventListener("pointercancel", clearSeq);
             setTimeout(() => {
               if (pendingClickSeq === seq) pendingClickSeq = 0;
             }, 0);
           };
-          window.addEventListener("pointerup", clearSeq, { once: true, passive: true });
-          window.addEventListener("pointercancel", clearSeq, { once: true, passive: true });
+          window.addEventListener("pointerup", clearSeq, { passive: true });
+          window.addEventListener("pointercancel", clearSeq, { passive: true });
           activateTab(index);
         }
       });
@@ -517,32 +521,51 @@
     });
   }
 
+  let edgeToEdgeListenersBound = false;
+
   function setupEdgeToEdgeInsets() {
-    const root = document.documentElement;
-    let portraitTopFloorPx = 0;
+    if (!edgeToEdgeListenersBound) {
+      edgeToEdgeListenersBound = true;
+      const root = document.documentElement;
+      let portraitTopFloorPx = 0;
+      let lastAppliedFloor = "";
+      let updatingFloor = false;
 
-    const syncTopFloor = () => {
-      const isPortrait = window.innerHeight >= window.innerWidth;
-      if (!isPortrait) {
-        root.style.setProperty("--bootvine-inset-top-floor", "0px");
-        return;
-      }
-      const rawTop =
-        root.style.getPropertyValue("--safe-area-inset-top") ||
-        getComputedStyle(root).getPropertyValue("--window-inset-top");
-      const parsed = parseFloat(rawTop);
-      if (Number.isFinite(parsed) && parsed > portraitTopFloorPx) {
-        portraitTopFloorPx = parsed;
-      }
-      if (portraitTopFloorPx > 0) {
-        root.style.setProperty("--bootvine-inset-top-floor", `${portraitTopFloorPx}px`);
-      }
-    };
+      const syncTopFloor = () => {
+        if (updatingFloor) return;
+        const isPortrait = window.innerHeight >= window.innerWidth;
+        if (!isPortrait) {
+          if (lastAppliedFloor !== "0px") {
+            updatingFloor = true;
+            lastAppliedFloor = "0px";
+            root.style.setProperty("--bootvine-inset-top-floor", "0px");
+            updatingFloor = false;
+          }
+          return;
+        }
+        const rawTop =
+          root.style.getPropertyValue("--safe-area-inset-top") ||
+          getComputedStyle(root).getPropertyValue("--window-inset-top");
+        const parsed = parseFloat(rawTop);
+        if (Number.isFinite(parsed) && parsed > portraitTopFloorPx) {
+          portraitTopFloorPx = parsed;
+        }
+        if (portraitTopFloorPx > 0) {
+          const nextFloor = `${portraitTopFloorPx}px`;
+          if (lastAppliedFloor !== nextFloor) {
+            updatingFloor = true;
+            lastAppliedFloor = nextFloor;
+            root.style.setProperty("--bootvine-inset-top-floor", nextFloor);
+            updatingFloor = false;
+          }
+        }
+      };
 
-    const observer = new MutationObserver(syncTopFloor);
-    observer.observe(root, { attributes: true, attributeFilter: ["style"] });
-    window.addEventListener("resize", syncTopFloor, { passive: true });
-    syncTopFloor();
+      const observer = new MutationObserver(syncTopFloor);
+      observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+      window.addEventListener("resize", syncTopFloor, { passive: true });
+      syncTopFloor();
+    }
 
     if (typeof window.ksu === "undefined") return;
     try {
@@ -585,23 +608,6 @@
     return { main: match[1].trim(), sub: match[2].trim() };
   }
 
-  function createMenuCheckSvg() {
-    const svgNS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("class", "md-menu-check");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "2.4");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    const poly = document.createElementNS(svgNS, "polyline");
-    poly.setAttribute("points", "20 6 9 17 4 12");
-    svg.appendChild(poly);
-    return svg;
-  }
-
   function createSelectChevronSvg() {
     const svgNS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNS, "svg");
@@ -630,21 +636,26 @@
     menu.style.left = `${Math.round(left)}px`;
     menu.style.maxHeight = "";
 
-    const spaceBelow = Math.max(0, vh - rect.bottom - 12);
-    const spaceAbove = Math.max(0, rect.top - 12);
+    const gap = 6;
+    const edgePad = 12;
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
     const naturalH = Math.min(340, menu.scrollHeight || 240);
 
     if (spaceBelow < naturalH && spaceAbove > spaceBelow) {
-      const maxH = Math.max(140, Math.min(340, spaceAbove));
-      const top = Math.max(12, rect.top - Math.min(naturalH, maxH) - 6);
+      const maxH = Math.max(48, Math.min(340, spaceAbove));
+      const renderedH = Math.min(naturalH, maxH);
+      const top = Math.max(edgePad, rect.top - renderedH - gap);
       menu.setAttribute("data-placement", "top");
       menu.style.maxHeight = `${Math.round(maxH)}px`;
       menu.style.top = `${Math.round(top)}px`;
     } else {
-      const maxH = Math.max(140, Math.min(340, spaceBelow));
+      const maxH = Math.max(48, Math.min(340, spaceBelow));
+      const renderedH = Math.min(naturalH, maxH);
+      const top = Math.max(edgePad, Math.min(vh - edgePad - renderedH, rect.bottom + gap));
       menu.setAttribute("data-placement", "bottom");
       menu.style.maxHeight = `${Math.round(maxH)}px`;
-      menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+      menu.style.top = `${Math.round(top)}px`;
     }
   }
 
@@ -702,7 +713,7 @@
       item.setAttribute("role", "option");
       item.setAttribute("data-value", opt.value);
       item.setAttribute("aria-selected", String(opt.selected || opt.value === select.value));
-      item.appendChild(createMenuCheckSvg());
+      item.appendChild(UI.bridge.createMenuCheckSvg());
 
       const body = document.createElement("span");
       body.className = "md-menu-item-body";
@@ -845,7 +856,7 @@
           opts[(idx + 1) % opts.length].focus();
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
-          opts[(idx - 1 + opts.length) % opts.length].focus();
+          opts[idx <= 0 ? opts.length - 1 : idx - 1].focus();
         } else if (e.key === "Home") {
           e.preventDefault();
           opts[0].focus();
@@ -879,8 +890,10 @@
           if (e.target instanceof Element && e.target.closest(".md-menu-popover")) {
             return;
           }
-          if (md3SelectRecords.some((rec) => !rec.menuEl.hidden)) {
-            closeAllMd3Menus(true);
+          const simMenu = document.getElementById("simResMenu");
+          const simMenuOpen = Boolean(simMenu && !simMenu.hidden);
+          if (simMenuOpen || md3SelectRecords.some((rec) => !rec.menuEl.hidden)) {
+            closeAllMd3Menus(false);
           }
         },
         { capture: true, passive: true }
@@ -984,9 +997,11 @@
         const curVal = Number(input.value);
         const curRatio = hi > lo ? Math.max(0, Math.min(1, (curVal - lo) / (hi - lo))) : 0;
         const thumbCenterX = trackRect.left + curRatio * trackRect.width;
-        const grabRadius = e.pointerType === "mouse" ? 20 : 28;
+        const hitThumbEl =
+          e.target === thumbEl || (e.target instanceof Node && thumbEl.contains(e.target));
+        const grabRadius = e.pointerType === "mouse" ? 24 : 34;
 
-        if (Math.abs(e.clientX - thumbCenterX) > grabRadius) {
+        if (!hitThumbEl && Math.abs(e.clientX - thumbCenterX) > grabRadius) {
           return;
         }
 
@@ -995,6 +1010,7 @@
           input.focus({ preventScroll: true });
         }
 
+        const captureEl = hitThumbEl ? thumbEl : wrap;
         const pointerId = e.pointerId;
         const startX = e.clientX;
         const startY = e.clientY;
@@ -1003,19 +1019,36 @@
         let dragging = false;
         let captured = false;
 
+        if (hitThumbEl) {
+          try {
+            captureEl.setPointerCapture(pointerId);
+            captured = true;
+          } catch (_) {}
+        }
+
+        const onTouchMove = (te) => {
+          if (dragging && te.cancelable) {
+            te.preventDefault();
+          }
+        };
+
         const cleanup = () => {
           window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-          window.removeEventListener("pointercancel", onCancel);
+          window.removeEventListener("pointerup", onFinish);
+          window.removeEventListener("pointercancel", onFinish);
+          captureEl.removeEventListener("lostpointercapture", onLostCapture);
+          if (!hitThumbEl && e.pointerType !== "mouse") {
+            window.removeEventListener("touchmove", onTouchMove);
+          }
           delete input.dataset.dragging;
           wrap.classList.remove("dragging");
           if (captured) {
+            captured = false;
             try {
-              if (wrap.hasPointerCapture && wrap.hasPointerCapture(pointerId)) {
-                wrap.releasePointerCapture(pointerId);
+              if (captureEl.hasPointerCapture && captureEl.hasPointerCapture(pointerId)) {
+                captureEl.releasePointerCapture(pointerId);
               }
             } catch (_) {}
-            captured = false;
           }
         };
 
@@ -1025,12 +1058,16 @@
           const dy = ev.clientY - startY;
 
           if (!dragging) {
-            if (ev.pointerType !== "mouse") {
-              if (Math.abs(dy) > 7 && Math.abs(dy) > Math.abs(dx)) {
+            if (hitThumbEl) {
+              if (Math.abs(dx) < 2) {
+                return;
+              }
+            } else if (ev.pointerType !== "mouse") {
+              if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 1.25) {
                 cleanup();
                 return;
               }
-              if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(dy) * 1.15) {
+              if (Math.abs(dx) < 4 || Math.abs(dx) < Math.abs(dy) * 0.8) {
                 return;
               }
             } else if (Math.abs(dx) < 2) {
@@ -1040,13 +1077,16 @@
             dragging = true;
             input.dataset.dragging = "1";
             wrap.classList.add("dragging");
-            try {
-              wrap.setPointerCapture(pointerId);
-              captured = true;
-            } catch (_) {}
+            if (!captured) {
+              try {
+                captureEl.setPointerCapture(pointerId);
+                captured = true;
+              } catch (_) {}
+            }
           }
 
-          const rect = trackEl.getBoundingClientRect();
+          const liveRect = trackEl.getBoundingClientRect();
+          const rect = liveRect.width > 0 ? liveRect : trackRect;
           if (rect.width <= 0) return;
           const clampedX = Math.max(rect.left, Math.min(rect.right, ev.clientX - grabOffset));
           const nextRatio = (clampedX - rect.left) / rect.width;
@@ -1059,7 +1099,7 @@
           }
         };
 
-        const onUp = (ev) => {
+        const onFinish = (ev) => {
           if (ev.pointerId !== pointerId) return;
           const wasDragging = dragging;
           cleanup();
@@ -1068,20 +1108,22 @@
           }
         };
 
-        const onCancel = (ev) => {
-          if (ev.pointerId !== pointerId) return;
+        const onLostCapture = (ev) => {
+          if (ev.target !== captureEl || ev.pointerId !== pointerId) return;
           const wasDragging = dragging;
           cleanup();
           if (wasDragging && input.value !== initialValue) {
-            input.value = initialValue;
-            syncOneMd3Slider(rec);
-            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
           }
         };
 
         window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("pointerup", onFinish);
+        window.addEventListener("pointercancel", onFinish);
+        captureEl.addEventListener("lostpointercapture", onLostCapture);
+        if (!hitThumbEl && e.pointerType !== "mouse") {
+          window.addEventListener("touchmove", onTouchMove, { passive: false });
+        }
       });
     });
 

@@ -88,6 +88,8 @@
       ignored_failures: [...DEFAULT_CONFIG.ignored_failures],
     },
     savedSeedSource: initialUiPrefs.seedSource,
+    preservedColorsToml: "",
+    preservedColorsLoaded: false,
     undoStack: [],
     isDirty: false,
     hostMonetTokens: null,
@@ -162,7 +164,8 @@
     const dict = window.BOOTVINE_I18N[lang] || window.BOOTVINE_I18N["zh-CN"];
     let str = dict[key] ?? window.BOOTVINE_I18N["zh-CN"][key] ?? key;
     for (const [k, v] of Object.entries(vars)) {
-      str = str.replaceAll(`{${k}}`, String(v));
+      const escapedKey = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      str = str.replace(new RegExp(`\\{${escapedKey}\\}`, "g"), () => String(v));
     }
     return str;
   }
@@ -171,7 +174,7 @@
     return typeof window.ksu !== "undefined" && typeof window.ksu.exec === "function";
   }
 
-  function execRoot(command) {
+  function execRoot(command, timeoutMs = 0) {
     return new Promise((resolve) => {
       if (!detectNativeBridge()) {
         resolve({ errno: 127, stdout: "", stderr: "browser-demo-mode" });
@@ -180,9 +183,14 @@
       cbSeq += 1;
       const cbName = `__bootvine_cb_${Date.now()}_${cbSeq}`;
       let settled = false;
+      let timer = null;
       const finish = (result) => {
         if (settled) return;
         settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         delete window[cbName];
         resolve(result);
       };
@@ -193,6 +201,20 @@
           stderr: String(stderr ?? ""),
         });
       };
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          timer = null;
+          window[cbName] = () => {
+            delete window[cbName];
+          };
+          setTimeout(() => {
+            delete window[cbName];
+          }, 30000);
+          resolve({ errno: 124, stdout: "", stderr: `ksu.exec timed out after ${timeoutMs}ms` });
+        }, timeoutMs);
+      }
       try {
         // Android WebView @JavascriptInterface always reports Function.length === 0,
         // and the 1-arg ksu.exec(cmd) overload (ShellUtils.fastCmd) only returns the
@@ -213,20 +235,7 @@
   }
 
   function execRootWithTimeout(command, timeoutMs = 4200) {
-    return new Promise((resolve) => {
-      let done = false;
-      const timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        resolve({ errno: 124, stdout: "", stderr: `ksu.exec timed out after ${timeoutMs}ms` });
-      }, timeoutMs);
-      execRoot(command).then((res) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(res);
-      });
-    });
+    return execRoot(command, timeoutMs);
   }
 
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -257,6 +266,45 @@
     toastTimer = setTimeout(() => box.classList.remove("show"), 2400);
   }
 
+  async function copyTextToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_) {}
+      ta.remove();
+      return ok;
+    }
+  }
+
+  function createMenuCheckSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "md-menu-check");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "20 6 9 17 4 12");
+    svg.appendChild(poly);
+    return svg;
+  }
+
   function utf8ToBase64(str) {
     const bytes = new TextEncoder().encode(str);
     let binary = "";
@@ -270,11 +318,172 @@
     return `'${String(str ?? "").replace(/'/g, "'\\''")}'`;
   }
 
+  function clampInt(raw, min, max, fallback) {
+    if (raw === "" || raw === null || raw === undefined) return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
+  function clampFloat(raw, min, max, fallback) {
+    if (raw === "" || raw === null || raw === undefined) return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
   function escapeTomlString(str) {
     return String(str ?? "")
+      .replace(/\r\n|\r|\n/g, " ")
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
-      .replace(/\n/g, " ");
+      .replace(/\x08/g, "\\b")
+      .replace(/\f/g, "\\f")
+      .replace(/\t/g, "\\t")
+      .replace(/[\x00-\x1f\x7f]/g, (ch) =>
+        `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+      );
+  }
+
+  function parseTomlTableHeaderRoot(trimmedLine) {
+    if (!trimmedLine.startsWith("[")) return null;
+    const isArrayTable = trimmedLine.startsWith("[[");
+    const openLen = isArrayTable ? 2 : 1;
+    const closeToken = isArrayTable ? "]]" : "]";
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+    let closeIdx = -1;
+    for (let i = openLen; i < trimmedLine.length; i += 1) {
+      const ch = trimmedLine[i];
+      if (inDouble) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inDouble = false;
+        }
+        continue;
+      }
+      if (inSingle) {
+        if (ch === "'") inSingle = false;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+      } else if (ch === "'") {
+        inSingle = true;
+      } else if (ch === "#") {
+        break;
+      } else if (isArrayTable ? ch === "]" && trimmedLine[i + 1] === "]" : ch === "]") {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx < 0) return null;
+    const after = trimmedLine.slice(closeIdx + closeToken.length).trim();
+    if (after && !after.startsWith("#")) return null;
+    const inner = trimmedLine.slice(openLen, closeIdx).trim();
+    if (!inner) return null;
+    const segMatch = inner.match(/^(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(?:\.|$)/);
+    if (!segMatch) return null;
+    return segMatch[1] ?? segMatch[2] ?? segMatch[3] ?? null;
+  }
+
+  function extractColorsTomlSections(rawToml) {
+    const text = String(rawToml ?? "");
+    if (!text) return "";
+    const lines = text.split(/\r?\n/);
+    const sections = [];
+    let current = null;
+    let multilineDelim = null;
+
+    const flushCurrent = () => {
+      if (!current) return;
+      while (current.length > 0 && current[current.length - 1].trim() === "") {
+        current.pop();
+      }
+      if (current.length > 0) sections.push(current.join("\n"));
+      current = null;
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!multilineDelim) {
+        const rootKey = parseTomlTableHeaderRoot(trimmed);
+        if (rootKey !== null) {
+          flushCurrent();
+          if (rootKey === "colors") {
+            current = [line];
+          }
+          continue;
+        }
+      }
+
+      if (current) {
+        current.push(line);
+      }
+
+      let i = 0;
+      let inSingle = false;
+      let inDouble = false;
+      let escaped = false;
+      while (i < line.length) {
+        if (multilineDelim) {
+          if (multilineDelim === '"""' && line[i] === "\\" && !escaped) {
+            escaped = true;
+            i += 1;
+            continue;
+          }
+          if (!escaped && line.startsWith(multilineDelim, i)) {
+            multilineDelim = null;
+            i += 3;
+            continue;
+          }
+          escaped = false;
+          i += 1;
+          continue;
+        }
+        const ch = line[i];
+        if (inDouble) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') inDouble = false;
+          i += 1;
+          continue;
+        }
+        if (inSingle) {
+          if (ch === "'") inSingle = false;
+          i += 1;
+          continue;
+        }
+        if (ch === "#") break;
+        if (line.startsWith('"""', i)) {
+          multilineDelim = '"""';
+          i += 3;
+        } else if (line.startsWith("'''", i)) {
+          multilineDelim = "'''";
+          i += 3;
+        } else if (ch === '"') {
+          inDouble = true;
+          i += 1;
+        } else if (ch === "'") {
+          inSingle = true;
+          i += 1;
+        } else {
+          i += 1;
+        }
+      }
+    }
+
+    flushCurrent();
+    return sections.join("\n\n").trim();
+  }
+
+  function formatPreviewSpeed(rawVal) {
+    const speed = clampFloat(rawVal, 0.5, 8.0, DEFAULT_CONFIG.preview_speed);
+    return Math.round(speed * 100) % 10 !== 0 ? speed.toFixed(2) : speed.toFixed(1);
   }
 
   function formatTomlStringArray(arr) {
@@ -282,21 +491,52 @@
     return `[${arr.map((item) => `"${escapeTomlString(item)}"`).join(", ")}]`;
   }
 
-  function serializeConfigToToml(cfg, fallbackMonetHex = "#4f63ac") {
-    return [
+  function serializeConfigToToml(cfg, _fallbackMonetHex = "", preservedColorsToml = "") {
+    const keepFinishedMs = clampInt(cfg.keep_finished_ms, 0, 60000, DEFAULT_CONFIG.keep_finished_ms);
+    const hideShorterMs = clampInt(cfg.hide_shorter_ms, 0, 60000, DEFAULT_CONFIG.hide_shorter_ms);
+    const keepFinalMs = clampInt(cfg.keep_final_ms, 0, 60000, DEFAULT_CONFIG.keep_final_ms);
+    const waitDmMs = clampInt(cfg.wait_dm_ms, 0, 60000, DEFAULT_CONFIG.wait_dm_ms);
+
+    const fps = clampInt(cfg.fps, 15, 120, DEFAULT_CONFIG.fps);
+    const previewSpeed = clampFloat(cfg.preview_speed, 0.5, 8.0, DEFAULT_CONFIG.preview_speed);
+    const maxLiveSeconds = clampInt(cfg.max_live_seconds, 20, 300, DEFAULT_CONFIG.max_live_seconds);
+    const sfWaitSeconds = clampInt(cfg.sf_wait_seconds, 10, 90, DEFAULT_CONFIG.sf_wait_seconds);
+
+    const columns = clampInt(cfg.columns, 44, 128, DEFAULT_CONFIG.columns);
+    const padTop = clampInt(cfg.pad_top, 0, 400, DEFAULT_CONFIG.pad_top);
+    const padBottom = clampInt(cfg.pad_bottom, 0, 400, DEFAULT_CONFIG.pad_bottom);
+    const padX = clampInt(cfg.pad_x, 0, 240, DEFAULT_CONFIG.pad_x);
+    const lineHeightPercent = clampInt(
+      cfg.line_height_percent,
+      92,
+      150,
+      DEFAULT_CONFIG.line_height_percent
+    );
+    const bgOpacity = clampInt(cfg.bg_opacity, 35, 100, DEFAULT_CONFIG.bg_opacity);
+    const fadeOutMs = clampInt(cfg.fade_out_ms, 0, 2500, DEFAULT_CONFIG.fade_out_ms);
+    const maxTimelineRuns = clampInt(
+      cfg.max_timeline_runs,
+      1,
+      12,
+      DEFAULT_CONFIG.max_timeline_runs
+    );
+
+    const previewSpeedText = formatPreviewSpeed(previewSpeed);
+
+    const lines = [
       "[timing]",
-      `keep-finished-units-for = "${Math.round(cfg.keep_finished_ms)}ms"`,
-      `hide-runs-shorter-than = "${Math.round(cfg.hide_shorter_ms)}ms"`,
-      `keep-final-frame-for = "${Math.round(cfg.keep_final_ms)}ms"`,
-      `wait-for-display-manager = "${Math.round(cfg.wait_dm_ms)}ms"`,
+      `keep-finished-units-for = "${keepFinishedMs}ms"`,
+      `hide-runs-shorter-than = "${hideShorterMs}ms"`,
+      `keep-final-frame-for = "${keepFinalMs}ms"`,
+      `wait-for-display-manager = "${waitDmMs}ms"`,
       "",
       "[android]",
       `enabled-on-boot = ${Boolean(cfg.enabled_on_boot)}`,
       `edition-mode = "${escapeTomlString(cfg.edition_mode)}"`,
-      `fps = ${Math.round(cfg.fps)}`,
-      `preview-speed = ${Number(cfg.preview_speed).toFixed(1)}`,
-      `max-live-seconds = ${Math.round(cfg.max_live_seconds)}`,
-      `sf-wait-seconds = ${Math.round(cfg.sf_wait_seconds)}`,
+      `fps = ${fps}`,
+      `preview-speed = ${previewSpeedText}`,
+      `max-live-seconds = ${maxLiveSeconds}`,
+      `sf-wait-seconds = ${sfWaitSeconds}`,
       `enable-kmsg = ${Boolean(cfg.enable_kmsg)}`,
       `enable-logcat = ${Boolean(cfg.enable_logcat)}`,
       `enable-vendor-probe = ${Boolean(cfg.enable_vendor_probe)}`,
@@ -311,24 +551,30 @@
       `theme = "${escapeTomlString(cfg.theme)}"`,
       `style = "${escapeTomlString(cfg.style || "kmscon")}"`,
       ...(cfg.theme === "monet" || cfg.monet_seed
-        ? [`monet-seed = "${escapeTomlString(cfg.monet_seed || fallbackMonetHex)}"`]
+        ? [`monet-seed = "${escapeTomlString(cfg.monet_seed || "")}"`]
         : []),
-      `columns = ${Math.round(cfg.columns)}`,
+      `columns = ${columns}`,
       `column-layout = "${escapeTomlString(cfg.column_layout)}"`,
-      `pad-top = ${Math.round(cfg.pad_top)}`,
-      `pad-bottom = ${Math.round(cfg.pad_bottom)}`,
-      `pad-x = ${Math.round(cfg.pad_x)}`,
-      `line-height-percent = ${Math.round(cfg.line_height_percent)}`,
+      `pad-top = ${padTop}`,
+      `pad-bottom = ${padBottom}`,
+      `pad-x = ${padX}`,
+      `line-height-percent = ${lineHeightPercent}`,
       `nerd-icons = "${escapeTomlString(cfg.nerd_icons)}"`,
-      `bg-opacity = ${Math.round(cfg.bg_opacity)}`,
-      `fade-out-ms = ${Math.round(cfg.fade_out_ms)}`,
+      `bg-opacity = ${bgOpacity}`,
+      `fade-out-ms = ${fadeOutMs}`,
       "",
       "[panels]",
       `show-timeline = ${Boolean(cfg.show_timeline)}`,
-      `max-timeline-runs = ${Math.round(cfg.max_timeline_runs)}`,
+      `max-timeline-runs = ${maxTimelineRuns}`,
       `show-failures = ${Boolean(cfg.show_failures)}`,
-      "",
-    ].join("\n");
+    ];
+
+    const preserved = String(preservedColorsToml ?? "").trim();
+    if (preserved) {
+      lines.push("", preserved);
+    }
+    lines.push("");
+    return lines.join("\n");
   }
 
   UI.constants = {
@@ -356,8 +602,15 @@
     sleepMs,
     parseJsonFromStdout,
     showToast,
+    copyTextToClipboard,
+    createMenuCheckSvg,
     utf8ToBase64,
     shQuote,
+    clampInt,
+    clampFloat,
+    formatPreviewSpeed,
+    escapeTomlString,
+    extractColorsTomlSections,
     serializeConfigToToml,
   };
 })();

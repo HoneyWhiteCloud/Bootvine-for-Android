@@ -67,13 +67,15 @@ impl Handover {
         };
         info!(unit = reached, "reached, handing the console over");
         *self = Self::HandingOver {
-            deadline: now + wait,
+            deadline: now.checked_add(wait).unwrap_or(Duration::MAX),
         };
     }
 
     pub fn settle_for_shell(&mut self, now: Duration) {
         *self = Self::SettlingForShell {
-            deadline: now + LATE_FAILURES_PATIENCE,
+            deadline: now
+                .checked_add(LATE_FAILURES_PATIENCE)
+                .unwrap_or(Duration::MAX),
         };
     }
 }
@@ -112,5 +114,21 @@ mod tests {
             handover.deadline(),
             Some(6000 * MS + timing.wait_for_display_manager)
         );
+    }
+
+    #[test]
+    fn handover_deadlines_clamp_at_duration_max_without_panicking() {
+        let mut state = nested_boot_sample();
+        state.apply(BootChange::BootFinished);
+        let timing = Timing {
+            keep_final_frame_for: Duration::MAX,
+            ..Timing::default()
+        };
+        let mut handover = Handover::Watching;
+        handover.follow_boot(&state, &timing, Duration::from_secs(10));
+        assert_eq!(handover.deadline(), Some(Duration::MAX));
+
+        handover.settle_for_shell(Duration::MAX);
+        assert_eq!(handover.deadline(), Some(Duration::MAX));
     }
 }

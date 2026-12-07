@@ -27,6 +27,10 @@
   transition-timing-function: var(--ease-standard);
 }
 
+.rep-stage-seg.is-empty {
+  min-width: 0;
+}
+
 .rep-stage-seg.seg-s1 {
   background-color: var(--md-sys-color-primary);
 }
@@ -96,6 +100,7 @@
 }
 
 .rep-failure-card {
+  border: 1px solid var(--md-sys-color-error);
   border: 1px solid color-mix(in srgb, var(--md-sys-color-error) 45%, transparent);
 }
 
@@ -366,7 +371,9 @@
 
 .nd-provenance-box[data-confidence="shared-window"],
 .nd-provenance-box[data-confidence="synthetic"] {
+  border-color: var(--md-status-warn-fg);
   border-color: color-mix(in srgb, var(--md-status-warn-fg) 45%, transparent);
+  background-color: var(--md-status-warn-bg);
   background-color: color-mix(in srgb, var(--md-status-warn-bg) 55%, var(--md-sys-color-surface-container));
 }
 

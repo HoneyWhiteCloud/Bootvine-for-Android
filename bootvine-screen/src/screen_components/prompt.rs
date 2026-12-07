@@ -159,10 +159,13 @@ impl Prompt {
             return TypedKey::Absorbed;
         }
         match passphrase_input::type_key(&mut asked.typed, key) {
-            KeyEffect::Submitted(submitted) => TypedKey::Submitted {
-                request: asked.request.clone(),
-                passphrase: Passphrase(submitted),
-            },
+            KeyEffect::Submitted(submitted) => {
+                asked.answer = AnswerState::Sent;
+                TypedKey::Submitted {
+                    request: asked.request.clone(),
+                    passphrase: Passphrase(submitted),
+                }
+            }
             KeyEffect::Edited => TypedKey::Absorbed,
         }
     }
@@ -308,5 +311,21 @@ mod tests {
             format!("{:?}", Passphrase::from("secret")),
             "Passphrase(<hidden>)"
         );
+    }
+
+    #[test]
+    fn double_enter_does_not_emit_duplicate_submission_while_awaiting_delivery() {
+        let mut prompt = Prompt::default();
+        prompt.follow(vec![cryptsetup_request("ask.x")]);
+        type_text(&mut prompt, "secret");
+        assert!(matches!(
+            prompt.type_key(KeyPress::Enter),
+            TypedKey::Submitted { .. }
+        ));
+        assert_eq!(asked_prompt(&prompt).answer, AnswerState::Sent);
+        assert!(matches!(
+            prompt.type_key(KeyPress::Enter),
+            TypedKey::Absorbed
+        ));
     }
 }

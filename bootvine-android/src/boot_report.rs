@@ -155,12 +155,11 @@ pub fn select_slow_tasks(
     min_duration_ms: u64,
     limit: usize,
 ) -> Vec<NodeEntry> {
-    let mut ranked: Vec<NodeEntry> = nodes
+    let mut ranked: Vec<&NodeEntry> = nodes
         .iter()
         .filter(|node| {
             node.confidence.is_reliable_for_ranking() && node.duration_ms >= min_duration_ms
         })
-        .cloned()
         .collect();
     ranked.sort_by(|left, right| {
         right
@@ -170,71 +169,68 @@ pub fn select_slow_tasks(
             .then_with(|| left.unit.cmp(&right.unit))
     });
     ranked.truncate(limit);
-    ranked
+    ranked.into_iter().cloned().collect()
 }
 
-fn json_escape(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len() + 8);
+fn push_json_escaped(out: &mut String, input: &str) {
     for ch in input.chars() {
         match ch {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(escaped, "\\u{:04x}", u32::from(c));
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
             }
-            c => escaped.push(c),
+            c => out.push(c),
         }
     }
-    escaped
 }
 
-fn write_node_json(out: &mut String, node: &NodeEntry, indent: &str) {
-    let _ = writeln!(out, "{indent}{{");
-    let _ = writeln!(out, "{indent}  \"unit\": \"{}\",", json_escape(&node.unit));
+fn write_json_string_field(
+    out: &mut String,
+    indent: &str,
+    key: &str,
+    value: &str,
+    trailing_comma: bool,
+) {
+    out.push_str(indent);
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\": \"");
+    push_json_escaped(out, value);
+    out.push('"');
+    if trailing_comma {
+        out.push(',');
+    }
+    out.push('\n');
+}
+
+fn write_node_json(out: &mut String, node: &NodeEntry) {
+    out.push_str("    {\n");
+    write_json_string_field(out, "      ", "unit", &node.unit, true);
+    write_json_string_field(out, "      ", "label", &node.label, true);
+    let _ = writeln!(out, "      \"stage\": \"{}\",", node.stage.as_str());
+    write_json_string_field(out, "      ", "parent", &node.parent, true);
+    let _ = writeln!(out, "      \"is_root_module\": {},", node.is_root_module);
+    let _ = writeln!(out, "      \"failed\": {},", node.failed);
+    let _ = writeln!(out, "      \"started_ms\": {},", node.started_ms);
+    let _ = writeln!(out, "      \"finished_ms\": {},", node.finished_ms);
+    let _ = writeln!(out, "      \"duration_ms\": {},", node.duration_ms);
+    let _ = writeln!(out, "      \"source\": \"{}\",", node.source.as_str());
     let _ = writeln!(
         out,
-        "{indent}  \"label\": \"{}\",",
-        json_escape(&node.label)
-    );
-    let _ = writeln!(out, "{indent}  \"stage\": \"{}\",", node.stage.as_str());
-    let _ = writeln!(
-        out,
-        "{indent}  \"parent\": \"{}\",",
-        json_escape(&node.parent)
-    );
-    let _ = writeln!(
-        out,
-        "{indent}  \"is_root_module\": {},",
-        node.is_root_module
-    );
-    let _ = writeln!(out, "{indent}  \"failed\": {},", node.failed);
-    let _ = writeln!(out, "{indent}  \"started_ms\": {},", node.started_ms);
-    let _ = writeln!(out, "{indent}  \"finished_ms\": {},", node.finished_ms);
-    let _ = writeln!(out, "{indent}  \"duration_ms\": {},", node.duration_ms);
-    let _ = writeln!(out, "{indent}  \"source\": \"{}\",", node.source.as_str());
-    let _ = writeln!(
-        out,
-        "{indent}  \"confidence\": \"{}\",",
+        "      \"confidence\": \"{}\",",
         node.confidence.as_str()
     );
     if let Some(reason) = &node.failure_reason {
-        let _ = writeln!(
-            out,
-            "{indent}  \"failure_reason\": \"{}\",",
-            json_escape(reason)
-        );
+        write_json_string_field(out, "      ", "failure_reason", reason, true);
     } else {
-        let _ = writeln!(out, "{indent}  \"failure_reason\": null,");
+        out.push_str("      \"failure_reason\": null,\n");
     }
-    let _ = writeln!(
-        out,
-        "{indent}  \"evidence\": \"{}\"",
-        json_escape(&node.evidence)
-    );
-    let _ = write!(out, "{indent}}}");
+    write_json_string_field(out, "      ", "evidence", &node.evidence, false);
+    out.push_str("    }");
 }
 
 fn write_milestones_json(out: &mut String, milestones: &[MilestoneEntry]) {
@@ -246,10 +242,11 @@ fn write_milestones_json(out: &mut String, milestones: &[MilestoneEntry]) {
     out.push('\n');
     for (idx, ms) in milestones.iter().enumerate() {
         let comma = if idx + 1 < milestones.len() { "," } else { "" };
+        out.push_str("    {\"id\": \"");
+        push_json_escaped(out, ms.id);
         let _ = writeln!(
             out,
-            "    {{\"id\": \"{}\", \"at_ms\": {}, \"source\": \"{}\"}}{comma}",
-            json_escape(ms.id),
+            "\", \"at_ms\": {}, \"source\": \"{}\"}}{comma}",
             ms.at_ms,
             ms.source.as_str()
         );
@@ -263,12 +260,12 @@ fn write_first_failure_json(out: &mut String, first_failure: Option<&FailureEntr
         return;
     };
     out.push_str("  \"first_failure\": {\n");
-    let _ = writeln!(out, "    \"unit\": \"{}\",", json_escape(&fail.unit));
-    let _ = writeln!(out, "    \"label\": \"{}\",", json_escape(&fail.label));
+    write_json_string_field(out, "    ", "unit", &fail.unit, true);
+    write_json_string_field(out, "    ", "label", &fail.label, true);
     let _ = writeln!(out, "    \"stage\": \"{}\",", fail.stage.as_str());
     let _ = writeln!(out, "    \"at_ms\": {},", fail.at_ms);
-    let _ = writeln!(out, "    \"reason\": \"{}\",", json_escape(&fail.reason));
-    let _ = writeln!(out, "    \"log_line\": \"{}\"", json_escape(&fail.log_line));
+    write_json_string_field(out, "    ", "reason", &fail.reason, true);
+    write_json_string_field(out, "    ", "log_line", &fail.log_line, false);
     out.push_str("  },\n");
 }
 
@@ -284,7 +281,7 @@ fn write_node_array_json(out: &mut String, key: &str, items: &[NodeEntry], trail
     }
     out.push('\n');
     for (idx, node) in items.iter().enumerate() {
-        write_node_json(out, node, "    ");
+        write_node_json(out, node);
         if idx + 1 < items.len() {
             out.push(',');
         }
@@ -299,18 +296,24 @@ fn write_node_array_json(out: &mut String, key: &str, items: &[NodeEntry], trail
 
 #[must_use]
 pub fn format_snapshot_json(snap: &Snapshot) -> String {
-    let mut out = String::with_capacity(4096);
+    let extra_bytes = snap
+        .nodes
+        .len()
+        .checked_add(snap.slow_tasks.len())
+        .and_then(|count| count.checked_mul(320))
+        .unwrap_or(0);
+    let mut out = String::with_capacity(4096_usize.checked_add(extra_bytes).unwrap_or(4096));
     out.push_str("{\n");
     let _ = writeln!(out, "  \"schema_version\": {},", snap.schema_version);
-    let _ = writeln!(out, "  \"boot_id\": \"{}\",", json_escape(&snap.boot_id));
+    write_json_string_field(&mut out, "  ", "boot_id", &snap.boot_id, true);
     let _ = writeln!(
         out,
         "  \"capture_mode\": \"{}\",",
         snap.capture_mode.as_str()
     );
-    let _ = writeln!(out, "  \"host\": \"{}\",", json_escape(&snap.host));
-    let _ = writeln!(out, "  \"system\": \"{}\",", json_escape(&snap.system));
-    let _ = writeln!(out, "  \"kernel\": \"{}\",", json_escape(&snap.kernel));
+    write_json_string_field(&mut out, "  ", "host", &snap.host, true);
+    write_json_string_field(&mut out, "  ", "system", &snap.system, true);
+    write_json_string_field(&mut out, "  ", "kernel", &snap.kernel, true);
     let _ = writeln!(out, "  \"total_ms\": {},", snap.total_ms);
     let _ = writeln!(out, "  \"stage1_ms\": {},", snap.stage1_ms);
     let _ = writeln!(out, "  \"stage2_ms\": {},", snap.stage2_ms);

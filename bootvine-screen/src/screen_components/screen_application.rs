@@ -108,7 +108,11 @@ pub enum ScreenView<'a> {
 pub fn update(model: &mut Model, message: Message, now: Duration) -> Vec<Command> {
     match message {
         Message::Boot(changes) => apply_boot_changes(model, changes, now),
-        Message::Tick | Message::AnswerUndelivered(_) => Vec::new(),
+        Message::Tick => Vec::new(),
+        Message::AnswerUndelivered(file) => {
+            model.prompt.mark_answer(&file, AnswerState::Typing);
+            Vec::new()
+        }
         Message::KeyPressed(key) => press_key(model, key),
         Message::PasswordRequestsListed(listed) => follow_requests(model, listed),
         Message::PromptAbandoned(file) => {
@@ -262,7 +266,10 @@ fn leave_console_to_another_program(model: &mut Model) -> Vec<Command> {
 }
 
 fn switch_terminal(model: &mut Model, active: u16) -> Vec<Command> {
-    if model.console.own_console == OwnConsole::Virtual(active) {
+    if matches!(
+        model.console.own_console,
+        OwnConsole::Virtual(own) | OwnConsole::Hosted(own) if own == active
+    ) {
         model
             .console
             .own_terminal_placed(OwnTerminalPlacement::InFront);
@@ -714,5 +721,68 @@ mod tests {
         assert!(!subscriptions(&model).contains(&Subscription::FrameTicks));
         model.handover = Handover::HandingOver { deadline: 10 * MS };
         assert!(subscriptions(&model).contains(&Subscription::DeadlineAt(10 * MS)));
+    }
+
+    #[test]
+    fn hosted_console_settles_switching_when_its_own_terminal_activates() {
+        let mut model = watching_model();
+        model.console = ConsoleClaim::new(
+            OwnConsole::Hosted(12),
+            Foreground::Switching,
+            MarkerPresence::Absent,
+            ConsoleLook::default(),
+        );
+        assert_eq!(
+            model.console.own_terminal_switch(),
+            OwnTerminalSwitch::Pending
+        );
+        assert_eq!(
+            update(&mut model, Message::TerminalActivated(12), MS),
+            Vec::new()
+        );
+        assert_eq!(model.console.foreground, Foreground::Holding);
+        assert_eq!(
+            model.console.own_terminal_switch(),
+            OwnTerminalSwitch::Settled
+        );
+        assert!(
+            !update(&mut model, shell_job_queued(), 2 * MS).contains(&Command::ActivateOwnTerminal)
+        );
+    }
+
+    #[test]
+    fn undelivered_answer_restores_typing_so_user_can_retry() {
+        let mut model = watching_model();
+        let _ = update(
+            &mut model,
+            Message::PasswordRequestsListed(vec![cryptsetup_request("ask.x")]),
+            MS,
+        );
+        let _ = update(&mut model, press(KeyPress::Character('a')), MS);
+        assert_eq!(
+            update(&mut model, press(KeyPress::Enter), MS).len(),
+            1,
+            "first enter submits"
+        );
+        assert!(
+            update(&mut model, press(KeyPress::Enter), MS).is_empty(),
+            "double enter is ignored while awaiting delivery"
+        );
+        let _ = update(
+            &mut model,
+            Message::AnswerUndelivered(PathBuf::from("ask.x")),
+            2 * MS,
+        );
+        let _ = update(&mut model, press(KeyPress::Character('b')), 2 * MS);
+        assert_eq!(
+            update(&mut model, press(KeyPress::Enter), 2 * MS),
+            vec![Command::SendAnswer {
+                file: PathBuf::from("ask.x"),
+                answer: PasswordAnswer {
+                    socket: PathBuf::from("/run/systemd/ask-password/sck.1"),
+                    passphrase: Passphrase::from("b"),
+                },
+            }]
+        );
     }
 }

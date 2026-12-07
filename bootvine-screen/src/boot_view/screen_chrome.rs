@@ -15,9 +15,11 @@ use ratatui_widgets::{
     clear::Clear,
     paragraph::{Paragraph, Wrap},
 };
+use unicode_truncate::UnicodeTruncateStr;
+use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ELAPSED, rule,
+    ELAPSED, fit_width, rule,
     screen_spacing::{ANNOTATION_COLUMN_WIDTH, TEXT_GAP},
 };
 use crate::{
@@ -92,16 +94,20 @@ impl Header<'_> {
         }
     }
 
-    fn powerline_origin(&self, arrow: char, parts: Vec<OriginPart>) -> Line<'static> {
+    fn format_powerline_segment(&self, part: &OriginPart) -> String {
+        let icon = self.glyphs.icons.origin_icon(part.role, &part.text);
+        format!(" {icon}{} ", part.text)
+    }
+
+    fn powerline_origin(&self, arrow: char, parts: &[OriginPart]) -> Line<'static> {
         let closing_arrow = parts
             .last()
             .map(|part| Span::from(arrow.to_string()).fg(self.segment_background(part.role)));
         let spans: Vec<Span<'static>> = parts
-            .into_iter()
+            .iter()
             .scan(SegmentJoint::Opening, |joint, part| {
                 let background = self.segment_background(part.role);
-                let icon = self.glyphs.icons.origin_icon(part.role, &part.text);
-                let segment = Span::from(format!(" {icon}{} ", part.text))
+                let segment = Span::from(self.format_powerline_segment(part))
                     .fg(self.colors.segment_text)
                     .bg(background);
                 let joined = match *joint {
@@ -119,6 +125,76 @@ impl Header<'_> {
             .flatten()
             .chain(closing_arrow)
             .collect();
+        Line::from(spans)
+    }
+
+    fn fit_powerline_origin(
+        &self,
+        arrow: char,
+        parts: &[OriginPart],
+        max_width: usize,
+    ) -> Line<'static> {
+        if parts.is_empty() || max_width == 0 {
+            return Line::default();
+        }
+        let full = self.powerline_origin(arrow, parts);
+        if full.width() <= max_width {
+            return full;
+        }
+        let arrow_str = arrow.to_string();
+        let arrow_width = arrow_str.width();
+        let ellipsis = self.glyphs.ellipsis;
+        let ellipsis_width = ellipsis.width();
+        let first_bg = self.segment_background(parts[0].role);
+        if max_width < ellipsis_width + arrow_width {
+            return Line::from(Span::styled(
+                fit_width(ellipsis, max_width, ellipsis),
+                Style::new()
+                    .fg(self.colors.segment_text)
+                    .bg(first_bg)
+                    .bold(),
+            ));
+        }
+        let mut remaining = max_width - arrow_width;
+        let mut spans = Vec::new();
+        for (idx, part) in parts.iter().enumerate() {
+            let bg = self.segment_background(part.role);
+            let style = if idx == 0 {
+                Style::new().fg(self.colors.segment_text).bg(bg).bold()
+            } else {
+                Style::new().fg(self.colors.segment_text).bg(bg)
+            };
+            let text = self.format_powerline_segment(part);
+            let seg_width = text.width();
+            if let Some(after_this) = remaining.checked_sub(seg_width)
+                && let Some(next_part) = parts.get(idx + 1)
+                && after_this > arrow_width + ellipsis_width
+            {
+                let next_room = after_this - arrow_width - ellipsis_width;
+                let next_text = self.format_powerline_segment(next_part);
+                let (kept_next, _) = next_text.unicode_truncate(next_room);
+                if !kept_next.trim_start().is_empty() {
+                    spans.push(Span::styled(text, style));
+                    spans.push(
+                        Span::from(arrow_str.clone())
+                            .fg(bg)
+                            .bg(self.segment_background(next_part.role)),
+                    );
+                    remaining = after_this - arrow_width;
+                    continue;
+                }
+            }
+            let text_room = remaining - ellipsis_width;
+            let (kept, _) = text.unicode_truncate(text_room);
+            let trimmed = if kept.trim().is_empty() {
+                kept
+            } else {
+                kept.trim_end_matches(' ')
+            };
+            spans.push(Span::styled(format!("{trimmed}{ellipsis}"), style));
+            spans.push(Span::from(arrow_str).fg(bg));
+            break;
+        }
         Line::from(spans)
     }
 
@@ -147,29 +223,72 @@ impl Header<'_> {
         Line::from(spans)
     }
 
-    fn origin(&self) -> Line<'static> {
+    fn origin(&self, max_width: usize) -> Line<'static> {
         let parts = self.origin.parts();
         match self.header_style(&parts) {
-            HeaderStyle::Powerline(arrow) => self.powerline_origin(arrow, parts),
-            HeaderStyle::Plain => self.plain_origin(parts),
+            HeaderStyle::Powerline(arrow) => self.fit_powerline_origin(arrow, &parts, max_width),
+            HeaderStyle::Plain => {
+                truncate_line(self.plain_origin(parts), max_width, self.glyphs.ellipsis)
+            }
         }
     }
 }
 
+fn truncate_line(line: Line<'static>, room: usize, ellipsis: &str) -> Line<'static> {
+    if line.width() <= room {
+        return line;
+    }
+    if room == 0 {
+        return Line::default();
+    }
+    let ellipsis_width = ellipsis.width();
+    if room < ellipsis_width {
+        return Line::from(fit_width(ellipsis, room, ellipsis));
+    }
+    let mut remaining = room - ellipsis_width;
+    let mut out = Vec::with_capacity(line.spans.len() + 1);
+    let mut last_style = Style::default();
+    for span in line.spans {
+        let span_width = span.content.width();
+        if span_width <= remaining {
+            last_style = span.style;
+            remaining -= span_width;
+            out.push(span);
+        } else {
+            let (kept, _) = span.content.unicode_truncate(remaining);
+            last_style = span.style;
+            if !kept.is_empty() {
+                out.push(Span::styled(kept.to_owned(), span.style));
+            }
+            break;
+        }
+    }
+    out.push(Span::styled(
+        ellipsis.to_owned(),
+        last_style.bg(Color::Reset),
+    ));
+    Line::from(out)
+}
+
 impl Widget for Header<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let [origin_area, total_area] = area.layout(&Layout::horizontal([
-            Fill(1),
-            Length(ANNOTATION_COLUMN_WIDTH),
-        ]));
-        self.origin().render(origin_area, buf);
-        if let TotalTime::Shown(total) = self.total {
-            Line::from(ELAPSED.unsigned_duration_to_string(&total))
-                .fg(self.colors.total_time)
-                .bold()
-                .right_aligned()
-                .render(total_area, buf);
-        }
+        let origin_area = match self.total {
+            TotalTime::Shown(total) => {
+                let [origin_area, total_area] = area.layout(&Layout::horizontal([
+                    Fill(1),
+                    Length(ANNOTATION_COLUMN_WIDTH),
+                ]));
+                Line::from(ELAPSED.unsigned_duration_to_string(&total))
+                    .fg(self.colors.total_time)
+                    .bold()
+                    .right_aligned()
+                    .render(total_area, buf);
+                origin_area
+            }
+            TotalTime::Hidden => area,
+        };
+        self.origin(usize::from(origin_area.width))
+            .render(origin_area, buf);
     }
 }
 
@@ -248,15 +367,99 @@ impl Footer<'_> {
             ),
         ])
     }
-}
+    fn compact_waiting_mark(&self) -> String {
+        match self.glyphs.unit_markers {
+            UnitMarkers::Bare { waiting } => waiting.to_string(),
+            UnitMarkers::Bracketed => {
+                let icon = self.glyphs.icons.waiting_icon().trim();
+                if icon.is_empty() {
+                    "w".to_owned()
+                } else {
+                    icon.to_owned()
+                }
+            }
+        }
+    }
 
-impl Widget for Footer<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let line = if self.glyphs.sum_mark.is_empty() {
+    fn compact_line(&self) -> Line<'static> {
+        if self.glyphs.sum_mark.is_empty() {
+            Line::from(vec![
+                format!("{} {} done", self.glyphs.done, self.tally.done).fg(self.colors.done),
+                format!(
+                    " {}{} run",
+                    self.glyphs.icons.running_icon(),
+                    self.tally.running
+                )
+                .fg(self.colors.running),
+                format!(
+                    " {}{} wait",
+                    self.glyphs.icons.waiting_icon(),
+                    self.tally.waiting
+                )
+                .fg(self.colors.waiting),
+                Span::styled(
+                    format!(" {} {} failed", self.glyphs.failed, self.tally.failed),
+                    self.failed_style(),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                format!("{} {} run", self.glyphs.running_mark, self.tally.running)
+                    .fg(self.colors.running),
+                format!(" {} {} done", self.glyphs.done, self.tally.done).fg(self.colors.done),
+                format!(
+                    " {} {} wait",
+                    self.compact_waiting_mark(),
+                    self.tally.waiting
+                )
+                .fg(self.colors.waiting),
+                Span::styled(
+                    format!(" {} {} failed", self.glyphs.failed, self.tally.failed),
+                    self.failed_style(),
+                ),
+            ])
+        }
+    }
+
+    fn tight_line(&self, keep_failed_word: bool) -> Line<'static> {
+        let failed = if keep_failed_word {
+            format!(" {} {} failed", self.glyphs.failed, self.tally.failed)
+        } else {
+            format!(" {}{}", self.glyphs.failed, self.tally.failed)
+        };
+        Line::from(vec![
+            format!("{}{}", self.glyphs.done, self.tally.done).fg(self.colors.done),
+            format!(" {}{}", self.glyphs.running_mark, self.tally.running).fg(self.colors.running),
+            format!(" {}{}", self.compact_waiting_mark(), self.tally.waiting)
+                .fg(self.colors.waiting),
+            Span::styled(failed, self.failed_style()),
+        ])
+    }
+
+    fn fitted_line(&self, width: usize) -> Line<'static> {
+        let full = if self.glyphs.sum_mark.is_empty() {
             self.tally_line()
         } else {
             self.summary_line()
         };
+        if full.width() <= width {
+            return full;
+        }
+        let compact = self.compact_line();
+        if compact.width() <= width {
+            return compact;
+        }
+        let tight_with_failed = self.tight_line(true);
+        if tight_with_failed.width() <= width {
+            return tight_with_failed;
+        }
+        truncate_line(self.tight_line(false), width, self.glyphs.ellipsis)
+    }
+}
+
+impl Widget for Footer<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let line = self.fitted_line(usize::from(area.width));
         Paragraph::new(line)
             .block(rule(self.colors.rule, "", Line::default()))
             .render(area, buf);
@@ -336,7 +539,7 @@ impl PasswordPopup<'_> {
 
 impl Widget for PasswordPopup<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        buf.set_style(area, Style::new().fg(self.colors.backdrop));
+        buf.set_style(area, Style::new().fg(self.colors.backdrop).bg(Color::Reset));
         let paragraph = self.paragraph();
         let width = u16::try_from(paragraph.line_width().min(usize::from(u16::MAX)))
             .expect("the width is capped at u16::MAX")
@@ -347,5 +550,242 @@ impl Widget for PasswordPopup<'_> {
         let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
         Clear.render(popup, buf);
         paragraph.render(popup, buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot_model::boot_origin::OriginDetail;
+
+    fn render_line(widget: impl Widget, width: u16, height: u16, row: u16) -> String {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        widget.render(area, &mut buf);
+        (0..width)
+            .map(|col| buf[(col, row)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn header_uses_full_width_when_total_time_is_hidden_and_truncates_with_ellipsis() {
+        let origin = BootOrigin {
+            host: "android-host".to_owned(),
+            system: OriginDetail::Known("Android 16".to_owned()),
+            generation: OriginDetail::Unknown,
+            kernel: "Linux 6.6.144".to_owned(),
+        };
+        let glyphs = Glyphs::default();
+        // Full text is "android-host │ Android 16 │ Linux 6.6.144" (41 cols).
+        // With TotalTime::Hidden on a 42-col screen, nothing should be clipped.
+        let hidden = render_line(
+            Header {
+                origin: &origin,
+                total: TotalTime::Hidden,
+                colors: &HeaderColors::default(),
+                glyphs: &glyphs,
+            },
+            42,
+            1,
+            0,
+        );
+        assert_eq!(hidden, "android-host │ Android 16 │ Linux 6.6.144");
+
+        // On a narrower 24-col screen, the header truncates cleanly with an ellipsis.
+        let narrow = render_line(
+            Header {
+                origin: &origin,
+                total: TotalTime::Hidden,
+                colors: &HeaderColors::default(),
+                glyphs: &glyphs,
+            },
+            24,
+            1,
+            0,
+        );
+        assert!(narrow.width() <= 24);
+        assert!(narrow.ends_with('…'), "{narrow}");
+    }
+
+    #[test]
+    fn footer_compacts_on_narrow_widths_so_failed_count_is_never_clipped() {
+        let tally = Tally {
+            done: 145,
+            running: 12,
+            waiting: 30,
+            failed: 2,
+        };
+        let glyphs_rich = Glyphs::default();
+        let glyphs_console = Glyphs::fitting(|ch| ch.is_ascii());
+        for width in [44_u16, 48, 52, 56] {
+            let rich = render_line(
+                Footer {
+                    tally,
+                    colors: &FooterColors::default(),
+                    glyphs: &glyphs_rich,
+                },
+                width,
+                2,
+                1,
+            );
+            assert!(rich.contains("× 2 failed"), "width={width}: {rich}");
+            assert!(rich.width() <= usize::from(width));
+
+            let console = render_line(
+                Footer {
+                    tally,
+                    colors: &FooterColors::default(),
+                    glyphs: &glyphs_console,
+                },
+                width,
+                2,
+                1,
+            );
+            assert!(console.contains("x 2 failed"), "width={width}: {console}");
+            assert!(console.width() <= usize::from(width));
+        }
+    }
+
+    #[test]
+    fn powerline_header_truncates_inside_capsule_with_closing_arrow_and_no_orphans() {
+        use crate::screen_settings::color_scheme::Colors;
+
+        let origin = BootOrigin {
+            host: "ryzen".to_owned(),
+            system: OriginDetail::Known("NixOS 26.11".to_owned()),
+            generation: OriginDetail::Known("2771".to_owned()),
+            kernel: "Linux 7.2.9".to_owned(),
+        };
+        let colors = Colors::tokyo_night().header;
+        let glyphs = Glyphs::fitting(|_| true);
+        let full_width = u16::try_from(
+            Header {
+                origin: &origin,
+                total: TotalTime::Hidden,
+                colors: &colors,
+                glyphs: &glyphs,
+            }
+            .origin(usize::from(u16::MAX))
+            .width(),
+        )
+        .expect("header width fits in u16");
+
+        for width in [1_u16, 2, 8, 10, 12, 13, 18, 24, full_width] {
+            let area = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(area);
+            Header {
+                origin: &origin,
+                total: TotalTime::Hidden,
+                colors: &colors,
+                glyphs: &glyphs,
+            }
+            .render(area, &mut buf);
+
+            let rendered: String = (0..width)
+                .map(|col| buf[(col, 0)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned();
+            assert!(
+                rendered.width() <= usize::from(width),
+                "width={width}: {rendered:?}"
+            );
+
+            if width == 1 {
+                assert_eq!(buf[(0, 0)].symbol(), "…");
+                assert_eq!(buf[(0, 0)].fg, colors.segment_text);
+                assert_eq!(buf[(0, 0)].bg, colors.host_background);
+                continue;
+            }
+
+            let last_non_empty = (0..width)
+                .rev()
+                .find(|&col| buf[(col, 0)].symbol() != " ")
+                .expect("non-empty header");
+            let closing_arrow = &buf[(last_non_empty, 0)];
+            assert_eq!(
+                closing_arrow.symbol(),
+                "\u{e0b0}",
+                "width={width}: {rendered:?}"
+            );
+            assert_eq!(closing_arrow.bg, Color::Reset, "width={width}");
+            assert_ne!(closing_arrow.fg, Color::Reset, "width={width}");
+
+            if width < full_width {
+                assert!(last_non_empty >= 1, "width={width}");
+                let ellipsis_cell = &buf[(last_non_empty - 1, 0)];
+                assert_eq!(ellipsis_cell.symbol(), "…", "width={width}: {rendered:?}");
+                assert_eq!(ellipsis_cell.fg, colors.segment_text, "width={width}");
+                assert_eq!(ellipsis_cell.bg, closing_arrow.fg, "width={width}");
+                assert_ne!(ellipsis_cell.bg, Color::Reset, "width={width}");
+
+                // Verify no orphaned inter-segment transition arrow precedes the ellipsis
+                // without at least one non-space character from that segment.
+                if let Some(prev_arrow) = (0..last_non_empty - 1)
+                    .rev()
+                    .find(|&col| buf[(col, 0)].symbol() == "\u{e0b0}")
+                {
+                    let between: String = (prev_arrow + 1..last_non_empty - 1)
+                        .map(|col| buf[(col, 0)].symbol())
+                        .collect();
+                    assert!(
+                        !between.trim().is_empty(),
+                        "orphaned transition arrow at width={width}: {rendered:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn password_popup_clears_powerline_header_pill_backgrounds_in_backdrop() {
+        use crate::screen_settings::color_scheme::Colors;
+
+        let origin = BootOrigin {
+            host: "ryzen".to_owned(),
+            system: OriginDetail::Known("NixOS 26.11".to_owned()),
+            generation: OriginDetail::Known("2771".to_owned()),
+            kernel: "Linux 7.2.9".to_owned(),
+        };
+        let colors = Colors::tokyo_night();
+        let glyphs = Glyphs::fitting(|_| true);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+
+        Header {
+            origin: &origin,
+            total: TotalTime::Shown(Duration::from_secs(3)),
+            colors: &colors.header,
+            glyphs: &glyphs,
+        }
+        .render(Rect::new(0, 0, area.width, 1), &mut buf);
+        assert!(
+            (0..area.width).any(|col| buf[(col, 0)].bg != Color::Reset),
+            "powerline header should paint pill backgrounds before popup dims it"
+        );
+
+        let asking = PasswordPrompt {
+            message: "Unlock root volume",
+            hint: &RequestHint::Hidden,
+            input: String::new(),
+            answer: AnswerState::Typing,
+        };
+        PasswordPopup {
+            asking: &asking,
+            colors: &colors.password,
+            glyphs: &glyphs,
+        }
+        .render(area, &mut buf);
+
+        for col in 0..area.width {
+            assert_eq!(
+                buf[(col, 0)].bg,
+                Color::Reset,
+                "row 0 backdrop cell at col {col} retained non-reset background"
+            );
+            assert_eq!(buf[(col, 0)].fg, colors.password.backdrop);
+        }
     }
 }

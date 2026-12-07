@@ -15,7 +15,12 @@
     sleepMs,
     parseJsonFromStdout,
     showToast,
+    copyTextToClipboard,
     utf8ToBase64,
+    clampInt,
+    clampFloat,
+    formatPreviewSpeed,
+    extractColorsTomlSections,
     serializeConfigToToml,
   } = bridge;
 
@@ -41,7 +46,7 @@
         return { name: t("chk_arch_arm64"), detail: t("chk_arch_arm64_d", { arch: meta.arch || "aarch64" }) };
       case "sdk_supported": {
         const description = meta.sdk_int
-          ? t(meta.sdk_int >= 33 ? "chk_sdk_blast" : "chk_sdk_legacy", { rel: meta.android_release || "?", sdk: meta.sdk_int })
+          ? t(meta.sdk_int >= 31 ? "chk_sdk_blast" : "chk_sdk_legacy", { rel: meta.android_release || "?", sdk: meta.sdk_int })
           : t("chk_sdk_unknown");
         return {
           name: t("chk_sdk_supported"),
@@ -90,9 +95,13 @@
     else if (hwId === "advanced") hwSum = t("sum_hw_adv");
     else if (hwId === "basic") hwSum = t("sum_hw_basic");
 
+    const enabledOnBoot =
+      report.config && typeof report.config.enabled_on_boot === "boolean"
+        ? report.config.enabled_on_boot
+        : Boolean(state.savedConfig?.enabled_on_boot);
     let effSum = hwSum;
     if (hwId !== "unsupported") {
-      if (!state.config.enabled_on_boot) {
+      if (!enabledOnBoot) {
         effSum = t("sum_eff_paused", { hw: hwName, eff: effName });
       } else if (effId === hwId) {
         effSum = `${t("sum_eff_max", { hw: hwName })} ${hwSum}`;
@@ -163,7 +172,7 @@
     const reportSeed = theme.normalizeHexColor(meta.monet_seed);
     if (reportSeed && reportSeed !== state.wallpaperSeedHex) {
       state.wallpaperSeedHex = reportSeed;
-      if (state.isNativeBridge && !state.hostMonetTokens && state.uiPrefs.seedSource === "monet") {
+      if (!state.hostMonetTokens && state.uiPrefs.seedSource === "monet") {
         theme.applyMd3DynamicTheme();
       }
     }
@@ -227,22 +236,60 @@
       cfg.bg_opacity >= 100 ? t("opacity_pure") : t("opacity_semi", { n: cfg.bg_opacity });
     document.getElementById("valFadeMs").textContent = `${cfg.fade_out_ms} ms`;
     document.getElementById("valFps").textContent = `${cfg.fps} FPS`;
-    document.getElementById("valPreviewSpeed").textContent = `${Number(cfg.preview_speed).toFixed(1)}x`;
+    document.getElementById("valPreviewSpeed").textContent = `${formatPreviewSpeed(cfg.preview_speed)}x`;
     document.getElementById("valKeepFinished").textContent = `${cfg.keep_finished_ms} ms`;
     document.getElementById("valHideShorter").textContent = `${cfg.hide_shorter_ms} ms`;
     document.getElementById("valKeepFinal").textContent = `${cfg.keep_final_ms} ms`;
     document.getElementById("valMaxTimelineRuns").textContent = t("runs_unit", { n: cfg.max_timeline_runs });
   }
 
-  function populateControlsFromConfig(cfg) {
-    state.config = {
+  function normalizeConfigValues(rawCfg) {
+    const src = rawCfg || {};
+    return {
       ...DEFAULT_CONFIG,
-      ...cfg,
-      extra_daemons: Array.isArray(cfg.extra_daemons) ? [...cfg.extra_daemons] : [],
-      ignored_failures: Array.isArray(cfg.ignored_failures)
-        ? [...cfg.ignored_failures]
+      ...src,
+      keep_finished_ms: clampInt(src.keep_finished_ms, 0, 60000, DEFAULT_CONFIG.keep_finished_ms),
+      hide_shorter_ms: clampInt(src.hide_shorter_ms, 0, 60000, DEFAULT_CONFIG.hide_shorter_ms),
+      keep_final_ms: clampInt(src.keep_final_ms, 0, 60000, DEFAULT_CONFIG.keep_final_ms),
+      wait_dm_ms: clampInt(src.wait_dm_ms, 0, 60000, DEFAULT_CONFIG.wait_dm_ms),
+      fps: clampInt(src.fps, 15, 120, DEFAULT_CONFIG.fps),
+      preview_speed: clampFloat(src.preview_speed, 0.5, 8.0, DEFAULT_CONFIG.preview_speed),
+      max_live_seconds: clampInt(src.max_live_seconds, 20, 300, DEFAULT_CONFIG.max_live_seconds),
+      sf_wait_seconds: clampInt(src.sf_wait_seconds, 10, 90, DEFAULT_CONFIG.sf_wait_seconds),
+      columns: clampInt(src.columns, 44, 128, DEFAULT_CONFIG.columns),
+      pad_top: clampInt(src.pad_top, 0, 400, DEFAULT_CONFIG.pad_top),
+      pad_bottom: clampInt(src.pad_bottom, 0, 400, DEFAULT_CONFIG.pad_bottom),
+      pad_x: clampInt(src.pad_x, 0, 240, DEFAULT_CONFIG.pad_x),
+      line_height_percent: clampInt(
+        src.line_height_percent,
+        92,
+        150,
+        DEFAULT_CONFIG.line_height_percent
+      ),
+      bg_opacity: clampInt(src.bg_opacity, 35, 100, DEFAULT_CONFIG.bg_opacity),
+      fade_out_ms: clampInt(src.fade_out_ms, 0, 2500, DEFAULT_CONFIG.fade_out_ms),
+      max_timeline_runs: clampInt(src.max_timeline_runs, 1, 12, DEFAULT_CONFIG.max_timeline_runs),
+      extra_daemons: Array.isArray(src.extra_daemons) ? [...src.extra_daemons] : [],
+      ignored_failures: Array.isArray(src.ignored_failures)
+        ? [...src.ignored_failures]
         : [...DEFAULT_CONFIG.ignored_failures],
     };
+  }
+
+  function syncCustomSeedPicker() {
+    const picker = document.getElementById("customSeedPicker");
+    if (!picker) return;
+    const preferred =
+      (state.uiPrefs.seedSource && state.uiPrefs.seedSource !== "monet"
+        ? theme.normalizeHexColor(state.uiPrefs.seedSource)
+        : "") || theme.normalizeHexColor(state.config?.monet_seed);
+    if (preferred) {
+      picker.value = preferred;
+    }
+  }
+
+  function populateControlsFromConfig(cfg) {
+    state.config = normalizeConfigValues(cfg);
 
     const c = state.config;
     document.getElementById("cfgColumns").value = c.columns;
@@ -284,6 +331,7 @@
     document.getElementById("cfgIgnoredFailures").value = c.ignored_failures.join(", ");
 
     refreshDynamicValueLabels();
+    syncCustomSeedPicker();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
     if (nav && typeof nav.syncMd3Sliders === "function") nav.syncMd3Sliders();
     sim.sync();
@@ -291,6 +339,7 @@
   }
 
   let activeEditSession = null;
+  let configRevision = 0;
 
   function cloneConfig(cfg) {
     const src = cfg || {};
@@ -306,11 +355,9 @@
 
   function configsEqual(a, b) {
     if (!a || !b) return false;
-    const fallbackHex = theme.resolveCanvasMonetSeedHex();
-    return (
-      serializeConfigToToml(a, a.monet_seed || fallbackHex) ===
-      serializeConfigToToml(b, b.monet_seed || fallbackHex)
-    );
+    const normA = { ...a, monet_seed: theme.normalizeHexColor(a.monet_seed) || "" };
+    const normB = { ...b, monet_seed: theme.normalizeHexColor(b.monet_seed) || "" };
+    return serializeConfigToToml(normA, "") === serializeConfigToToml(normB, "");
   }
 
   function clearActiveEditSession() {
@@ -330,6 +377,7 @@
 
   function syncDirtyAndUndo(prevSnapshot, sessionKey, isContinuous) {
     if (!configsEqual(prevSnapshot.config, state.config)) {
+      configRevision += 1;
       if (!activeEditSession || activeEditSession.key !== sessionKey) {
         state.undoStack.push(prevSnapshot);
         if (state.undoStack.length > 50) {
@@ -365,6 +413,7 @@
 
   function undoConfigChanges() {
     if (!state.isDirty) return;
+    configRevision += 1;
     clearActiveEditSession();
     const snap = state.undoStack.pop() || {
       config: state.savedConfig,
@@ -373,9 +422,10 @@
     if (snap.seedSource && snap.seedSource !== state.uiPrefs.seedSource) {
       state.uiPrefs.seedSource = snap.seedSource;
       saveUiPrefs();
-      theme.applyMd3DynamicTheme();
     }
     populateControlsFromConfig(snap.config);
+    syncCustomSeedPicker();
+    theme.applyMd3DynamicTheme();
     const stillDirty = !configsEqual(state.config, state.savedConfig);
     if (!stillDirty) {
       state.undoStack = [];
@@ -391,182 +441,403 @@
       .filter((s) => s.length > 0);
   }
 
+  const CONTROL_UPDATERS = {
+    cfgColumns: (c, el) => {
+      c.columns = clampInt(el.value, 44, 128, DEFAULT_CONFIG.columns);
+    },
+    cfgColumnLayout: (c, el) => {
+      c.column_layout = el.value || "auto";
+    },
+    cfgLineHeight: (c, el) => {
+      c.line_height_percent = clampInt(el.value, 92, 150, DEFAULT_CONFIG.line_height_percent);
+    },
+    cfgDisplayStyle: (c, el) => {
+      c.style = el.value || "kmscon";
+      const nerdEl = document.getElementById("cfgNerdIcons");
+      if (nerdEl) nerdEl.disabled = c.style === "console";
+    },
+    cfgNerdIcons: (c, el) => {
+      c.nerd_icons = el.value;
+    },
+    cfgBgOpacity: (c, el) => {
+      c.bg_opacity = clampInt(el.value, 35, 100, DEFAULT_CONFIG.bg_opacity);
+    },
+    cfgFadeMs: (c, el) => {
+      c.fade_out_ms = clampInt(el.value, 0, 2500, DEFAULT_CONFIG.fade_out_ms);
+    },
+    cfgPadTop: (c, el, isChange) => {
+      c.pad_top = clampInt(el.value, 0, 400, DEFAULT_CONFIG.pad_top);
+      if (isChange) el.value = c.pad_top;
+    },
+    cfgPadBottom: (c, el, isChange) => {
+      c.pad_bottom = clampInt(el.value, 0, 400, DEFAULT_CONFIG.pad_bottom);
+      if (isChange) el.value = c.pad_bottom;
+    },
+    cfgPadX: (c, el, isChange) => {
+      c.pad_x = clampInt(el.value, 0, 240, DEFAULT_CONFIG.pad_x);
+      if (isChange) el.value = c.pad_x;
+    },
+    cfgEnabledOnBoot: (c, el) => {
+      c.enabled_on_boot = Boolean(el.checked);
+    },
+    cfgEditionMode: (c, el) => {
+      c.edition_mode = el.value;
+    },
+    cfgEnableKmsg: (c, el) => {
+      c.enable_kmsg = Boolean(el.checked);
+    },
+    cfgEnableLogcat: (c, el) => {
+      c.enable_logcat = Boolean(el.checked);
+    },
+    cfgEnableVendorProbe: (c, el) => {
+      c.enable_vendor_probe = Boolean(el.checked);
+    },
+    cfgFps: (c, el) => {
+      c.fps = clampInt(el.value, 15, 120, DEFAULT_CONFIG.fps);
+    },
+    cfgPreviewSpeed: (c, el) => {
+      c.preview_speed = clampFloat(el.value, 0.5, 8.0, DEFAULT_CONFIG.preview_speed);
+    },
+    cfgKeepFinished: (c, el) => {
+      c.keep_finished_ms = clampInt(el.value, 0, 60000, DEFAULT_CONFIG.keep_finished_ms);
+    },
+    cfgHideShorter: (c, el) => {
+      c.hide_shorter_ms = clampInt(el.value, 0, 60000, DEFAULT_CONFIG.hide_shorter_ms);
+    },
+    cfgKeepFinal: (c, el) => {
+      c.keep_final_ms = clampInt(el.value, 0, 60000, DEFAULT_CONFIG.keep_final_ms);
+    },
+    cfgSfWait: (c, el, isChange) => {
+      c.sf_wait_seconds = clampInt(el.value, 10, 90, DEFAULT_CONFIG.sf_wait_seconds);
+      if (isChange) el.value = c.sf_wait_seconds;
+    },
+    cfgMaxLive: (c, el, isChange) => {
+      c.max_live_seconds = clampInt(el.value, 20, 300, DEFAULT_CONFIG.max_live_seconds);
+      if (isChange) el.value = c.max_live_seconds;
+    },
+    cfgShowTimeline: (c, el) => {
+      c.show_timeline = Boolean(el.checked);
+    },
+    cfgMaxTimelineRuns: (c, el) => {
+      c.max_timeline_runs = clampInt(el.value, 1, 12, DEFAULT_CONFIG.max_timeline_runs);
+    },
+    cfgShowFailures: (c, el) => {
+      c.show_failures = Boolean(el.checked);
+    },
+    cfgShowModules: (c, el) => {
+      c.show_root_modules = Boolean(el.checked);
+    },
+    cfgHideKernelSuffix: (c, el) => {
+      c.hide_kernel_suffix = Boolean(el.checked);
+    },
+    cfgCustomHost: (c, el) => {
+      c.custom_host = el.value.trim();
+    },
+    cfgCustomSystem: (c, el) => {
+      c.custom_system = el.value.trim();
+    },
+    cfgExtraDaemons: (c, el) => {
+      c.extra_daemons = parseCommaList(el.value);
+    },
+    cfgIgnoredFailures: (c, el) => {
+      c.ignored_failures = parseCommaList(el.value);
+    },
+  };
+
   function collectConfigFromControls(event) {
     const prevSnapshot = {
       config: cloneConfig(state.config),
       seedSource: state.uiPrefs.seedSource,
     };
     const c = state.config;
-    c.columns = Number(document.getElementById("cfgColumns").value) || 68;
-    c.column_layout = document.getElementById("cfgColumnLayout").value || "auto";
-    c.line_height_percent = Number(document.getElementById("cfgLineHeight").value) || 104;
-    c.style = document.getElementById("cfgDisplayStyle").value || "kmscon";
-    const nerdEl = document.getElementById("cfgNerdIcons");
-    c.nerd_icons = nerdEl.value;
-    nerdEl.disabled = c.style === "console";
-    c.bg_opacity = Number(document.getElementById("cfgBgOpacity").value) || 100;
-    c.fade_out_ms = Number(document.getElementById("cfgFadeMs").value) || 0;
-    c.pad_top = Math.max(0, Number(document.getElementById("cfgPadTop").value) || 0);
-    c.pad_bottom = Math.max(0, Number(document.getElementById("cfgPadBottom").value) || 0);
-    c.pad_x = Math.max(0, Number(document.getElementById("cfgPadX").value) || 0);
+    const isChange = event?.type === "change";
+    const eventTargetId = event?.target?.id;
+    const singleUpdater =
+      eventTargetId && Object.prototype.hasOwnProperty.call(CONTROL_UPDATERS, eventTargetId)
+        ? CONTROL_UPDATERS[eventTargetId]
+        : null;
 
-    c.enabled_on_boot = document.getElementById("cfgEnabledOnBoot").checked;
-    c.edition_mode = document.getElementById("cfgEditionMode").value;
-    c.enable_kmsg = document.getElementById("cfgEnableKmsg").checked;
-    c.enable_logcat = document.getElementById("cfgEnableLogcat").checked;
-    c.enable_vendor_probe = document.getElementById("cfgEnableVendorProbe").checked;
+    if (singleUpdater) {
+      singleUpdater(c, event.target, isChange);
+    } else {
+      for (const [id, updater] of Object.entries(CONTROL_UPDATERS)) {
+        const el = document.getElementById(id);
+        if (el) updater(c, el, isChange);
+      }
+    }
 
-    c.fps = Number(document.getElementById("cfgFps").value) || 60;
-    c.preview_speed = Number(document.getElementById("cfgPreviewSpeed").value) || 2.5;
-    c.keep_finished_ms = Number(document.getElementById("cfgKeepFinished").value) || 1600;
-    c.hide_shorter_ms = Number(document.getElementById("cfgHideShorter").value) || 250;
-    c.keep_final_ms = Number(document.getElementById("cfgKeepFinal").value) || 2000;
-    c.sf_wait_seconds = Math.max(10, Number(document.getElementById("cfgSfWait").value) || 35);
-    c.max_live_seconds = Math.max(20, Number(document.getElementById("cfgMaxLive").value) || 90);
-
-    c.show_timeline = document.getElementById("cfgShowTimeline").checked;
-    c.max_timeline_runs = Number(document.getElementById("cfgMaxTimelineRuns").value) || 5;
-    c.show_failures = document.getElementById("cfgShowFailures").checked;
-    c.show_root_modules = document.getElementById("cfgShowModules").checked;
-    c.hide_kernel_suffix = document.getElementById("cfgHideKernelSuffix").checked;
-
-    c.custom_host = document.getElementById("cfgCustomHost").value.trim();
-    c.custom_system = document.getElementById("cfgCustomSystem").value.trim();
-    c.extra_daemons = parseCommaList(document.getElementById("cfgExtraDaemons").value);
-    c.ignored_failures = parseCommaList(document.getElementById("cfgIgnoredFailures").value);
+    const dragCancelled = event?.target?.dataset?.dragCancelled === "1";
+    const unchanged = configsEqual(prevSnapshot.config, state.config);
+    if (unchanged && isChange && !dragCancelled) {
+      clearActiveEditSession();
+      return;
+    }
 
     refreshDynamicValueLabels();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
-    const targetId = event?.target?.id || "ctrl";
+    const targetId = eventTargetId || "ctrl";
     if (targetId === "cfgPadTop" || targetId === "cfgPadBottom" || targetId === "cfgPadX") {
       sim.setMarginHighlight(1200);
     } else {
       sim.sync();
     }
     refreshTomlPreview();
+    if (dragCancelled) {
+      configRevision += 1;
+      clearActiveEditSession();
+      while (
+        state.undoStack.length > 0 &&
+        configsEqual(state.config, state.undoStack[state.undoStack.length - 1].config)
+      ) {
+        state.undoStack.pop();
+      }
+      const dirty = !configsEqual(state.config, state.savedConfig);
+      if (!dirty) state.undoStack = [];
+      markDirty(dirty);
+      return;
+    }
     syncDirtyAndUndo(prevSnapshot, `ctrl:${targetId}`, event?.type === "input");
   }
 
   function refreshTomlPreview() {
     document.getElementById("tomlPreviewBox").textContent = serializeConfigToToml(
       state.config,
-      theme.resolveCanvasMonetSeedHex()
+      "",
+      state.preservedColorsToml
     );
+  }
+
+  async function loadPreservedColorsToml(timeoutMs = 2000) {
+    if (!state.isNativeBridge) return true;
+    const res = await execRootWithTimeout(
+      `if [ -f "${CONFIG_PATH}" ]; then cat "${CONFIG_PATH}"; fi`,
+      timeoutMs
+    );
+    if (res.errno === 0) {
+      state.preservedColorsToml = extractColorsTomlSections(res.stdout);
+      state.preservedColorsLoaded = true;
+      return true;
+    }
+    recordDiagEvent(
+      `loadPreservedColorsToml failed: ${(res.stderr || `errno=${res.errno}`).trim().slice(0, 120)}`
+    );
+    return false;
   }
 
   function markDirty(dirty) {
     state.isDirty = dirty;
     document.getElementById("saveBar").classList.toggle("visible", dirty);
+    if (sim && typeof sim.syncStickyColumns === "function") {
+      sim.syncStickyColumns(false);
+    }
   }
+
+  let probeSeq = 0;
+  let activeProbeCount = 0;
 
   async function loadProbeAndConfig(preserveUnsaved, opts = {}) {
-    if (!state.isNativeBridge) {
-      /* @DEMO_START */
-      if (ENABLE_BROWSER_DEMO && UI.demo) {
-        const banner = document.getElementById("demoBanner");
-        if (banner) banner.classList.remove("hidden");
-        const mock = UI.demo.buildDemoMockReport(state.config);
-        if (!preserveUnsaved) {
-          populateControlsFromConfig(mock.config);
-          commitSavedBaseline();
+    const seq = (probeSeq += 1);
+    const startRev = configRevision;
+    const rescanBtn = document.getElementById("btnRescanCompat");
+    activeProbeCount += 1;
+    if (rescanBtn) rescanBtn.disabled = true;
+
+    try {
+      if (!state.isNativeBridge) {
+        /* @DEMO_START */
+        if (ENABLE_BROWSER_DEMO && UI.demo) {
+          if (seq !== probeSeq) return false;
+          const banner = document.getElementById("demoBanner");
+          if (banner) banner.classList.remove("hidden");
+          const mock = UI.demo.buildDemoMockReport(state.config);
+          if (!preserveUnsaved && !state.isDirty && startRev === configRevision) {
+            populateControlsFromConfig(mock.config);
+            commitSavedBaseline();
+          }
+          renderCompatReport(mock);
+          await bootReport.loadBootReport();
+          document.getElementById("bootLogBox").textContent =
+            "[bootvine 4.532s] live mode starting (edition_mode=auto, fps=60)\n" +
+            "[bootvine 6.184s] SurfaceFlinger ready; entering render loop\n" +
+            "[bootvine 6.312s] SurfaceHost connected (68x52, compact_cols=true)\n" +
+            "[bootvine 17.948s] detected sys.boot_completed=1\n" +
+            "[bootvine 19.952s] live mode finished cleanly";
+          return true;
         }
-        renderCompatReport(mock);
-        await bootReport.loadBootReport();
-        document.getElementById("bootLogBox").textContent =
-          "[bootvine 4.532s] live mode starting (edition_mode=auto, fps=60)\n" +
-          "[bootvine 6.184s] SurfaceFlinger ready; entering render loop\n" +
-          "[bootvine 6.312s] SurfaceHost connected (68x52, compact_cols=true)\n" +
-          "[bootvine 17.948s] detected sys.boot_completed=1\n" +
-          "[bootvine 19.952s] live mode finished cleanly";
+        /* @DEMO_END */
+        return false;
+      }
+
+      state.startupDiag.attempts += 1;
+      recordDiagEvent(`probe-json attempt #${state.startupDiag.attempts}`);
+      const res = await execRootWithTimeout(
+        `chmod 0755 "${BIN_PATH}" 2>/dev/null; "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}"`,
+        4200
+      );
+      if (seq !== probeSeq) return false;
+
+      state.startupDiag.lastProbeErrno = res.errno;
+      state.startupDiag.lastProbeStderr = (res.stderr || "").trim().slice(0, 300);
+      state.startupDiag.lastProbeStdoutHead = (res.stdout || "").trim().slice(0, 300);
+
+      const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
+      if (parsed) {
+        recordDiagEvent("probe-json parsed successfully");
+        await loadPreservedColorsToml();
+        if (seq !== probeSeq) return false;
+
+        state.currentReport = parsed;
+        if (!preserveUnsaved && !state.isDirty && startRev === configRevision && parsed.config) {
+          populateControlsFromConfig(parsed.config);
+          commitSavedBaseline();
+        } else {
+          refreshTomlPreview();
+        }
+        if (state.uiPrefs.lang === "auto") {
+          applyStaticTranslations();
+        } else {
+          renderCompatReport(parsed);
+        }
+        Promise.allSettled([logs.loadBootLog(), bootReport.loadBootReport()]);
         return true;
       }
-      /* @DEMO_END */
+
+      const detail = (res.stderr || res.stdout || `errno=${res.errno}`).trim().slice(0, 120);
+      recordDiagEvent(`probe-json failed: ${detail}`);
+      if (!opts.silentError) {
+        showToast(t("toast_save_err", { err: detail || "probe failed" }));
+      }
       return false;
+    } finally {
+      activeProbeCount = Math.max(0, activeProbeCount - 1);
+      if (rescanBtn) rescanBtn.disabled = activeProbeCount > 0;
     }
-
-    state.startupDiag.attempts += 1;
-    recordDiagEvent(`probe-json attempt #${state.startupDiag.attempts}`);
-    const res = await execRootWithTimeout(
-      `chmod 0755 "${BIN_PATH}" 2>/dev/null; "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}"`,
-      4200
-    );
-    state.startupDiag.lastProbeErrno = res.errno;
-    state.startupDiag.lastProbeStderr = (res.stderr || "").trim().slice(0, 300);
-    state.startupDiag.lastProbeStdoutHead = (res.stdout || "").trim().slice(0, 300);
-
-    const parsed = res.errno === 0 ? parseJsonFromStdout(res.stdout) : null;
-    if (parsed) {
-      recordDiagEvent("probe-json parsed successfully");
-      state.currentReport = parsed;
-      if (!preserveUnsaved && parsed.config) {
-        populateControlsFromConfig(parsed.config);
-        commitSavedBaseline();
-      }
-      if (state.uiPrefs.lang === "auto") {
-        applyStaticTranslations();
-      } else {
-        renderCompatReport(parsed);
-      }
-      await logs.loadBootLog();
-      await bootReport.loadBootReport();
-      return true;
-    }
-
-    const detail = (res.stderr || res.stdout || `errno=${res.errno}`).trim().slice(0, 120);
-    recordDiagEvent(`probe-json failed: ${detail}`);
-    if (!opts.silentError) {
-      showToast(t("toast_save_err", { err: detail || "probe failed" }));
-    }
-    return false;
   }
+
+  let saveInProgress = false;
 
   async function saveConfig() {
-    const tomlText = serializeConfigToToml(state.config, theme.resolveCanvasMonetSeedHex());
-    if (!state.isNativeBridge) {
-      /* @DEMO_START */
-      if (ENABLE_BROWSER_DEMO && UI.demo) {
-        renderCompatReport(UI.demo.buildDemoMockReport(state.config));
-        commitSavedBaseline();
-        showToast(t("toast_saved"));
+    if (saveInProgress) return false;
+    saveInProgress = true;
+    const saveBtn = document.getElementById("btnSaveConfig");
+    if (saveBtn) saveBtn.disabled = true;
+
+    try {
+      if (state.isNativeBridge && !state.preservedColorsLoaded) {
+        await loadPreservedColorsToml(3000);
       }
-      /* @DEMO_END */
-      return;
-    }
+      if (state.isNativeBridge && !state.preservedColorsLoaded) {
+        recordDiagEvent("saveConfig aborted: existing [colors] sections could not be loaded");
+        showToast(t("toast_save_err", { err: "unable to read existing config.toml [colors]" }));
+        return false;
+      }
 
-    const b64 = utf8ToBase64(tomlText);
-    const cmd =
-      `printf '%s' '${b64}' | /system/bin/base64 -d > "${CONFIG_PATH}.tmp" && ` +
-      `mv -f "${CONFIG_PATH}.tmp" "${CONFIG_PATH}" && ` +
-      `chmod 0644 "${CONFIG_PATH}" && ` +
-      `"${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}" > "${MODULE_DIR}/compat-report.json" && ` +
-      `cat "${MODULE_DIR}/compat-report.json"`;
+      const savedSnapshot = cloneConfig(state.config);
+      const savedSeedSource = state.uiPrefs.seedSource;
+      const tomlText = serializeConfigToToml(
+        savedSnapshot,
+        "",
+        state.preservedColorsToml
+      );
 
-    const res = await execRootWithTimeout(cmd, 5000);
-    if (res.errno === 0) {
-      commitSavedBaseline();
-      const parsed = parseJsonFromStdout(res.stdout);
-      if (parsed) renderCompatReport(parsed);
+      if (!state.isNativeBridge) {
+        /* @DEMO_START */
+        if (ENABLE_BROWSER_DEMO && UI.demo) {
+          configRevision += 1;
+          state.savedConfig = savedSnapshot;
+          state.savedSeedSource = savedSeedSource;
+          const stillDirty = !configsEqual(state.config, state.savedConfig);
+          if (!stillDirty) {
+            state.undoStack = [];
+            clearActiveEditSession();
+          }
+          markDirty(stillDirty);
+          renderCompatReport(UI.demo.buildDemoMockReport(savedSnapshot));
+          showToast(t("toast_saved"));
+          return true;
+        }
+        /* @DEMO_END */
+        return false;
+      }
+
+      const b64 = utf8ToBase64(tomlText);
+      const writeCmd =
+        `{ printf '%s' '${b64}' | /system/bin/base64 -d > "${CONFIG_PATH}.tmp" && ` +
+        `mv -f "${CONFIG_PATH}.tmp" "${CONFIG_PATH}" && ` +
+        `chmod 0644 "${CONFIG_PATH}"; } || { rc=$?; rm -f "${CONFIG_PATH}.tmp" 2>/dev/null; exit "$rc"; }`;
+
+      const writeRes = await execRootWithTimeout(writeCmd, 4000);
+      if (writeRes.errno !== 0) {
+        showToast(t("toast_save_err", { err: writeRes.stderr || writeRes.errno }));
+        return false;
+      }
+
+      configRevision += 1;
+      state.savedConfig = savedSnapshot;
+      state.savedSeedSource = savedSeedSource;
+      const stillDirty = !configsEqual(state.config, state.savedConfig);
+      if (!stillDirty) {
+        state.undoStack = [];
+        clearActiveEditSession();
+      }
+      markDirty(stillDirty);
       showToast(t("toast_saved"));
-    } else {
-      showToast(t("toast_save_err", { err: res.stderr || res.errno }));
+
+      const refreshSeq = (probeSeq += 1);
+      const reportTmp = `${MODULE_DIR}/compat-report.json.tmp`;
+      const reportPath = `${MODULE_DIR}/compat-report.json`;
+      const probeCmd =
+        `{ "${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}" > "${reportTmp}" && ` +
+        `mv -f "${reportTmp}" "${reportPath}" && ` +
+        `cat "${reportPath}"; } || { rc=$?; rm -f "${reportTmp}" 2>/dev/null; exit "$rc"; }`;
+
+      const probeRes = await execRootWithTimeout(probeCmd, 9000);
+      if (refreshSeq === probeSeq && probeRes.errno === 0) {
+        const parsed = parseJsonFromStdout(probeRes.stdout);
+        if (parsed) renderCompatReport(parsed);
+      } else if (probeRes.errno !== 0) {
+        recordDiagEvent(
+          `post-save probe-json skipped: ${(probeRes.stderr || `errno=${probeRes.errno}`).trim().slice(0, 120)}`
+        );
+      }
+      return true;
+    } finally {
+      saveInProgress = false;
+      if (saveBtn) saveBtn.disabled = false;
     }
   }
 
+  let previewInProgress = false;
+
   async function triggerLivePreview() {
-    if (state.isDirty) await saveConfig();
-    if (!state.isNativeBridge) {
-      /* @DEMO_START */
-      if (ENABLE_BROWSER_DEMO) {
-        showToast(t("toast_demo_preview"));
+    if (previewInProgress) return;
+    previewInProgress = true;
+    const previewBtn = document.getElementById("btnTopPreview");
+    if (previewBtn) previewBtn.disabled = true;
+
+    try {
+      if (state.isDirty && !(await saveConfig())) return;
+      if (!state.isNativeBridge) {
+        /* @DEMO_START */
+        if (ENABLE_BROWSER_DEMO) {
+          showToast(t("toast_demo_preview"));
+        }
+        /* @DEMO_END */
+        return;
       }
-      /* @DEMO_END */
-      return;
+      showToast(t("toast_preview"));
+      await execRootWithTimeout(
+        `if [ -f "${MODULE_DIR}/action.sh" ]; then ` +
+          `nohup /system/bin/sh "${MODULE_DIR}/action.sh" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
+          `else ` +
+          `nohup "${BIN_PATH}" --mode preview --module-dir "${MODULE_DIR}" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
+          `fi`,
+        2500
+      );
+    } finally {
+      previewInProgress = false;
+      if (previewBtn) previewBtn.disabled = false;
     }
-    showToast(t("toast_preview"));
-    await execRootWithTimeout(
-      `nohup "${BIN_PATH}" --mode preview --module-dir "${MODULE_DIR}" </dev/null >>"${LOG_PATH}" 2>&1 &`,
-      2500
-    );
   }
 
   async function copyFeedbackReport() {
@@ -589,17 +860,8 @@
       }),
     ];
     const text = lines.join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
-    showToast(t("toast_copied"));
+    const ok = await copyTextToClipboard(text);
+    showToast(t(ok ? "toast_copied" : "toast_copy_err"));
   }
 
   function applyStaticTranslations() {
@@ -611,6 +873,7 @@
       el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
     });
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+    if (UI.buildVerify) UI.buildVerify.renderBanner();
     refreshDynamicValueLabels();
     sim.sync();
     if (state.currentReport) renderCompatReport(state.currentReport);
@@ -659,6 +922,13 @@
       });
     });
 
+    const desiredMonetSeedForConfig = () => {
+      if (state.uiPrefs.seedSource && state.uiPrefs.seedSource !== "monet") {
+        return theme.normalizeHexColor(state.uiPrefs.seedSource) || "";
+      }
+      return "";
+    };
+
     document.querySelectorAll(".seed-dot").forEach((dot) => {
       dot.addEventListener("click", () => {
         const prevSnapshot = {
@@ -667,9 +937,11 @@
         };
         state.uiPrefs.seedSource = dot.dataset.seed;
         saveUiPrefs();
+        if (state.config.theme === "monet") {
+          state.config.monet_seed = desiredMonetSeedForConfig();
+        }
         theme.applyMd3DynamicTheme();
         if (state.config.theme === "monet") {
-          state.config.monet_seed = theme.resolveCanvasMonetSeedHex();
           refreshTomlPreview();
           syncDirtyAndUndo(prevSnapshot, "seed:monet", false);
         }
@@ -677,6 +949,7 @@
     });
 
     const picker = document.getElementById("customSeedPicker");
+    syncCustomSeedPicker();
     picker.addEventListener("input", () => {
       const prevSnapshot = {
         config: cloneConfig(state.config),
@@ -684,9 +957,11 @@
       };
       state.uiPrefs.seedSource = picker.value;
       saveUiPrefs();
+      if (state.config.theme === "monet") {
+        state.config.monet_seed = desiredMonetSeedForConfig();
+      }
       theme.applyMd3DynamicTheme();
       if (state.config.theme === "monet") {
-        state.config.monet_seed = theme.resolveCanvasMonetSeedHex();
         refreshTomlPreview();
         syncDirtyAndUndo(prevSnapshot, "seed:monet", true);
       }
@@ -711,7 +986,7 @@
         };
         state.config.theme = btn.dataset.theme;
         state.config.monet_seed =
-          state.config.theme === "monet" ? theme.resolveCanvasMonetSeedHex() : "";
+          state.config.theme === "monet" ? desiredMonetSeedForConfig() : "";
         sim.sync();
         refreshTomlPreview();
         syncDirtyAndUndo(prevSnapshot, "theme", false);
@@ -737,6 +1012,7 @@
     document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
     document.getElementById("btnTopPreview").addEventListener("click", triggerLivePreview);
     document.getElementById("btnRescanCompat").addEventListener("click", async () => {
+      if (activeProbeCount > 0) return;
       showToast(t("toast_rescan"));
       sim.probeLockscreenWallpaper();
       await loadProbeAndConfig(state.isDirty);
@@ -799,11 +1075,22 @@
       }
       /* @DEMO_END */
 
-      while (!state.isNativeBridge) {
+      const MAX_BRIDGE_WAIT_ATTEMPTS = 25;
+      for (let i = 0; i < MAX_BRIDGE_WAIT_ATTEMPTS && !state.isNativeBridge; i += 1) {
         await sleepMs(400);
         state.isNativeBridge = detectNativeBridge();
       }
+      if (!state.isNativeBridge) {
+        recordDiagEvent("native bridge not detected after max wait; stopping startup retries");
+        nav.revealStartupTimeoutPanel();
+        return;
+      }
       nav.setupEdgeToEdgeInsets();
+    }
+
+    if (UI.buildVerify) {
+      UI.buildVerify.evaluateInitialSync();
+      UI.buildVerify.verifyLiveAndRefresh();
     }
 
     state.hostMonetTokens = await theme.tryInjectKernelSuMonetCss();
@@ -813,7 +1100,12 @@
     theme.applyMd3DynamicTheme();
     sim.probeLockscreenWallpaper();
 
-    while (!state.startupDiag.ready) {
+    const MAX_STARTUP_PROBE_ATTEMPTS = 12;
+    for (
+      let attempt = 0;
+      attempt < MAX_STARTUP_PROBE_ATTEMPTS && !state.startupDiag.ready;
+      attempt += 1
+    ) {
       const ok = await loadProbeAndConfig(false, { silentError: true });
       if (ok) {
         state.startupDiag.ready = true;
@@ -821,7 +1113,13 @@
         nav.dismissStartupOverlay();
         return;
       }
-      await sleepMs(1200);
+      if (attempt + 1 < MAX_STARTUP_PROBE_ATTEMPTS) {
+        await sleepMs(1200);
+      }
+    }
+    if (!state.startupDiag.ready) {
+      recordDiagEvent(`startup probe stopped after ${MAX_STARTUP_PROBE_ATTEMPTS} attempts`);
+      nav.revealStartupTimeoutPanel();
     }
   }
 
@@ -832,6 +1130,7 @@
 
     bindUi();
     applyStaticTranslations();
+    if (UI.buildVerify) UI.buildVerify.evaluateInitialSync();
     populateControlsFromConfig(DEFAULT_CONFIG);
     commitSavedBaseline();
     theme.applyMd3DynamicTheme();

@@ -48,7 +48,7 @@ pub use self::{
 use crate::{
     boot_model::{
         BootState, FailureKind, MilestoneRow, RowStatus, TreeNode, TreeRow, UnitKind,
-        boot_origin::BootOrigin, flatten_forest,
+        boot_origin::BootOrigin,
     },
     screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
 };
@@ -122,21 +122,9 @@ impl BootView<'_> {
         reason = "a run's start and finish are separate systemd timestamps; a reordered pair \
                   counts as an instant run instead of crashing the boot screen"
     )]
-    fn timeline<'a>(&'a self, rows: &'a [TreeRow]) -> Timeline<'a> {
-        let mut running: Vec<RunningRun> = rows
-            .iter()
-            .filter(|row| row.kind != UnitKind::Target)
-            .filter_map(|row| match row.status {
-                RowStatus::Running {
-                    queued_at, since, ..
-                } => Some(RunningRun {
-                    label: &row.label,
-                    queued_at,
-                    since,
-                }),
-                _ => None,
-            })
-            .collect();
+    fn timeline<'a>(&'a self, forest: &'a [TreeNode]) -> Timeline<'a> {
+        let mut running = Vec::new();
+        collect_running_runs(forest, &mut running);
         running.sort_by_key(|run| run.since);
         Timeline {
             origin: self.state.origin,
@@ -174,8 +162,7 @@ impl Widget for BootView<'_> {
     )]
     fn render(self, area: Rect, buf: &mut Buffer) {
         let forest = &self.projection.forest;
-        let all_rows = flatten_forest(forest.clone());
-        let pending_count = all_rows.len();
+        let pending_count = count_forest_nodes(forest);
         let header = Header {
             origin: self.origin,
             total: if self.state.finished_stages.is_empty() {
@@ -192,8 +179,6 @@ impl Widget for BootView<'_> {
             colors: &self.colors.stages,
             glyphs: self.glyphs,
         };
-        let timeline = self.timeline(&all_rows);
-        let failure_panel = failures_with_own_cause(self.state, &self.colors, self.glyphs);
         let footer = Footer {
             tally: self.state.tally(),
             colors: &self.colors.footer,
@@ -205,18 +190,16 @@ impl Widget for BootView<'_> {
             Fill(1),
             Length(RULED_ROW_HEIGHT),
         ]));
+        let failure_panel = (self.panels.show_failures && !self.state.failed.is_empty())
+            .then(|| failures_with_own_cause(self.state, &self.colors, self.glyphs));
+        let timeline = (self.panels.show_timeline
+            && matches!(timeline_room(body_area), TimelineRoom::Fits))
+        .then(|| self.timeline(forest));
         let heights = Heights::share(
             body_area.height,
             UnitTree::height_of(pending_count, 0),
-            if self.panels.show_failures {
-                failure_panel.height()
-            } else {
-                0
-            },
-            match (self.panels.show_timeline, timeline_room(body_area)) {
-                (true, TimelineRoom::Fits) => timeline.height(),
-                (false, _) | (_, TimelineRoom::TooNarrow) => 0,
-            },
+            failure_panel.as_ref().map_or(0, FailurePanel::height),
+            timeline.as_ref().map_or(0, Timeline::height),
         );
         #[expect(
             clippy::disallowed_methods,
@@ -246,10 +229,14 @@ impl Widget for BootView<'_> {
         header.render(header_area, buf);
         stages.render(stage_area, buf);
         tree.render(tree_area, buf);
-        if heights.failures > 0 {
+        if heights.failures > 0
+            && let Some(failure_panel) = failure_panel
+        {
             failure_panel.render(failure_area, buf);
         }
-        if heights.timeline > 0 {
+        if heights.timeline > 0
+            && let Some(timeline) = timeline
+        {
             timeline.render(timeline_area, buf);
         }
         footer.render(footer_area, buf);
@@ -330,6 +317,30 @@ fn rule(color: Color, corner: &'static str, title: Line<'static>) -> Block<'stat
         .title(Line::from(titled))
 }
 
+fn count_forest_nodes(forest: &[TreeNode]) -> usize {
+    forest
+        .iter()
+        .map(|node| 1 + count_forest_nodes(&node.children))
+        .sum()
+}
+
+fn collect_running_runs<'a>(forest: &'a [TreeNode], out: &mut Vec<RunningRun<'a>>) {
+    forest.iter().for_each(|node| {
+        if node.row.kind != UnitKind::Target
+            && let RowStatus::Running {
+                queued_at, since, ..
+            } = node.row.status
+        {
+            out.push(RunningRun {
+                label: &node.row.label,
+                queued_at,
+                since,
+            });
+        }
+        collect_running_runs(&node.children, out);
+    });
+}
+
 fn shown_units(rows: &[TreeRow]) -> usize {
     rows.iter().map(|row| 1 + row.chain.len()).sum()
 }
@@ -338,11 +349,14 @@ fn fit_width(text: &str, room: usize, ellipsis: &str) -> String {
     if text.width() <= room {
         return text.to_owned();
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a column narrower than the ellipsis keeps no characters before it"
-    )]
-    let (kept, _) = text.unicode_truncate(room.saturating_sub(ellipsis.width()));
+    if room == 0 {
+        return String::new();
+    }
+    let ellipsis_width = ellipsis.width();
+    if room < ellipsis_width {
+        return ellipsis.unicode_truncate(room).0.to_owned();
+    }
+    let (kept, _) = text.unicode_truncate(room - ellipsis_width);
     format!("{kept}{ellipsis}")
 }
 
@@ -386,5 +400,18 @@ mod tests {
             (heights.tree, heights.failures, heights.timeline),
             (5, 0, 0)
         );
+    }
+
+    #[test]
+    fn fit_width_never_exceeds_room_on_zero_or_narrow_columns() {
+        assert_eq!(fit_width("systemd-udevd", 0, "…"), "");
+        assert_eq!(fit_width("systemd-udevd", 0, "..."), "");
+        assert_eq!(fit_width("systemd-udevd", 1, "..."), ".");
+        assert_eq!(fit_width("systemd-udevd", 2, "..."), "..");
+        assert_eq!(fit_width("systemd-udevd", 3, "..."), "...");
+        assert_eq!(fit_width("systemd-udevd", 1, "…"), "…");
+        assert_eq!(fit_width("中文测试", 3, "…"), "中…");
+        assert_eq!(fit_width("中文测试", 2, "…"), "…");
+        assert_eq!(fit_width("ok", 2, "..."), "ok");
     }
 }

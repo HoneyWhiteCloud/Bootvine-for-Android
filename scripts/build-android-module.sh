@@ -6,13 +6,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
+VERSION="$(awk -F= '/^version=/{sub(/\r$/, "", $2); gsub(/[[:space:]]/, "", $2); print $2; exit}' packaging/ksu-module/module.prop)"
 if [ -z "$VERSION" ]; then
   echo "Missing module version" >&2
   exit 1
 fi
-VERSION_CODE="$(grep -E '^versionCode=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
-if ! printf '%s' "$VERSION_CODE" | grep -Eq '^[0-9]+$'; then
+VERSION_CODE="$(awk -F= '/^versionCode=/{sub(/\r$/, "", $2); gsub(/[[:space:]]/, "", $2); print $2; exit}' packaging/ksu-module/module.prop)"
+if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
   echo "Invalid module versionCode" >&2
   exit 1
 fi
@@ -47,32 +47,39 @@ SYSROOT="$NDK_LLVM/sysroot"
 if [ -x "$NDK_LLVM/bin/clang" ]; then
   CLANG_BIN="$NDK_LLVM/bin/clang"
 else
-  CLANG_BIN="${CLANG_BIN:-$(find "$HOME/kernel-build" -maxdepth 4 -path '*/clang*/bin/clang' -type f 2>/dev/null | head -n 1)}"
+  CLANG_BIN="${CLANG_BIN:-$(find "$HOME/kernel-build" -maxdepth 4 -path '*/clang*/bin/clang' -type f 2>/dev/null | awk 'NR==1{print}')}"
 fi
 if [ -z "$CLANG_BIN" ] || [ ! -x "$CLANG_BIN" ]; then
   echo "error: host Linux clang binary not found; set CLANG_BIN or install Linux NDK" >&2
   exit 1
 fi
 CLANG_DIR="$(dirname "$CLANG_BIN")"
-CLANG_RES_LINUX="$(find "$NDK_LLVM/lib/clang" -maxdepth 3 -type d -name 'linux' | head -n 1)"
+CLANG_RES_LINUX="$(find "$NDK_LLVM/lib/clang" -maxdepth 3 -type d -name 'linux' 2>/dev/null | awk 'NR==1{print}')"
+if [ -z "$CLANG_RES_LINUX" ] || [ ! -d "$CLANG_RES_LINUX" ]; then
+  echo "error: NDK clang linux resource directory not found under $NDK_LLVM/lib/clang" >&2
+  exit 1
+fi
 
 WRAP_DIR="$(mktemp -d /tmp/bootvine-android-linker.XXXXXX)"
 STAGE_BASE="$(mktemp -d /tmp/bootvine-module-base.XXXXXX)"
-trap 'rm -rf "$WRAP_DIR" "$STAGE_BASE"' EXIT
+PKG_WORK_ROOT="$(mktemp -d /tmp/bootvine-pkg-work.XXXXXX)"
+trap 'rm -rf "$WRAP_DIR" "$STAGE_BASE" "$PKG_WORK_ROOT"' EXIT
 
 printf 'INPUT(-lunwind)\n' > "$WRAP_DIR/libgcc.a"
 INSTALLED_TARGETS="$(rustup target list --installed 2>/dev/null || true)"
 
 resolve_target_api() {
   local sysroot_subdir="$1"
-  local api=29
-  if [ ! -d "$SYSROOT/usr/lib/$sysroot_subdir/$api" ]; then
-    for candidate_api in 30 31 33 34 35; do
-      if [ -d "$SYSROOT/usr/lib/$sysroot_subdir/$candidate_api" ]; then
-        api="$candidate_api"
-        break
-      fi
-    done
+  local api=""
+  for candidate_api in 29 30 31 32 33 34 35 36 37; do
+    if [ -d "$SYSROOT/usr/lib/$sysroot_subdir/$candidate_api" ]; then
+      api="$candidate_api"
+      break
+    fi
+  done
+  if [ -z "$api" ] || [ "$api" -lt 29 ]; then
+    echo "error: no Android NDK sysroot API >= 29 found under $SYSROOT/usr/lib/$sysroot_subdir" >&2
+    return 1
   fi
   echo "$api"
 }
@@ -109,11 +116,23 @@ exec "$CLANG_BIN" \\
 EOF
   chmod +x "$wrapper_bin"
 
-  if printf '%s\n' "$INSTALLED_TARGETS" | grep -qx "$rust_target"; then
-    env "${cargo_linker_var}=${wrapper_bin}" \
+  local build_rustflags="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${REPO_ROOT}=/bootvine"
+  if [ -n "${CARGO_HOME:-}" ]; then
+    build_rustflags="${build_rustflags} --remap-path-prefix=${CARGO_HOME}=/cargo"
+  elif [ -d "$HOME/.cargo" ]; then
+    build_rustflags="${build_rustflags} --remap-path-prefix=$HOME/.cargo=/cargo"
+  fi
+  if [ -n "${RUSTUP_HOME:-}" ]; then
+    build_rustflags="${build_rustflags} --remap-path-prefix=${RUSTUP_HOME}=/rustup"
+  elif [ -d "$HOME/.rustup" ]; then
+    build_rustflags="${build_rustflags} --remap-path-prefix=$HOME/.rustup=/rustup"
+  fi
+
+  if grep -qx "$rust_target" <<< "$INSTALLED_TARGETS"; then
+    env "${cargo_linker_var}=${wrapper_bin}" RUSTFLAGS="$build_rustflags" \
       cargo build --release -p bootvine-android --target "$rust_target"
   else
-    env "${cargo_linker_var}=${wrapper_bin}" \
+    env "${cargo_linker_var}=${wrapper_bin}" RUSTFLAGS="$build_rustflags" \
       cargo build --release -Z build-std=std,panic_abort -p bootvine-android --target "$rust_target"
   fi
 
@@ -158,13 +177,26 @@ fi
 if [ ! -s "packaging/ksu-module/fonts/bootvine-mono.ttf" ]; then
   SKIP_SURFACE_HOST_BUILD=1 bash "$SCRIPT_DIR/prepare-ci-assets.sh"
 fi
-if [ ! -s "target/surface-host/bootvine-surface.jar" ]; then
+SURFACE_JAR="$REPO_ROOT/target/surface-host/bootvine-surface.jar"
+SURFACE_SRC="$REPO_ROOT/android-surface-host/src/bootvine/SurfaceHost.java"
+if [ ! -s "$SURFACE_JAR" ] || [ "$SURFACE_SRC" -nt "$SURFACE_JAR" ]; then
   ANDROID_SDK_ROOT="$SDK_ROOT" bash "$SCRIPT_DIR/prepare-ci-assets.sh"
 fi
 
 cp target/surface-host/bootvine-surface.jar "$STAGE_BASE/bin/bootvine-surface.jar"
 cp packaging/ksu-module/fonts/bootvine-mono.ttf "$STAGE_BASE/fonts/bootvine-mono.ttf"
-chmod 0755 "$STAGE_BASE/post-fs-data.sh" "$STAGE_BASE/action.sh" "$STAGE_BASE/customize.sh"
+python3 "$SCRIPT_DIR/generate-build-info.py" \
+  --stage-dir "$STAGE_BASE" \
+  --repo-root "$REPO_ROOT" \
+  --bin "$CARGO_TARGET_DIR/aarch64-linux-android/release/bootvine-android" \
+  --bin "$CARGO_TARGET_DIR/armv7-linux-androideabi/release/bootvine-android" \
+  --bin "$CARGO_TARGET_DIR/x86_64-linux-android/release/bootvine-android" \
+  --bin "$CARGO_TARGET_DIR/i686-linux-android/release/bootvine-android"
+chmod 0755 \
+  "$STAGE_BASE/post-fs-data.sh" \
+  "$STAGE_BASE/action.sh" \
+  "$STAGE_BASE/customize.sh" \
+  "$STAGE_BASE/META-INF/com/google/android/update-binary"
 
 mkdir -p "$REPO_ROOT/dist"
 
@@ -173,7 +205,7 @@ package_single_abi() {
   local ksu_arch="$2"
   local rust_target="$3"
   local pkg_stage
-  pkg_stage="$(mktemp -d "/tmp/bootvine-pkg-${abi_suffix}.XXXXXX")"
+  pkg_stage="$(mktemp -d "$PKG_WORK_ROOT/pkg-${abi_suffix}.XXXXXX")"
 
   cp -a "$STAGE_BASE/." "$pkg_stage/"
   cp "$CARGO_TARGET_DIR/$rust_target/release/bootvine-android" "$pkg_stage/bin/bootvine-android"
@@ -192,7 +224,7 @@ package_single_abi() {
 
 package_universal() {
   local pkg_stage
-  pkg_stage="$(mktemp -d /tmp/bootvine-pkg-universal.XXXXXX)"
+  pkg_stage="$(mktemp -d "$PKG_WORK_ROOT/pkg-universal.XXXXXX")"
   cp -a "$STAGE_BASE/." "$pkg_stage/"
 
   mkdir -p "$pkg_stage/bin/arm64" "$pkg_stage/bin/arm" "$pkg_stage/bin/x64" "$pkg_stage/bin/x86"

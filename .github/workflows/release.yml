@@ -48,7 +48,7 @@ jobs:
           ref: ${{ (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.tag) || '' }}
           fetch-depth: 0
 
-      - name: Resolve release mode, compute versionCode & sync module/Cargo versions
+      - name: Resolve release mode, compute versionCode & sync module/WebUI versions
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -117,7 +117,6 @@ jobs:
                       raise SystemExit(f"Computed versionCode {version_code} must be positive")
 
               module_version = raw_tag
-              cargo_version = raw_tag[1:]  # strip leading 'v'
 
               # 1. Sync packaging/ksu-module/module.prop
               prop_text = re.sub(r"(?m)^version=.*$", f"version={module_version}", prop_text)
@@ -125,6 +124,9 @@ jobs:
               prop_path.write_text(prop_text, encoding="utf-8", newline="\n")
 
               # 2. Sync packaging/ksu-module/webroot/index.html version badge
+              #    (bootvine-android reads module_version dynamically from module.prop at
+              #    runtime so WebUI-only tag bumps keep deterministic ELF SHA-256 hashes
+              #    for zero-reboot hot upgrades.)
               html_path = pathlib.Path("packaging/ksu-module/webroot/index.html")
               html_text = html_path.read_text(encoding="utf-8")
               html_text, html_count = re.subn(
@@ -136,19 +138,6 @@ jobs:
               if html_count != 1:
                   raise SystemExit("Failed to update moduleVersionPill in packaging/ksu-module/webroot/index.html")
               html_path.write_text(html_text, encoding="utf-8", newline="\n")
-
-              # 3. Sync bootvine-android/Cargo.toml package version
-              cargo_path = pathlib.Path("bootvine-android/Cargo.toml")
-              cargo_text = cargo_path.read_text(encoding="utf-8")
-              cargo_text, count = re.subn(
-                  r'(?m)^version\s*=\s*"[^"]+"',
-                  f'version = "{cargo_version}"',
-                  cargo_text,
-                  count=1,
-              )
-              if count != 1:
-                  raise SystemExit("Failed to update version in bootvine-android/Cargo.toml")
-              cargo_path.write_text(cargo_text, encoding="utf-8", newline="\n")
           else:
               # Tagless dry-run precheck: read current version & versionCode from module.prop
               vm = re.search(r"(?m)^version=(.+)$", prop_text)
@@ -176,7 +165,7 @@ jobs:
           PY
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
@@ -202,7 +191,7 @@ jobs:
           fi
           echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Install Rust Android targets & sync Cargo.lock
+      - name: Install Rust Android targets
         run: |
           rustup show active-toolchain
           rustup target add \
@@ -210,15 +199,14 @@ jobs:
             armv7-linux-androideabi \
             x86_64-linux-android \
             i686-linux-android
-          cargo update -p bootvine-android
 
       - name: Cache Cargo release artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "android-release"
 
       - name: Cache Nerd Font asset
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/bootvine-fonts
           key: nerd-font-jetbrainsmono-${{ env.NERD_FONTS_VERSION }}
@@ -227,6 +215,10 @@ jobs:
         run: bash ./scripts/prepare-ci-assets.sh
 
       - name: Build multi-ABI universal module ZIP
+        env:
+          BOOTVINE_BUILD_CHANNEL: ${{ (steps.meta.outputs.dry_run == 'true' || steps.meta.outputs.is_prerelease == 'true') && 'prerelease' || 'release' }}
+          BOOTVINE_BUILD_SIGN_KEY: ${{ secrets.BOOTVINE_BUILD_SIGN_KEY }}
+          BOOTVINE_REQUIRE_SIGNATURE: ${{ steps.meta.outputs.dry_run == 'false' && '1' || '0' }}
         run: bash ./scripts/build-android-module.sh
 
       - name: Verify stripped ELF binaries & compose release notes (annotated tag -> CHANGELOG -> git log)
@@ -238,10 +230,11 @@ jobs:
         run: |
           for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
             bin_path="target/$target/release/bootvine-android"
-            file "$bin_path" | grep -q "stripped" || {
-              echo "::error::Packaged binary $bin_path is not stripped!"
+            file_desc="$(file "$bin_path")"
+            if printf '%s\n' "$file_desc" | grep -q "not stripped" || ! printf '%s\n' "$file_desc" | grep -Eq '(^|, )stripped($|,)'; then
+              echo "::error::Packaged binary $bin_path is not stripped! ($file_desc)"
               exit 1
-            }
+            fi
           done
 
           python3 - <<'PY'
@@ -326,11 +319,41 @@ jobs:
           elif changelog_notes:
               notes = changelog_notes
           else:
-              tags = subprocess.check_output(
-                  ["git", "tag", "--sort=-creatordate"], text=True
-              ).splitlines()
-              prev_tag = next((t for t in tags if t.strip() and t.strip() != lookup_ver), "")
-              rev_range = f"{prev_tag}..{lookup_ver}" if (prev_tag and tag) else "HEAD~5..HEAD"
+              tag_exists = bool(
+                  tag
+                  and subprocess.run(
+                      ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  ).returncode == 0
+              )
+              target_ref = tag if tag_exists else "HEAD"
+              prev_tag = ""
+              desc_proc = subprocess.run(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{target_ref}^"],
+                  text=True,
+                  capture_output=True,
+              )
+              if desc_proc.returncode == 0:
+                  cand = desc_proc.stdout.strip()
+                  if cand and cand != lookup_ver:
+                      prev_tag = cand
+              if not prev_tag:
+                  merged_tags = subprocess.run(
+                      ["git", "tag", "--merged", target_ref, "--sort=-creatordate"],
+                      text=True,
+                      capture_output=True,
+                  ).stdout.splitlines()
+                  prev_tag = next((t.strip() for t in merged_tags if t.strip() and t.strip() != lookup_ver), "")
+              if prev_tag:
+                  rev_range = f"{prev_tag}..{target_ref}"
+              else:
+                  has_five = subprocess.run(
+                      ["git", "rev-parse", "--verify", "--quiet", f"{target_ref}~5"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  ).returncode == 0
+                  rev_range = f"{target_ref}~5..{target_ref}" if has_five else target_ref
               proc = subprocess.run(
                   ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s (%h)"],
                   text=True,
