@@ -279,6 +279,24 @@ REPORT_TMP="$MODPATH/compat-report.json.tmp"
 if "$MODPATH/bin/bootvine-android" --mode probe-json --module-dir "$MODPATH" > "$REPORT_TMP" &&
    [ -s "$REPORT_TMP" ] && mv -f "$REPORT_TMP" "$MODPATH/compat-report.json"; then
   set_perm "$MODPATH/compat-report.json" 0 0 0644
+  BUILD_PROV_STATUS="$(sed -n 's/.*"build_status":[[:space:]]*"\([a-z_]*\)".*/\1/p' "$MODPATH/compat-report.json" 2>/dev/null | awk 'NR==1{print}')"
+  case "$BUILD_PROV_STATUS" in
+    release)
+      ui_print "$(msg '- 构建签名校验: 官方正式版 (RSA-2048 已验证)' '- 建置簽章校驗: 官方正式版 (RSA-2048 已驗證)' '- Build signature: Official Stable Release (RSA-2048 verified)')"
+      ;;
+    prerelease)
+      ui_print "$(msg '- 构建签名校验: 官方预发布测试版 (Pre-release · 非正式稳定版)' '- 建置簽章校驗: 官方預發布測試版 (Pre-release · 非正式穩定版)' '- Build signature: Official Pre-release (non-stable channel)')"
+      ;;
+    ci)
+      ui_print "$(msg '- 构建签名校验: 官方 CI 自动构建测试版 (非正式稳定版)' '- 建置簽章校驗: 官方 CI 自動建置測試版 (非正式穩定版)' '- Build signature: Official CI Snapshot (non-stable build)')"
+      ;;
+    ci_unsigned)
+      ui_print "$(msg '- 构建签名校验: CI 测试构建 (非官方构建签名 · 非正式稳定版)' '- 建置簽章校驗: CI 測試建置 (非官方建置簽章 · 非正式穩定版)' '- Build signature: CI Snapshot (unofficial build signature)')"
+      ;;
+    *)
+      ui_print "$(msg '- 构建签名校验: 本地自编译构建 (非官方构建签名)' '- 建置簽章校驗: 本機自編譯建置 (非官方建置簽章)' '- Build signature: Local self-compiled (unofficial build signature)')"
+      ;;
+  esac
 else
   rm -f "$REPORT_TMP"
   ui_print "$(msg '! 未能保存兼容性报告' '! 未能儲存相容性報告' '! Could not save compatibility report')"

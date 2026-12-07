@@ -12,6 +12,7 @@ use crate::{
         decode_utf8_lines, extract_boot_origin, has_kernel_timestamp, parse_boottime_properties,
         read_system_build_prop_sdk, supplement_props_from_partitions,
     },
+    build_provenance::verify_module_provenance,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,6 +125,11 @@ pub struct FeatureCheck {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemMetadata {
     pub module_version: String,
+    pub build_channel: String,
+    pub build_commit: String,
+    pub build_official_sig: bool,
+    pub build_integrity_ok: bool,
+    pub build_status: String,
     pub detected_lang: String,
     pub arch: String,
     pub sdk_int: u32,
@@ -1284,11 +1290,17 @@ pub fn probe_live_compatibility_with_lang(
     };
     let (hardware_tier, hardware_summary, effective_tier, effective_summary) =
         evaluate_tiers_localized(lang, core, probes, config);
+    let prov = verify_module_provenance(module_dir);
 
     CompatReport {
         lang,
         meta: SystemMetadata {
             module_version: read_module_version(module_dir),
+            build_channel: prov.channel,
+            build_commit: prov.commit,
+            build_official_sig: prov.official_signature_valid,
+            build_integrity_ok: prov.live_integrity_ok,
+            build_status: prov.status.as_str().to_owned(),
             detected_lang: lang.code().to_owned(),
             arch,
             sdk_int,
@@ -1450,11 +1462,35 @@ fn write_json_meta_and_checks(out: &mut String, report: &CompatReport) {
     } else {
         m.module_version.as_str()
     };
+    let build_channel = if m.build_channel.is_empty() {
+        "local"
+    } else {
+        m.build_channel.as_str()
+    };
+    let build_commit = if m.build_commit.is_empty() {
+        "unknown"
+    } else {
+        m.build_commit.as_str()
+    };
+    let build_status = if m.build_status.is_empty() {
+        "local"
+    } else {
+        m.build_status.as_str()
+    };
     out.push_str("  \"meta\": {\n");
     let _ = writeln!(
         out,
         "    \"module_version\": \"{}\",",
         json_escape(module_ver)
+    );
+    let _ = writeln!(
+        out,
+        "    \"build_channel\": \"{}\", \"build_commit\": \"{}\", \"build_official_sig\": {}, \"build_integrity_ok\": {}, \"build_status\": \"{}\",",
+        json_escape(build_channel),
+        json_escape(build_commit),
+        m.build_official_sig,
+        m.build_integrity_ok,
+        json_escape(build_status)
     );
     let _ = writeln!(
         out,

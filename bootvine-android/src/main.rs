@@ -32,6 +32,7 @@ use bootvine_android::{
         supplement_props_from_partitions,
     },
     boot_report::{CaptureMode, Snapshot, TimeSource, format_snapshot_json},
+    build_provenance::verify_module_provenance,
     compat_probe::{
         BootvineTier, UiLang, format_human_report, format_json_report,
         probe_live_compatibility_with_lang,
@@ -1897,6 +1898,15 @@ fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
             "exiting before boot completion; skipping /dev/bootvine-report.json persistence",
         );
     }
+    let prov = verify_module_provenance(module_dir);
+    log_live_milestone(&format!(
+        "build provenance: status={}, channel={}, commit={}, official_sig={}, integrity={}",
+        prov.status.as_str(),
+        prov.channel,
+        prov.commit,
+        prov.official_signature_valid,
+        prov.live_integrity_ok
+    ));
     log_live_milestone("live mode finished cleanly");
 }
 

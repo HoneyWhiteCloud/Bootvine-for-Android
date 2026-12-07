@@ -1,0 +1,959 @@
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    env,
+    fmt::Write as _,
+    fs::{self, File},
+    io::{self, Read},
+    path::Path,
+    str::from_utf8,
+};
+
+const OFFICIAL_PUBLIC_MODULUS_HEX: &str = concat!(
+    "ee0474db019ba14c429b460581bb353fe49c2b9697d231a7122a7506eb560ff5",
+    "bda56ea31411ab944fa93a50f7033d2f28a13e21394ab0e6ad3e9a9012c75dd0",
+    "0d984867fd517f42098bdd11382acd240c70f1a14ee8fde23bed398168a04d42",
+    "170f2f31e7797e476d193eff17a22aad4d64b2cdd90235f79133f6b73d9fc64e",
+    "870a335d1dd21fdc3815b86173b0573e8676a2833fdfa362fe886e7d1167114c",
+    "db194c82f199667e62f72a1bf8b23f9e643459c0b397cb64d960d4b99181c74b",
+    "3ec8a17e3d049c79b3619c2c97af182036af4e717ea4ab875585d1c5228a300d",
+    "f614fafff79d1b8e38f9c093496df847621d8a527296fae1bd6503c4237d6bed",
+);
+
+const RSA_BLOCK_BYTES: usize = 256;
+const RSA_LIMBS: usize = 32;
+
+// RFC 8017 Section 9.2 ASN.1 DER DigestInfo prefix for SHA-256 (19 bytes)
+const SHA256_DER_PREFIX: [u8; 19] = [
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+];
+
+const REQUIRED_MANIFEST_FILES: &[&str] = &[
+    "action.sh",
+    "bin/bootvine-surface.jar",
+    "fonts/bootvine-mono.ttf",
+    "module.prop",
+    "post-fs-data.sh",
+    "webroot/app.js",
+    "webroot/i18n.js",
+    "webroot/index.html",
+    "webroot/js/bridge.js",
+    "webroot/js/build-verify.js",
+    "webroot/js/navigation.js",
+    "webroot/styles.css",
+];
+
+const SHA256_K: [u32; 64] = [
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildStatus {
+    Release,
+    Prerelease,
+    Ci,
+    CiUnsigned,
+    #[default]
+    Local,
+}
+
+impl BuildStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Prerelease => "prerelease",
+            Self::Ci => "ci",
+            Self::CiUnsigned => "ci_unsigned",
+            Self::Local => "local",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildProvenance {
+    pub channel: String,
+    pub commit: String,
+    pub official_signature_valid: bool,
+    pub live_integrity_ok: bool,
+    pub status: BuildStatus,
+}
+
+impl Default for BuildProvenance {
+    fn default() -> Self {
+        Self {
+            channel: "local".to_owned(),
+            commit: "unknown".to_owned(),
+            official_signature_valid: false,
+            live_integrity_ok: false,
+            status: BuildStatus::Local,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParsedBuildInfo {
+    schema: u64,
+    channel: String,
+    version: String,
+    version_code: u64,
+    commit: String,
+    bins: Vec<String>,
+    files: BTreeMap<String, String>,
+    signature: String,
+}
+
+struct Sha256Hasher {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256Hasher {
+    const fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "FIPS 180-4 SHA-256 compression is defined by 32-bit modular addition modulo 2^32"
+    )]
+    fn compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut sched = [0u32; 64];
+        for (idx, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            sched[idx] = u32::from_be_bytes(*chunk);
+        }
+        for idx in 16..64 {
+            let s0 = sched[idx - 15].rotate_right(7)
+                ^ sched[idx - 15].rotate_right(18)
+                ^ (sched[idx - 15] >> 3);
+            let s1 = sched[idx - 2].rotate_right(17)
+                ^ sched[idx - 2].rotate_right(19)
+                ^ (sched[idx - 2] >> 10);
+            sched[idx] = sched[idx - 16]
+                .wrapping_add(s0)
+                .wrapping_add(sched[idx - 7])
+                .wrapping_add(s1);
+        }
+
+        let [
+            mut reg_a,
+            mut reg_b,
+            mut reg_c,
+            mut reg_d,
+            mut reg_e,
+            mut reg_f,
+            mut reg_g,
+            mut reg_h,
+        ] = *state;
+        for idx in 0..64 {
+            let sum1 = reg_e.rotate_right(6) ^ reg_e.rotate_right(11) ^ reg_e.rotate_right(25);
+            let choose = (reg_e & reg_f) ^ ((!reg_e) & reg_g);
+            let temp1 = reg_h
+                .wrapping_add(sum1)
+                .wrapping_add(choose)
+                .wrapping_add(SHA256_K[idx])
+                .wrapping_add(sched[idx]);
+            let sum0 = reg_a.rotate_right(2) ^ reg_a.rotate_right(13) ^ reg_a.rotate_right(22);
+            let majority = (reg_a & reg_b) ^ (reg_a & reg_c) ^ (reg_b & reg_c);
+            let temp2 = sum0.wrapping_add(majority);
+
+            reg_h = reg_g;
+            reg_g = reg_f;
+            reg_f = reg_e;
+            reg_e = reg_d.wrapping_add(temp1);
+            reg_d = reg_c;
+            reg_c = reg_b;
+            reg_b = reg_a;
+            reg_a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(reg_a);
+        state[1] = state[1].wrapping_add(reg_b);
+        state[2] = state[2].wrapping_add(reg_c);
+        state[3] = state[3].wrapping_add(reg_d);
+        state[4] = state[4].wrapping_add(reg_e);
+        state[5] = state[5].wrapping_add(reg_f);
+        state[6] = state[6].wrapping_add(reg_g);
+        state[7] = state[7].wrapping_add(reg_h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        let added = u64::try_from(data.len()).expect("chunk length fits in u64");
+        self.total_bytes = self
+            .total_bytes
+            .checked_add(added)
+            .expect("SHA-256 input smaller than 2^64 bytes");
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                Self::compress_block(&mut self.state, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        let (full_blocks, rem) = data.as_chunks::<64>();
+        for block in full_blocks {
+            Self::compress_block(&mut self.state, block);
+        }
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self
+            .total_bytes
+            .checked_mul(8)
+            .expect("SHA-256 message bit length fits in u64");
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            Self::compress_block(&mut self.state, &self.buf);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress_block(&mut self.state, &self.buf);
+
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+#[must_use]
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+fn sha256_regular_file_hex(path: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(encode_hex_lower(&hasher.finalize()))
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn parse_lower_hex_2048(hex: &str) -> Option<[u64; RSA_LIMBS]> {
+    if hex.len() != RSA_BLOCK_BYTES * 2 {
+        return None;
+    }
+    let raw_hex = hex.as_bytes();
+    let mut bytes = [0u8; RSA_BLOCK_BYTES];
+    for i in 0..RSA_BLOCK_BYTES {
+        let hi = hex_nibble(raw_hex[i * 2])?;
+        let lo = hex_nibble(raw_hex[i * 2 + 1])?;
+        bytes[i] = (hi << 4) | lo;
+    }
+    // Convert big-endian 256 bytes into little-endian [u64; 32] limbs
+    let mut limbs = [0u64; RSA_LIMBS];
+    for (limb_idx, slot) in limbs.iter_mut().enumerate() {
+        let byte_end = RSA_BLOCK_BYTES - limb_idx * 8;
+        let chunk = &bytes[byte_end - 8..byte_end];
+        *slot = u64::from_be_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+    }
+    Some(limbs)
+}
+
+fn limbs_to_be_bytes(limbs: &[u64; RSA_LIMBS]) -> [u8; RSA_BLOCK_BYTES] {
+    let mut out = [0u8; RSA_BLOCK_BYTES];
+    for (limb_idx, &word) in limbs.iter().enumerate() {
+        let byte_end = RSA_BLOCK_BYTES - limb_idx * 8;
+        out[byte_end - 8..byte_end].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn cmp_2048(a: &[u64; RSA_LIMBS], b: &[u64; RSA_LIMBS]) -> Ordering {
+    for idx in (0..RSA_LIMBS).rev() {
+        match a[idx].cmp(&b[idx]) {
+            Ordering::Equal => {}
+            non_eq => return non_eq,
+        }
+    }
+    Ordering::Equal
+}
+
+fn is_zero_or_one_2048(a: &[u64; RSA_LIMBS]) -> bool {
+    a[1..].iter().all(|&w| w == 0) && a[0] <= 1
+}
+
+fn sub_assign_2048(a: &mut [u64; RSA_LIMBS], b: &[u64; RSA_LIMBS]) {
+    let mut borrow = false;
+    for idx in 0..RSA_LIMBS {
+        let (diff1, b1) = a[idx].overflowing_sub(b[idx]);
+        let (diff2, b2) = diff1.overflowing_sub(u64::from(borrow));
+        a[idx] = diff2;
+        borrow = b1 || b2;
+    }
+}
+
+fn shl1_mod_2048(a: &mut [u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) {
+    let mut carry = 0u64;
+    for word in a.iter_mut() {
+        let next_carry = *word >> 63;
+        *word = (*word << 1) | carry;
+        carry = next_carry;
+    }
+    if carry != 0 || cmp_2048(a, modulus) != Ordering::Less {
+        sub_assign_2048(a, modulus);
+    }
+}
+
+fn add_mod_2048(a: &mut [u64; RSA_LIMBS], b: &[u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) {
+    let mut carry = false;
+    for idx in 0..RSA_LIMBS {
+        let (sum1, c1) = a[idx].overflowing_add(b[idx]);
+        let (sum2, c2) = sum1.overflowing_add(u64::from(carry));
+        a[idx] = sum2;
+        carry = c1 || c2;
+    }
+    if carry || cmp_2048(a, modulus) != Ordering::Less {
+        sub_assign_2048(a, modulus);
+    }
+}
+
+fn mul_mod_2048(
+    a: &[u64; RSA_LIMBS],
+    b: &[u64; RSA_LIMBS],
+    modulus: &[u64; RSA_LIMBS],
+) -> [u64; RSA_LIMBS] {
+    let mut acc = [0u64; RSA_LIMBS];
+    for limb_idx in (0..RSA_LIMBS).rev() {
+        let word = a[limb_idx];
+        for bit in (0..64).rev() {
+            shl1_mod_2048(&mut acc, modulus);
+            if ((word >> bit) & 1) == 1 {
+                add_mod_2048(&mut acc, b, modulus);
+            }
+        }
+    }
+    acc
+}
+
+fn pow_65537_mod_2048(sig: &[u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) -> [u64; RSA_LIMBS] {
+    let mut cur = *sig;
+    for _ in 0..16 {
+        cur = mul_mod_2048(&cur, &cur, modulus);
+    }
+    mul_mod_2048(&cur, sig, modulus)
+}
+
+#[must_use]
+pub fn verify_rsa2048_pkcs1_v15_sha256(message: &[u8], sig_hex: &str) -> bool {
+    let Some(modulus) = parse_lower_hex_2048(OFFICIAL_PUBLIC_MODULUS_HEX) else {
+        return false;
+    };
+    let Some(sig) = parse_lower_hex_2048(sig_hex) else {
+        return false;
+    };
+    if is_zero_or_one_2048(&sig) || cmp_2048(&sig, &modulus) != Ordering::Less {
+        return false;
+    }
+
+    let em_limbs = pow_65537_mod_2048(&sig, &modulus);
+    let em = limbs_to_be_bytes(&em_limbs);
+    let digest = sha256_bytes(message);
+    let t_len = SHA256_DER_PREFIX.len() + digest.len();
+    let ps_end = RSA_BLOCK_BYTES - t_len - 1;
+
+    let mut diff = em[0];
+    diff |= em[1] ^ 0x01;
+    for &b in &em[2..ps_end] {
+        diff |= b ^ 0xff;
+    }
+    diff |= em[ps_end];
+    let der_start = ps_end + 1;
+    for (idx, &expected) in SHA256_DER_PREFIX.iter().enumerate() {
+        diff |= em[der_start + idx] ^ expected;
+    }
+    let hash_start = der_start + SHA256_DER_PREFIX.len();
+    for (idx, &expected) in digest.iter().enumerate() {
+        diff |= em[hash_start + idx] ^ expected;
+    }
+    diff == 0
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_safe_rel_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains("..")
+        && !rel.contains("//")
+        && rel.bytes().all(
+            |b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'/' | b'-'),
+        )
+}
+
+// Minimal strict JSON cursor for our flat `window.BootvineBuildInfo={...};` manifest.
+struct JsonCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn consume_byte(&mut self, expected: u8) -> bool {
+        self.skip_ws();
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == expected {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn peek_byte(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if !self.consume_byte(b'"') {
+            return None;
+        }
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let ch = self.bytes[self.pos];
+            self.pos += 1;
+            match ch {
+                b'"' => return Some(out),
+                b'\\' => {
+                    if self.pos >= self.bytes.len() {
+                        return None;
+                    }
+                    let esc = self.bytes[self.pos];
+                    self.pos += 1;
+                    match esc {
+                        b'"' | b'\\' | b'/' => out.push(char::from(esc)),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        _ => return None,
+                    }
+                }
+                0x20..=0x7e => out.push(char::from(ch)),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn parse_u64(&mut self) -> Option<u64> {
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return None;
+        }
+        from_utf8(&self.bytes[start..self.pos])
+            .ok()?
+            .parse::<u64>()
+            .ok()
+    }
+
+    fn parse_string_array(&mut self) -> Option<Vec<String>> {
+        if !self.consume_byte(b'[') {
+            return None;
+        }
+        let mut items = Vec::new();
+        if self.consume_byte(b']') {
+            return Some(items);
+        }
+        loop {
+            items.push(self.parse_string()?);
+            if self.consume_byte(b']') {
+                return Some(items);
+            }
+            if !self.consume_byte(b',') {
+                return None;
+            }
+        }
+    }
+
+    fn parse_string_map(&mut self) -> Option<BTreeMap<String, String>> {
+        if !self.consume_byte(b'{') {
+            return None;
+        }
+        let mut map = BTreeMap::new();
+        if self.consume_byte(b'}') {
+            return Some(map);
+        }
+        loop {
+            let key = self.parse_string()?;
+            if !self.consume_byte(b':') {
+                return None;
+            }
+            let val = self.parse_string()?;
+            map.insert(key, val);
+            if self.consume_byte(b'}') {
+                return Some(map);
+            }
+            if !self.consume_byte(b',') {
+                return None;
+            }
+        }
+    }
+}
+
+fn extract_build_info_json(js_text: &str) -> Option<&str> {
+    let start = js_text.find('{')?;
+    let end = js_text.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    Some(&js_text[start..=end])
+}
+
+fn parse_build_info_js(js_text: &str) -> Option<ParsedBuildInfo> {
+    let json_slice = extract_build_info_json(js_text)?;
+    let mut cur = JsonCursor::new(json_slice);
+    if !cur.consume_byte(b'{') {
+        return None;
+    }
+
+    let mut schema = None;
+    let mut channel = None;
+    let mut version = None;
+    let mut version_code = None;
+    let mut commit = None;
+    let mut bins = None;
+    let mut files = None;
+    let mut signature = None;
+
+    if cur.peek_byte()? != b'}' {
+        loop {
+            let key = cur.parse_string()?;
+            if !cur.consume_byte(b':') {
+                return None;
+            }
+            match key.as_str() {
+                "schema" => schema = Some(cur.parse_u64()?),
+                "channel" => channel = Some(cur.parse_string()?),
+                "version" => version = Some(cur.parse_string()?),
+                "versionCode" => version_code = Some(cur.parse_u64()?),
+                "commit" => commit = Some(cur.parse_string()?),
+                "bins" => bins = Some(cur.parse_string_array()?),
+                "files" => files = Some(cur.parse_string_map()?),
+                "signature" => signature = Some(cur.parse_string()?),
+                _ => return None,
+            }
+            if cur.consume_byte(b'}') {
+                break;
+            }
+            if !cur.consume_byte(b',') {
+                return None;
+            }
+        }
+    }
+    cur.skip_ws();
+    if cur.pos != cur.bytes.len() {
+        return None;
+    }
+
+    Some(ParsedBuildInfo {
+        schema: schema?,
+        channel: channel?,
+        version: version?,
+        version_code: version_code?,
+        commit: commit?,
+        bins: bins?,
+        files: files?,
+        signature: signature?,
+    })
+}
+
+fn build_canonical_manifest_bytes(info: &ParsedBuildInfo) -> Vec<u8> {
+    let mut out = String::new();
+    let _ = writeln!(out, "bootvine-build-v1");
+    let _ = writeln!(out, "channel={}", info.channel);
+    let _ = writeln!(out, "version={}", info.version);
+    let _ = writeln!(out, "version_code={}", info.version_code);
+    let _ = writeln!(out, "commit={}", info.commit);
+    let _ = write!(out, "bins={}", info.bins.join(","));
+    for (rel, hash) in &info.files {
+        let _ = write!(out, "\nfile:{rel}={hash}");
+    }
+    out.into_bytes()
+}
+
+fn validate_manifest_shape(info: &ParsedBuildInfo) -> bool {
+    if info.schema != 1 {
+        return false;
+    }
+    if !matches!(
+        info.channel.as_str(),
+        "release" | "prerelease" | "ci" | "local"
+    ) {
+        return false;
+    }
+    if info.version.is_empty() || info.version_code == 0 || info.commit.is_empty() {
+        return false;
+    }
+    if info.bins.is_empty() || !info.bins.iter().all(|h| is_hex64(h)) {
+        return false;
+    }
+    if !REQUIRED_MANIFEST_FILES
+        .iter()
+        .all(|req| info.files.contains_key(*req))
+    {
+        return false;
+    }
+    info.files
+        .iter()
+        .all(|(k, v)| is_safe_rel_path(k) && is_hex64(v))
+}
+
+fn check_no_untracked_webroot_files(
+    module_dir: &Path,
+    cur_dir: &Path,
+    tracked: &BTreeMap<String, String>,
+) -> bool {
+    let Ok(entries) = fs::read_dir(cur_dir) else {
+        return false;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            return false;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        if meta.file_type().is_dir() {
+            if !check_no_untracked_webroot_files(module_dir, &path, tracked) {
+                return false;
+            }
+        } else if meta.file_type().is_file() {
+            let Ok(rel) = path.strip_prefix(module_dir) else {
+                return false;
+            };
+            let Some(rel_str) = rel.to_str() else {
+                return false;
+            };
+            let normalized = rel_str.replace('\\', "/");
+            if normalized == "webroot/js/build-info.js" {
+                continue;
+            }
+            if !tracked.contains_key(&normalized) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_live_files_on_disk(
+    module_dir: &Path,
+    info: &ParsedBuildInfo,
+    running_exe: Option<&Path>,
+) -> bool {
+    let bin_path = module_dir.join("bin/bootvine-android");
+    let Ok(bin_sha) = sha256_regular_file_hex(&bin_path) else {
+        return false;
+    };
+    if !info.bins.iter().any(|h| h == &bin_sha) {
+        return false;
+    }
+
+    if let Some(exe_path) = running_exe {
+        let Ok(exe_sha) = sha256_regular_file_hex(exe_path) else {
+            return false;
+        };
+        if !info.bins.iter().any(|h| h == &exe_sha) {
+            return false;
+        }
+    }
+
+    for (rel, expected_sha) in &info.files {
+        if !is_safe_rel_path(rel) {
+            return false;
+        }
+        let Ok(actual_sha) = sha256_regular_file_hex(&module_dir.join(rel)) else {
+            return false;
+        };
+        if &actual_sha != expected_sha {
+            return false;
+        }
+    }
+
+    check_no_untracked_webroot_files(module_dir, &module_dir.join("webroot"), &info.files)
+}
+
+#[must_use]
+pub fn verify_module_provenance_with_exe(
+    module_dir: &Path,
+    running_exe: Option<&Path>,
+) -> BuildProvenance {
+    let info_path = module_dir.join("webroot/js/build-info.js");
+    let Ok(js_text) = fs::read_to_string(&info_path) else {
+        return BuildProvenance::default();
+    };
+    let Some(info) = parse_build_info_js(&js_text) else {
+        return BuildProvenance::default();
+    };
+
+    let channel = info.channel.clone();
+    let commit = if info.commit.is_empty() {
+        "unknown".to_owned()
+    } else {
+        info.commit.clone()
+    };
+
+    let sig_valid = validate_manifest_shape(&info)
+        && verify_rsa2048_pkcs1_v15_sha256(&build_canonical_manifest_bytes(&info), &info.signature);
+
+    let live_ok = sig_valid && verify_live_files_on_disk(module_dir, &info, running_exe);
+
+    let status = if sig_valid && live_ok {
+        match channel.as_str() {
+            "release" => BuildStatus::Release,
+            "prerelease" => BuildStatus::Prerelease,
+            "ci" => BuildStatus::Ci,
+            _ => BuildStatus::Local,
+        }
+    } else if !sig_valid && channel == "ci" {
+        BuildStatus::CiUnsigned
+    } else {
+        BuildStatus::Local
+    };
+
+    BuildProvenance {
+        channel,
+        commit,
+        official_signature_valid: sig_valid,
+        live_integrity_ok: live_ok,
+        status,
+    }
+}
+
+#[must_use]
+pub fn verify_module_provenance(module_dir: &Path) -> BuildProvenance {
+    let current_exe = env::current_exe().ok();
+    verify_module_provenance_with_exe(module_dir, current_exe.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_nist_fips_180_4_vectors() {
+        assert_eq!(
+            encode_hex_lower(&sha256_bytes(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            encode_hex_lower(&sha256_bytes(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            encode_hex_lower(&sha256_bytes(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn default_unbuilt_template_is_classified_as_local_unofficial() {
+        use std::process::id as current_pid;
+
+        let tmp = env::temp_dir().join(format!("bootvine-prov-default-{}", current_pid()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("webroot/js")).expect("create webroot/js");
+        fs::write(
+            tmp.join("webroot/js/build-info.js"),
+            concat!(
+                "window.BootvineBuildInfo = Object.freeze({\n",
+                "  \"schema\": 1,\n",
+                "  \"channel\": \"local\",\n",
+                "  \"version\": \"v0.2.7\",\n",
+                "  \"versionCode\": 270,\n",
+                "  \"commit\": \"dev\",\n",
+                "  \"bins\": [],\n",
+                "  \"files\": {},\n",
+                "  \"signature\": \"\"\n",
+                "});\n"
+            ),
+        )
+        .expect("write default build-info.js");
+
+        let prov = verify_module_provenance_with_exe(&tmp, None);
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(!prov.official_signature_valid);
+        assert!(!prov.live_integrity_ok);
+        assert_eq!(prov.status, BuildStatus::Local);
+    }
+
+    #[test]
+    fn rsa2048_pkcs1_v15_verifies_official_signature_and_rejects_tampering() {
+        const VALID_SIG: &str = concat!(
+            "a1f31f04b31f00e37e0473170bc6e9d1f00d15ec67206b10c1d1c39c7f19e9c3",
+            "00e97c840a595446b7f0f6d6a15159aa86a503a9b9adc623a3d315023cd64037",
+            "1cec91529fead51d8fa0a3c443231e07e6f1fb840236c3ac72a2ac49c5d7c6e8",
+            "fd4917deb55935e9872753e65f291b4049e6e997d1b012e32c45d9b594d66044",
+            "a0ebf4e4780371abc1486420cfd8b00cd1987ec3a522b5c42c7f5f834fe72e41",
+            "fb29fffcd222122ddd9b524542d22e590d938aaea7db9e1ac87e346357800e04",
+            "ba4f61e0536e60a27bb48ee46e6bb6f91f8d1f0d8e9503fb20d0912045bae0eb",
+            "c06107940c6973fcd83d6d4f5d9122cdf6209c76ec5ec109b52cf8a084d5bf6d",
+        );
+
+        assert!(verify_rsa2048_pkcs1_v15_sha256(
+            b"bootvine-rsa2048-selftest-v1",
+            VALID_SIG
+        ));
+        assert!(!verify_rsa2048_pkcs1_v15_sha256(
+            b"bootvine-rsa2048-selftest-v2",
+            VALID_SIG
+        ));
+        let mut flipped = VALID_SIG.to_owned();
+        flipped.replace_range(510..512, "00");
+        assert!(!verify_rsa2048_pkcs1_v15_sha256(
+            b"bootvine-rsa2048-selftest-v1",
+            &flipped
+        ));
+    }
+}

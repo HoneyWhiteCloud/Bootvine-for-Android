@@ -230,6 +230,17 @@
     return parts.join(" · ") || "local";
   }
 
+  const KIND_SEVERITY = {
+    release: 0,
+    prerelease: 1,
+    ci: 2,
+    ci_unsigned: 3,
+    local: 4,
+  };
+
+  let jsVerdict = null;
+  let nativeVerdict = null;
+
   function classifyBuildStatus(info, sigValid, liveOk) {
     const meta = formatMetaLabel(info);
     const channel = info && typeof info.channel === "string" ? info.channel : "local";
@@ -250,6 +261,57 @@
       return { visible: true, kind: "ci_unsigned", meta };
     }
     return { visible: true, kind: "local", meta };
+  }
+
+  function classifyNativeReportMeta(meta) {
+    if (!meta || typeof meta !== "object") {
+      return { visible: true, kind: "local", meta: "local" };
+    }
+    const label =
+      [meta.module_version, meta.build_commit]
+        .filter((x) => typeof x === "string" && x.trim() && x.trim() !== "unknown")
+        .join(" · ") || formatMetaLabel(window.BootvineBuildInfo);
+
+    if (meta.build_official_sig === true && meta.build_integrity_ok === true) {
+      if (meta.build_status === "release" && meta.build_channel === "release") {
+        return { visible: false, kind: "release", meta: label };
+      }
+      if (meta.build_status === "prerelease") {
+        return { visible: true, kind: "prerelease", meta: label };
+      }
+      if (meta.build_status === "ci") {
+        return { visible: true, kind: "ci", meta: label };
+      }
+    }
+    if (meta.build_official_sig === false && meta.build_status === "ci_unsigned") {
+      return { visible: true, kind: "ci_unsigned", meta: label };
+    }
+    return { visible: true, kind: "local", meta: label };
+  }
+
+  function pickStricterVerdict(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const rankA = KIND_SEVERITY[a.kind] ?? 4;
+    const rankB = KIND_SEVERITY[b.kind] ?? 4;
+    if (rankB > rankA) {
+      return {
+        visible: b.visible,
+        kind: b.kind,
+        meta: b.meta && b.meta !== "local" ? b.meta : a.meta,
+      };
+    }
+    return {
+      visible: a.visible,
+      kind: a.kind,
+      meta: a.meta && a.meta !== "local" ? a.meta : b.meta,
+    };
+  }
+
+  function syncCombinedVerdict() {
+    if (!state.isNativeBridge) return;
+    state.buildNotice = pickStricterVerdict(jsVerdict, nativeVerdict);
+    renderBanner();
   }
 
   function renderBanner() {
@@ -296,8 +358,8 @@
 
     const info = window.BootvineBuildInfo || null;
     const sigValid = verifyManifestSignature(info);
-    state.buildNotice = classifyBuildStatus(info, sigValid, true);
-    renderBanner();
+    jsVerdict = classifyBuildStatus(info, sigValid, true);
+    syncCombinedVerdict();
   }
 
   let liveVerifyDone = false;
@@ -309,8 +371,8 @@
     const info = window.BootvineBuildInfo || null;
     const sigValid = verifyManifestSignature(info);
     if (!sigValid) {
-      state.buildNotice = classifyBuildStatus(info, false, false);
-      renderBanner();
+      jsVerdict = classifyBuildStatus(info, false, false);
+      syncCombinedVerdict();
       recordDiagEvent(`build provenance: unofficial/local (channel=${info?.channel || "none"})`);
       return;
     }
@@ -338,16 +400,24 @@
       }
     }
 
-    state.buildNotice = classifyBuildStatus(info, sigValid, liveOk);
-    renderBanner();
+    jsVerdict = classifyBuildStatus(info, sigValid, liveOk);
+    syncCombinedVerdict();
     recordDiagEvent(`build provenance: channel=${info.channel}, sig=ok, liveIntegrity=${liveOk}`);
+  }
+
+  function reconcileWithNativeMeta(meta) {
+    if (!state.isNativeBridge) return;
+    nativeVerdict = classifyNativeReportMeta(meta);
+    syncCombinedVerdict();
   }
 
   UI.buildVerify = {
     verifyManifestSignature,
     classifyBuildStatus,
+    classifyNativeReportMeta,
     evaluateInitialSync,
     verifyLiveAndRefresh,
+    reconcileWithNativeMeta,
     renderBanner,
   };
 })();

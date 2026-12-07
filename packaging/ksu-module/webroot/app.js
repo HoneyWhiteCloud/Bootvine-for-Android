@@ -185,6 +185,39 @@
       const pill = document.getElementById("moduleVersionPill");
       if (pill) pill.textContent = meta.module_version;
     }
+    if (state.isNativeBridge) {
+      if (UI.buildVerify && typeof UI.buildVerify.reconcileWithNativeMeta === "function") {
+        UI.buildVerify.reconcileWithNativeMeta(meta);
+      }
+      const nativeCleanRelease =
+        meta.build_official_sig === true &&
+        meta.build_integrity_ok === true &&
+        meta.build_status === "release" &&
+        meta.build_channel === "release";
+      if (!nativeCleanRelease && (!state.buildNotice || !state.buildNotice.visible)) {
+        const fallbackKind = ["prerelease", "ci", "ci_unsigned"].includes(meta.build_status)
+          ? meta.build_status
+          : "local";
+        const fallbackMeta =
+          [meta.module_version, meta.build_commit]
+            .filter((x) => typeof x === "string" && x.trim() && x.trim() !== "unknown")
+            .join(" · ") || "local";
+        state.buildNotice = { visible: true, kind: fallbackKind, meta: fallbackMeta };
+        const banner = document.getElementById("buildNoticeBanner");
+        const textEl = document.getElementById("buildNoticeText");
+        if (banner && textEl) {
+          const keyMap = {
+            ci: "build_notice_ci",
+            ci_unsigned: "build_notice_ci_unsigned",
+            prerelease: "build_notice_prerelease",
+            local: "build_notice_local",
+          };
+          banner.dataset.kind = fallbackKind;
+          textEl.textContent = t(keyMap[fallbackKind] || "build_notice_local", { meta: fallbackMeta });
+          banner.classList.remove("hidden");
+        }
+      }
+    }
     const { hwName, effName, effSum } = buildLocalizedSummaries(report);
 
     document.getElementById("verdictCard").dataset.tier = report.effective_tier || "full";
