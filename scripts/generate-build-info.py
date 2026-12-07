@@ -224,7 +224,7 @@ def main() -> int:
     elif require_sig:
         raise SystemExit(
             "::error::Missing BOOTVINE_BUILD_SIGN_KEY! Official Release / Pre-release "
-            "builds require repository secret BOOTVINE_BUILD_SIGN_KEY (see docs/GOVERNANCE.md)."
+            "builds require repository secret BOOTVINE_BUILD_SIGN_KEY."
         )
 
     payload = {

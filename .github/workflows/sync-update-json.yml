@@ -309,7 +309,7 @@ jobs:
               print(
                   f"::error::GraphQL commit to 'main' failed ({err_detail}). "
                   "If PR-only branch rulesets are active, configure RELEASE_SYNC_TOKEN in Secrets "
-                  "(added to Ruleset Bypass list) or update update.json via PR. See docs/GOVERNANCE.md.",
+                  "(added to Ruleset Bypass list) or update update.json via PR.",
                   file=sys.stderr,
               )
               sys.exit(1)

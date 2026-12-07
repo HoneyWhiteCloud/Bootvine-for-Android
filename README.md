@@ -10,7 +10,7 @@
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 复用了上游 `bootvine-screen` 终端渲染状态机，原生支持 **`kmscon`（彩色丝带 · 圆角树 · 实线时间轴）** 与 **`console`（纯文本顶栏 · `[√]` 方括号 · `■` 串珠条）** 双套显示排版风格，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑，或可调半透明）画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**，并内置**开机耗时报告与节点溯源、真机等比硬件画布模拟器及 MD3 日志导出器**。
 
-**文档导航**：[文档总览](./docs/README.md) · [核心特性与架构](./docs/ARCHITECTURE.md) · [兼容性与内核配置](./docs/COMPATIBILITY.md) · [安装、WebUI 与救砖指南](./docs/USAGE.md) · [源码编译](./docs/BUILD.md) · [调试手册](./docs/DEBUGGING.md) · [治理与发版](./docs/GOVERNANCE.md) · [更新日志](./CHANGELOG.md)
+**文档导航**：[安装、WebUI 与救砖](./docs/zh-CN/USAGE.md) · [兼容性与内核配置](./docs/zh-CN/COMPATIBILITY.md) · [安全与溯源验证](./docs/zh-CN/SECURITY.md) · [系统架构](./docs/zh-CN/ARCHITECTURE.md) · [源码编译](./docs/zh-CN/BUILD.md) · [更新日志](./CHANGELOG.md)
 
 ---
 
@@ -36,9 +36,7 @@
 
 ## 鸣谢与开源协议
 
-- **上游原作**：本项目改写与移植自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`），复用了其 `bootvine-screen` 终端视图渲染状态机设计，衷心致谢原作者 **wvhulle**。
-- **Android 端移植与维护**：**[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)**（多厂商启动探针、`SurfaceHost` 原生画布宿主、启动报告溯源与 MD3 WebUI）。
-- **社区代码贡献**：感谢 **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**（[#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1) CJK 双宽字符跨格居中渲染、[#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2) WebUI `ksu.exec` 异步多行输出修复）、**[xrh0905](https://github.com/xrh0905)**（[#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4) Android 17 `BLASTBufferQueue` 两步初始化兼容），以及所有提交 Issue 与真机测试反馈的社区用户。
-- **工程协作致谢**：特别致谢 **Gemini 4 Carbon**（Google DeepMind Antigravity）在架构移植、跨版本底层调试与工程实现中的深度协作支持。
-- **开源字体与生态**：内置终端图标等宽字体源自 **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)**（`OFL-1.1`）；同时感谢 **KernelSU**、**APatch** 与 **Magisk** 开源生态。
-- **开源协议**：本项目遵循与上游一致的 **[GPL-3.0-or-later](./LICENSE)** 开源许可证发布。
+- **上游原作**：改写与移植自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**，衷心致谢原作者 **wvhulle**。
+- **社区贡献**：感谢 **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**、**[xrh0905](https://github.com/xrh0905)** 以及所有提交 Issue 与真机测试反馈的社区用户。
+- **字体与生态**：内置等宽图标字体 **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)**（`OFL-1.1`）；感谢 **KernelSU**、**APatch** 与 **Magisk** 开源生态。
+- **开源协议**：遵循与上游一致的 **[GPL-3.0-or-later](./LICENSE)** 开源许可证发布。

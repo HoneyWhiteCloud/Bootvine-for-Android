@@ -103,10 +103,9 @@ Because Bootvine never modifies system partitions or SELinux policy and enforces
 
 ---
 
-## License & Credits
+## Acknowledgements & License
 
-- **Upstream Project**: Adapted from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**, reusing its `bootvine-screen` terminal state machine architecture — sincere thanks to **wvhulle**.
-- **Android Port & Maintainer**: **[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)** (multi-vendor boot probes, `SurfaceHost`, Boot Report & Node Provenance Inspector, and MD3 WebUI).
-- **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)** ([#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1), [#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2)), **[xrh0905](https://github.com/xrh0905)** ([#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4)), and all community issue reporters & testers.
-- **Bundled Font**: **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`).
-- **License**: **[GPL-3.0-or-later](../LICENSE)**.
+- **Upstream Project**: Adapted and rewritten from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** — sincere thanks to **wvhulle**.
+- **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**, **[xrh0905](https://github.com/xrh0905)**, and everyone reporting issues and testing on real devices.
+- **Font & Ecosystem**: Bundled icon font powered by **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`); thanks to the **KernelSU**, **APatch**, and **Magisk** open-source communities.
+- **License**: Released under **[GPL-3.0-or-later](../LICENSE)**, matching upstream.

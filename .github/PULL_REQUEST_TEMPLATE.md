@@ -10,7 +10,7 @@ Closes #
 - [ ] ✨ 新特性 (`feat`)：新增机型/厂商探针、渲染特性或配置项
 - [ ] ⚡ 性能与体积优化 (`perf` / `refactor`)：渲染帧耗、内存或代码结构优化
 - [ ] 🔧 构建与流水线 (`build` / `ci`)：NDK 交叉编译、打包脚本或 GitHub Actions 调整
-- [ ] 📖 文档与翻译 (`docs` / `i18n`)：README、治理文档或多语言词条更新
+- [ ] 📖 文档与翻译 (`docs` / `i18n`)：README、使用与架构文档或多语言词条更新
 
 ## 真机 / 环境验证情况 / Verification Matrix
 

@@ -10,7 +10,7 @@
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine—supporting both **`kmscon` (Powerline ribbon · rounded tree · line bars)** and **`console` (plain VT header · `[√]` brackets · `■` bead bars)** styles—with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**, alongside a live **Boot Report & Node Provenance Inspector**, **Proportional Hardware Canvas TUI Simulator**, and **MD3 Save-Path Log Exporter**.
 
-**Documentation**: [English Overview](./docs/STORE.md) · [Docs Index](./docs/README.md) · [Architecture](./docs/ARCHITECTURE.md) · [Compatibility & Kernel Config](./docs/COMPATIBILITY.md) · [Usage, WebUI & Rescue](./docs/USAGE.md) · [Build Guide](./docs/BUILD.md) · [Debugging](./docs/DEBUGGING.md) · [Governance](./docs/GOVERNANCE.md) · [Changelog](./CHANGELOG.md)
+**Documentation**: [Usage, WebUI & Rescue](./docs/en/USAGE.md) · [Compatibility & Kernel](./docs/en/COMPATIBILITY.md) · [Security & Provenance](./docs/en/SECURITY.md) · [Architecture](./docs/en/ARCHITECTURE.md) · [Build Guide](./docs/en/BUILD.md) · [Changelog](./CHANGELOG.md)
 
 ---
 
@@ -36,9 +36,7 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
 
 ## Acknowledgements & License
 
-- **Upstream Project**: Adapted and rewritten from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), reusing its `bootvine-screen` terminal state machine and view architecture. Sincere thanks to the original author **wvhulle**!
-- **Android Port & Maintainer**: **[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)** (multi-vendor boot probes, `SurfaceHost` overlay host, Boot Report & Node Provenance Inspector, and MD3 WebUI).
-- **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)** ([#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1) CJK double-width cell spanning & centering, [#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2) async multiline `ksu.exec` WebUI bridge fix), **[xrh0905](https://github.com/xrh0905)** ([#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4) Android 17 two-step `BLASTBufferQueue` compatibility), and everyone reporting issues and testing on real devices.
-- **Engineering Collaboration**: Special thanks to **Gemini 4 Carbon** (Google DeepMind Antigravity) for deep collaboration across architecture porting, cross-version low-level debugging, and engineering implementation.
-- **Open-Source Font & Ecosystem**: Bundled terminal icon font powered by **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`); special thanks as well to the **KernelSU**, **APatch**, and **Magisk** open-source communities.
+- **Upstream Project**: Adapted and rewritten from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** — sincere thanks to **wvhulle**.
+- **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**, **[xrh0905](https://github.com/xrh0905)**, and everyone reporting issues and testing on real devices.
+- **Font & Ecosystem**: Bundled icon font powered by **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`); thanks to the **KernelSU**, **APatch**, and **Magisk** open-source communities.
 - **License**: Released under **[GPL-3.0-or-later](./LICENSE)**, matching upstream.
