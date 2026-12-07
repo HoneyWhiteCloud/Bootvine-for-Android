@@ -1,5 +1,27 @@
 # Changelog / 更新日志
 
+## v0.2.7
+
+### 新增特性与体验升级 / Highlights & UX Upgrades
+- **同步上游 `bootvine v0.2.0` 视图引擎与五分栏「启动报告」看板**：同步共享渲染核心 `bootvine-screen v0.2.0`，支持 `kmscon`（Powerline / Nerd Font）与 `console`（Linux VT 串珠）双显示字形风格；WebUI 升级为五大功能分栏，新增**启动报告与节点溯源（Boot Report & Node Provenance）**看板，基于内存快照 `/dev/bootvine-report.json` 直观呈现两阶段耗时占比、关键里程碑、最慢任务排行以及单节点时间来源与置信度（`Exact` / `Derived` / `Estimated`）溯源抽屉。
+- **等比例硬件画布模拟器、锁屏壁纸淡出背景与防误触滑块交互**：模块化重构 `webroot`，新增按真机物理分辨率等比例缩放的 TUI 画布模拟器，淡出预览阶段自动读取 Android 静态锁屏壁纸作为底图（动态壁纸或未获取到时回退至透明棋盘格）；重构滑块触控手势以消除页面上下滚动时的点击误触，并在浮动保存底栏新增多步**撤销（Undo）**按钮。
+- **仅 WebUI 更新免重启热安装与 RSA-2048 官方构建签名校验**：`customize.sh` 在覆盖升级时自动双向扫描并比对全量后端服务与启动脚本 SHA-256，若仅 `webroot/*` 及版本元数据变更则在 KernelSU / Magisk / APatch 下直接免重启热更新生效；新增 `webroot/js/build-info.js` RSA-2048 构建清单签名与本机文件实时哈希核验，对 CI 测试包、预发布版（Pre-release）及本地自编译包（非官方构建签名）常驻显示构建渠道提示横幅。
+- **内置 MD3 路径选择器日志导出与单实例锁生命周期加固**：修复 Android 16+ WebView 下系统文件选择器 `AbortError`，新增内置 MD3 文件夹选择器导出诊断包；加固 `post-fs-data.sh` / `action.sh` 与 `SingleInstanceGuard`（析构时显式释放 `flock` 文件锁以消除并发子进程句柄继承竞态）、`SurfaceHost` 渲染生命周期与多厂商探针异常处理，并补齐文档与首页完整致谢名录。
+- **v0.2.0 Engine Sync, 5-Tab Boot Report, WebUI Hot Upgrades & Signed Build Provenance (EN)**: Synced `bootvine-screen v0.2.0` with `kmscon`/`console` glyph styles and a 5-tab WebUI featuring the new Boot Report & Node Provenance inspector; added a proportional hardware canvas TUI simulator with live lockscreen wallpaper fade-out backdrop (transparency grid fallback), anti-mistouch range sliders, and multi-step config Undo; introduced SHA-256 backend verification for zero-reboot WebUI-only hot upgrades alongside RSA-2048 build provenance verification and persistent non-release channel banners; added a built-in MD3 folder picker for Android 16+ diagnostic exports, explicit `flock` unlock on `SingleInstanceGuard` drop, runtime hardening across early-boot scripts/`SurfaceHost`/device probes, and updated documentation.
+
+---
+
+## v0.2.7-rc.1
+
+### 新增特性与体验升级 / Highlights & UX Upgrades
+- **同步上游 `bootvine v0.2.0` 视图引擎与五分栏「启动报告」看板**：同步共享渲染核心 `bootvine-screen v0.2.0`，支持 `kmscon`（Powerline / Nerd Font）与 `console`（Linux VT 串珠）双显示字形风格；WebUI 升级为五大功能分栏，新增**启动报告与节点溯源（Boot Report & Node Provenance）**看板，直观呈现两阶段耗时占比、关键里程碑与慢任务明细。
+- **等比例硬件画布模拟器、锁屏壁纸淡出背景与防误触滑块交互**：模块化重构 `webroot`，新增按真机物理分辨率等比例缩放的 TUI 画布模拟器，淡出阶段自动读取 Android 静态锁屏壁纸作为预览底图（动态壁纸或未获取到时回退至透明棋盘格）；重构滑块触控手势以消除页面上下滚动时的点击误触，并在浮动保存底栏新增多步**撤销（Undo）**按钮。
+- **仅 WebUI 更新免重启热安装与 RSA-2048 官方构建签名校验**：`customize.sh` 在覆盖升级时自动双向扫描并比对全量后端服务与启动脚本 SHA-256，若仅 `webroot/*` 及版本元数据变更则在 KernelSU / Magisk / APatch 下直接热更新生效且不再声明需重启设备；新增 `webroot/js/build-info.js` RSA-2048 构建清单签名与真机文件实时哈希核验，对 CI 测试包、预发布版（Pre-release）及本地自编译包（非官方构建签名）常驻显示构建渠道提示横幅。
+- **内置 MD3 路径选择器日志导出与运行期全面加固**：修复 Android 16+ WebView 下系统文件选择器 `AbortError`，新增内置 MD3 文件夹选择器导出诊断包；加固 `post-fs-data.sh` / `action.sh` 单实例互斥锁、`SurfaceHost` 渲染生命周期与多厂商探针异常处理。
+- **v0.2.0 Engine Sync, 5-Tab Boot Report, WebUI Hot Upgrades & Signed Build Provenance (EN)**: Synced `bootvine-screen v0.2.0` with `kmscon`/`console` glyph styles and a 5-tab WebUI featuring the new Boot Report & Node Provenance inspector; added a proportional hardware canvas TUI simulator with live lockscreen wallpaper fade-out backdrop (transparency grid fallback), anti-mistouch range sliders, and multi-step config Undo; introduced SHA-256 backend verification for zero-reboot WebUI-only hot upgrades alongside RSA-2048 build provenance verification and persistent non-release channel banners; added a built-in MD3 folder picker for Android 16+ diagnostic exports and hardened early-boot locking, `SurfaceHost`, and device probes.
+
+---
+
 ## v0.2.6
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades

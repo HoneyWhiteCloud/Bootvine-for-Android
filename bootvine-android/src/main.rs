@@ -734,7 +734,7 @@ fn read_recorded_log_text(path: &Path, is_live_root: bool) -> Option<String> {
 }
 
 struct SingleInstanceGuard {
-    _lock_fd: Option<OwnedFd>,
+    lock_fd: Option<OwnedFd>,
     pid_path: PathBuf,
     expected_pid: String,
 }
@@ -757,7 +757,7 @@ impl SingleInstanceGuard {
             Err(_) => None,
         };
         Some(Self {
-            _lock_fd: lock_fd,
+            lock_fd,
             pid_path: pid_path.to_path_buf(),
             expected_pid: current_pid().to_string(),
         })
@@ -770,6 +770,9 @@ impl Drop for SingleInstanceGuard {
             && raw.trim() == self.expected_pid
         {
             let _ = fs::remove_file(&self.pid_path);
+        }
+        if let Some(fd) = &self.lock_fd {
+            let _ = flock(fd, FlockOperation::Unlock);
         }
     }
 }

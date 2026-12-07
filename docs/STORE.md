@@ -75,8 +75,9 @@ CONFIG_KALLSYMS=y
    - Install from **KernelSU Modules** in KernelSU Manager (or select the release ZIP manually).
    - `customize.sh` runs a localized pre-install hardware/kernel compatibility check and prints your device's evaluated Edition Tier.
    - On a **fresh install**, press **[Volume +] within 30 seconds** to confirm installation (**[Volume -]** cancels; devices without physical volume keys proceed automatically).
-2. **Seamless Upgrades**:
+2. **Seamless Upgrades & WebUI Hot-Swap**:
    - When upgrading an existing Bootvine installation, the installer **skips the Volume-key prompt** and **automatically preserves your existing `/data/adb/modules/bootvine/config.toml`**.
+   - If an update changes only WebUI assets (`webroot/*`) while all backend binaries and boot scripts match via SHA-256 verification, the installer **hot-applies the WebUI live without requiring a device reboot**. Official releases also embed an **RSA-2048 signed file-hash manifest** (`build-info.js`) verified offline by the WebUI.
 3. **Configuration, Boot Report & Live Preview**:
    - Tap **WebUI** on the module card in KernelSU Manager to inspect boot timings and node provenance, preview palettes and `kmscon` / `console` styles on the proportional hardware canvas simulator, export diagnostics via the MD3 save-path picker, or tap **Action** / **Preview** to replay the recorded boot timeline without rebooting.
 

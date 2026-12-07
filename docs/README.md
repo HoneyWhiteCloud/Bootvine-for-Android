@@ -31,8 +31,8 @@
 | `bootvine-android/` | Android 核心守护进程与兼容性探针引擎（纯安全 Rust）：负责多源启动日志解析、多厂商探针合成、开机报告与节点耗时溯源（`boot_report.rs` / `report-json`）、三档版本评估与本机同比例分辨率探测（`probe` / `probe-json`）、莫奈种子色提取、配置加载、`kmscon`/`console` 双风格字形映射及 `SurfaceHost` 调度 |
 | `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–17 顶层图层创建（`BLASTBufferQueue` / Legacy `Surface`）、多源原生分辨率实时追踪、双宽字符居中渲染、背景不透明度控制与余弦平滑淡出 |
 | `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的纯函数状态机与 TUI 视图渲染核心：保持平台无关性，支持 `kmscon` / `console` 双套字形与配色体系、`PanelOptions` 子面板显隐控制及 `TreeColumnMode` 直屏精简双列适配 |
-| `packaging/ksu-module/` | 免挂载（`skip_mount`）通用刷入包模板：含多语言窄屏预检 `customize.sh`、模块化 MD3 Expressive `webroot/`（`index.html`、`styles.css`、`css/tui-simulator.css`、`i18n.js`、`app.js` 与 `js/{bridge,theme,demo-data,boot-report,logs-export,navigation,tui-simulator}.js`）、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` |
-| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、模块 ZIP 打包及 `update.json` 同步脚本 |
+| `packaging/ksu-module/` | 免挂载（`skip_mount`）通用刷入包模板：含多语言窄屏预检与免重启热更新 `customize.sh`、模块化 MD3 Expressive `webroot/`（`index.html`、`styles.css`、`css/{boot-report,tui-simulator}.css`、`i18n.js`、`app.js` 与 `js/{bridge,build-info,build-verify,theme,demo-data,boot-report,logs-export,navigation,tui-simulator}.js`）、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` |
+| `scripts/` | 自动化 `javac`/`d8` 编译、`clippy` 零警告门禁、全量单元测试、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、RSA-2048 构建清单签名（`generate-build-info.py`）、演示代码剥离（`strip-webui-demo.py`）、模块 ZIP 打包及 `update.json` 同步脚本 |
 | `module.yaml` / `update.json` | `modules.kernelsu.org` 商店元数据清单与 Root 管理器在线检测更新清单 |
 
 ---
