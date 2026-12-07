@@ -64,9 +64,11 @@ cargo test --workspace
 
 ---
 
-## 4. 致谢与开源协议
+## 4. 鸣谢与开源协议
 
-- Android 端移植、多厂商探针、`SurfaceHost` 与 MD3 WebUI 作者：**[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)**。
-- 特别致谢 **Gemini 4 Carbon**（Google DeepMind Antigravity）在架构移植、跨版本底层调试与工程实现中的深度协作支持。
-- 本项目改写自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`），复用了其 `bootvine-screen` 终端视图渲染状态机设计，特此致谢原作者。
-- 本项目遵循与上游一致的 **[GPL-3.0-or-later](../LICENSE)** 开源许可证发布。
+- **上游原作**：本项目改写与移植自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`），复用了其 `bootvine-screen` 终端视图渲染状态机设计，衷心致谢原作者 **wvhulle**。
+- **Android 端移植与维护**：**[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)**（多厂商启动探针、`SurfaceHost` 原生画布宿主、启动报告溯源与 MD3 WebUI）。
+- **社区代码贡献**：感谢 **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**（[#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1)、[#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2)）、**[xrh0905](https://github.com/xrh0905)**（[#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4)）以及所有提交 Issue 与真机测试反馈的社区用户。
+- **工程协作致谢**：特别致谢 **Gemini 4 Carbon**（Google DeepMind Antigravity）在架构移植、跨版本底层调试与工程实现中的深度协作支持。
+- **开源字体与生态**：内置终端图标等宽字体源自 **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)**（`OFL-1.1`）；同时感谢 **KernelSU**、**APatch** 与 **Magisk** 开源生态。
+- **开源协议**：本项目遵循与上游一致的 **[GPL-3.0-or-later](../LICENSE)** 开源许可证发布。

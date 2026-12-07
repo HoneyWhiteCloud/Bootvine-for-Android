@@ -31,3 +31,14 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
   <br />
   <sub>Tablet / Foldable Two-Pane Workbench · Landscape Multi-Column Proportional Simulator · `kmscon` / `console` MD3 Style Menu</sub>
 </p>
+
+---
+
+## Acknowledgements & License
+
+- **Upstream Project**: Adapted and rewritten from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`), reusing its `bootvine-screen` terminal state machine and view architecture. Sincere thanks to the original author **wvhulle**!
+- **Android Port & Maintainer**: **[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)** (multi-vendor boot probes, `SurfaceHost` overlay host, Boot Report & Node Provenance Inspector, and MD3 WebUI).
+- **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)** ([#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1) CJK double-width cell spanning & centering, [#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2) async multiline `ksu.exec` WebUI bridge fix), **[xrh0905](https://github.com/xrh0905)** ([#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4) Android 17 two-step `BLASTBufferQueue` compatibility), and everyone reporting issues and testing on real devices.
+- **Engineering Collaboration**: Special thanks to **Gemini 4 Carbon** (Google DeepMind Antigravity) for deep collaboration across architecture porting, cross-version low-level debugging, and engineering implementation.
+- **Open-Source Font & Ecosystem**: Bundled terminal icon font powered by **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`); special thanks as well to the **KernelSU**, **APatch**, and **Magisk** open-source communities.
+- **License**: Released under **[GPL-3.0-or-later](./LICENSE)**, matching upstream.

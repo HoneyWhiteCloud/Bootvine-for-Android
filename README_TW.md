@@ -31,3 +31,14 @@
   <br />
   <sub>平板 / 摺疊機寬螢幕雙欄工作台 · 橫向多欄實機等比模擬器 · `kmscon` / `console` 雙排版風格 MD3 選單</sub>
 </p>
+
+---
+
+## 鳴謝與開源授權
+
+- **上游原作**：本專案改寫並移植自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`），延續其 `bootvine-screen` 終端機視圖繪製狀態機設計，衷心感謝原作者 **wvhulle**。
+- **Android 端移植與維護**：**[HoneyWhiteCloud](https://github.com/HoneyWhiteCloud)**（多廠牌開機探針、`SurfaceHost` 原生畫布宿主、開機報告溯源與 MD3 WebUI）。
+- **社群程式碼貢獻**：感謝 **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**（[#1](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/1) CJK 雙寬字元跨格置中繪製、[#2](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/2) WebUI `ksu.exec` 非同步多行輸出修正）、**[xrh0905](https://github.com/xrh0905)**（[#4](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/pull/4) Android 17 `BLASTBufferQueue` 兩階段初始化相容），以及所有回報 Issue 與提供實機測試回饋的社群使用者。
+- **工程協作致謝**：特別感謝 **Gemini 4 Carbon**（Google DeepMind Antigravity）於架構移植、跨版本底層除錯與工程實作上的深度協作支援。
+- **開源字型與生態系**：內建終端機圖示等寬字型取自 **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)**（`OFL-1.1`）；同時感謝 **KernelSU**、**APatch** 與 **Magisk** 開源生態系。
+- **開源授權**：本專案依據與上游一致的 **[GPL-3.0-or-later](./LICENSE)** 開源授權條款發布。
