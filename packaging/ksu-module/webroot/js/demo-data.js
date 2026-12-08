@@ -4,11 +4,12 @@
 
   const UI = (window.BootvineUI = window.BootvineUI || {});
 
-  const DEMO_DEVICE_MODES = ["1080x2376", "1440x3168"];
+  const DEMO_DEVICE_MODES = ["1080x2376", "1440x3168", "2560x1600"];
 
   const DEMO_DISPLAY_PRESETS = {
     "1080x2376": "1080x2376 (1440x3168)",
     "1440x3168": "1440x3168",
+    "2560x1600": "2560x1600",
   };
 
   function buildDemoMockReport(cfg) {

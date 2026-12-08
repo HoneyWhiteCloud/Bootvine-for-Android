@@ -19,6 +19,7 @@
     utf8ToBase64,
     clampInt,
     clampFloat,
+    normalizeOrientation,
     formatPreviewSpeed,
     extractColorsTomlSections,
     serializeConfigToToml,
@@ -281,6 +282,7 @@
     return {
       ...DEFAULT_CONFIG,
       ...src,
+      orientation: normalizeOrientation(src.orientation),
       keep_finished_ms: clampInt(src.keep_finished_ms, 0, 60000, DEFAULT_CONFIG.keep_finished_ms),
       hide_shorter_ms: clampInt(src.hide_shorter_ms, 0, 60000, DEFAULT_CONFIG.hide_shorter_ms),
       keep_final_ms: clampInt(src.keep_final_ms, 0, 60000, DEFAULT_CONFIG.keep_final_ms),
@@ -326,6 +328,8 @@
 
     const c = state.config;
     document.getElementById("cfgColumns").value = c.columns;
+    const orientEl = document.getElementById("cfgOrientation");
+    if (orientEl) orientEl.value = c.orientation || "auto";
     document.getElementById("cfgColumnLayout").value = c.column_layout || "auto";
     document.getElementById("cfgLineHeight").value = c.line_height_percent;
     document.getElementById("cfgDisplayStyle").value = c.style || "kmscon";
@@ -475,6 +479,9 @@
   }
 
   const CONTROL_UPDATERS = {
+    cfgOrientation: (c, el) => {
+      c.orientation = normalizeOrientation(el.value);
+    },
     cfgColumns: (c, el) => {
       c.columns = clampInt(el.value, 44, 128, DEFAULT_CONFIG.columns);
     },
@@ -639,6 +646,22 @@
       state.preservedColorsToml
     );
   }
+
+  UI.setOrientation = (nextOrient) => {
+    const normalized = normalizeOrientation(nextOrient);
+    if (normalizeOrientation(state.config.orientation) === normalized) return;
+    const prevSnapshot = {
+      config: cloneConfig(state.config),
+      seedSource: state.uiPrefs.seedSource,
+    };
+    state.config.orientation = normalized;
+    const orientEl = document.getElementById("cfgOrientation");
+    if (orientEl) orientEl.value = normalized;
+    if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+    sim.sync(true);
+    refreshTomlPreview();
+    syncDirtyAndUndo(prevSnapshot, "orientation", false);
+  };
 
   async function loadPreservedColorsToml(timeoutMs = 2000) {
     if (!state.isNativeBridge) return true;
@@ -1027,7 +1050,7 @@
     });
 
     const controlIds = [
-      "cfgColumns", "cfgColumnLayout", "cfgLineHeight", "cfgDisplayStyle", "cfgNerdIcons", "cfgBgOpacity", "cfgFadeMs",
+      "cfgOrientation", "cfgColumns", "cfgColumnLayout", "cfgLineHeight", "cfgDisplayStyle", "cfgNerdIcons", "cfgBgOpacity", "cfgFadeMs",
       "cfgPadTop", "cfgPadBottom", "cfgPadX", "cfgEnabledOnBoot", "cfgEditionMode", "cfgEnableKmsg",
       "cfgEnableLogcat", "cfgEnableVendorProbe", "cfgFps", "cfgPreviewSpeed", "cfgKeepFinished",
       "cfgHideShorter", "cfgKeepFinal", "cfgSfWait", "cfgMaxLive", "cfgShowTimeline",

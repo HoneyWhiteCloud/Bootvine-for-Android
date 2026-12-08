@@ -35,6 +35,7 @@
     ignored_failures: ["wifisar", "catSuspendMode", "dump_mem_info"],
     theme: "tokyo-night",
     style: "kmscon",
+    orientation: "auto",
     monet_seed: "",
     columns: 68,
     column_layout: "auto",
@@ -59,7 +60,6 @@
           lang: parsed.lang || "auto",
           colorMode: parsed.colorMode || "auto",
           seedSource: parsed.seedSource || "monet",
-          simOrientation: parsed.simOrientation || "auto",
           simScaleMode: parsed.simScaleMode || "fit",
           simDemoRes: parsed.simDemoRes || "1080x2376",
         };
@@ -69,7 +69,6 @@
       lang: "auto",
       colorMode: "auto",
       seedSource: "monet",
-      simOrientation: "auto",
       simScaleMode: "fit",
       simDemoRes: "1080x2376",
     };
@@ -481,6 +480,11 @@
     return sections.join("\n\n").trim();
   }
 
+  function normalizeOrientation(rawVal) {
+    const norm = String(rawVal || "").trim().toLowerCase();
+    return norm === "portrait" || norm === "landscape" ? norm : "auto";
+  }
+
   function formatPreviewSpeed(rawVal) {
     const speed = clampFloat(rawVal, 0.5, 8.0, DEFAULT_CONFIG.preview_speed);
     return Math.round(speed * 100) % 10 !== 0 ? speed.toFixed(2) : speed.toFixed(1);
@@ -550,6 +554,7 @@
       "[display]",
       `theme = "${escapeTomlString(cfg.theme)}"`,
       `style = "${escapeTomlString(cfg.style || "kmscon")}"`,
+      `orientation = "${escapeTomlString(normalizeOrientation(cfg.orientation))}"`,
       ...(cfg.theme === "monet" || cfg.monet_seed
         ? [`monet-seed = "${escapeTomlString(cfg.monet_seed || "")}"`]
         : []),
@@ -608,6 +613,7 @@
     shQuote,
     clampInt,
     clampFloat,
+    normalizeOrientation,
     formatPreviewSpeed,
     escapeTomlString,
     extractColorsTomlSections,

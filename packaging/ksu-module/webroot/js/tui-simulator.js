@@ -57,6 +57,14 @@
     return m ? `${Number(m[1])}x${Number(m[2])}` : "";
   }
 
+  function canonicalResToken(raw) {
+    const m = String(raw || "").match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/i);
+    if (!m) return "";
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return `${Math.min(a, b)}x${Math.max(a, b)}`;
+  }
+
   function parseNativePhysicalToken(raw) {
     const str = String(raw || "");
     const matches = str.match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/gi);
@@ -67,13 +75,18 @@
   function extractDeviceSupportedModes(meta) {
     const info = meta || {};
     const activeToken = normalizeResToken(info.display_resolution);
-    const nativeToken = parseNativePhysicalToken(info.display_resolution);
-    const seen = new Set();
+    const rawNativeToken = parseNativePhysicalToken(info.display_resolution);
+    const nativeToken =
+      rawNativeToken && canonicalResToken(rawNativeToken) !== canonicalResToken(activeToken)
+        ? rawNativeToken
+        : "";
+    const seenCanon = new Set();
     const modes = [];
     const pushMode = (val) => {
       const tok = normalizeResToken(val);
-      if (tok && !seen.has(tok)) {
-        seen.add(tok);
+      const canon = canonicalResToken(tok);
+      if (tok && canon && !seenCanon.has(canon)) {
+        seenCanon.add(canon);
         modes.push(tok);
       }
     };
@@ -95,7 +108,7 @@
   }
 
   function resolveOrientedSize(rawW, rawH) {
-    const pref = state.uiPrefs.simOrientation || "auto";
+    const pref = bridge.normalizeOrientation(state.config && state.config.orientation);
     const minDim = Math.min(rawW, rawH);
     const maxDim = Math.max(rawW, rawH);
     if (pref === "portrait") {
@@ -126,6 +139,15 @@
     return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
   }
 
+  function computeEffectiveColumns(width, height, targetCols) {
+    const clamped = Math.max(44, Math.min(128, Number(targetCols) || 68));
+    if (width <= 0 || height <= 0) return clamped;
+    const aspect = width / height;
+    if (aspect <= 0.75) return clamped;
+    const boost = Math.min(1.62, 1.0 + (aspect - 0.75) * 0.65);
+    return Math.min(168, Math.max(clamped, Math.round(clamped * boost)));
+  }
+
   function computeSurfaceGridLayout(ctx, width, height, cfg) {
     const padXRaw = Math.max(0, Math.min(240, Number(cfg.pad_x) || 0));
     const padTopRaw = Math.max(0, Math.min(400, Number(cfg.pad_top) || 0));
@@ -135,15 +157,11 @@
     const padTop = padTopRaw > 0 ? padTopRaw : Math.max(80, Math.floor(height / 25));
     const padBottom = padBottomRaw > 0 ? padBottomRaw : Math.max(48, Math.floor(height / 36));
 
-    const usableW = Math.max(320, width - padX * 2);
-    const usableH = Math.max(480, height - padTop - padBottom);
+    const usableW = Math.max(1, width - padX * 2);
+    const usableH = Math.max(1, height - padTop - padBottom);
 
     const targetCols = Math.max(44, Math.min(128, Number(cfg.columns) || 68));
-    let effectiveCols = targetCols;
-    if (width >= Math.round(height * 0.78) && targetCols <= 76) {
-      const aspectBoost = width / Math.max(1, height * 0.56);
-      effectiveCols = Math.min(124, Math.max(targetCols, Math.round(targetCols * aspectBoost)));
-    }
+    const effectiveCols = computeEffectiveColumns(width, height, targetCols);
 
     const targetCellWidth = usableW / effectiveCols;
     const probeSize = 48;
@@ -159,15 +177,33 @@
       mWidth = ctx.measureText("M").width || textSize * 0.6;
     }
 
-    const cellW = Math.max(8, Math.round(mWidth));
+    let cellW = Math.max(8, Math.round(mWidth));
     const lineHeightRatio = Math.max(0.92, Math.min(1.5, (Number(cfg.line_height_percent) || 104) / 100));
     const approxTextHeight = textSize * 1.14;
-    const cellH = Math.max(14, Math.round(approxTextHeight * lineHeightRatio));
+    let cellH = Math.max(14, Math.round(approxTextHeight * lineHeightRatio));
 
-    const cols = Math.max(44, Math.floor(usableW / cellW));
-    const rows = Math.max(20, Math.floor(usableH / cellH));
-    const originX = Math.floor((width - cols * cellW) / 2);
-    const originY = padTop + Math.max(0, Math.floor((usableH - rows * cellH) / 4));
+    if (20 * cellH > usableH || 44 * cellW > width) {
+      const scaleH = 20 * cellH > usableH ? usableH / (20 * cellH) : 1;
+      const scaleW = 44 * cellW > width ? width / (44 * cellW) : 1;
+      textSize = Math.max(1, textSize * Math.min(scaleH, scaleW));
+      ctx.font = `500 ${textSize}px ${FONT_STACK}`;
+      mWidth = ctx.measureText("M").width || textSize * 0.6;
+      const maxCellW = Math.max(1, Math.floor(width / 44));
+      const maxCellH = Math.max(1, Math.floor(usableH / 20));
+      cellW = Math.min(maxCellW, Math.max(1, Math.floor(mWidth)));
+      cellH = Math.min(maxCellH, Math.max(1, Math.floor(textSize * 1.14 * lineHeightRatio)));
+    }
+
+    const maxCols = Math.max(1, Math.floor(width / cellW));
+    const maxRows = Math.max(1, Math.floor(usableH / cellH));
+    const cols = Math.min(maxCols, Math.max(44, Math.floor(usableW / cellW)));
+    const rows = Math.min(maxRows, Math.max(20, Math.floor(usableH / cellH)));
+    const originX = Math.max(0, Math.floor((width - cols * cellW) / 2));
+    const maxOriginY = Math.max(0, height - padBottom - rows * cellH);
+    const originY = Math.max(
+      0,
+      Math.min(padTop + Math.max(0, Math.floor((usableH - rows * cellH) / 4)), maxOriginY)
+    );
 
     const layoutMode = cfg.column_layout || "auto";
     const compactCols =
@@ -1229,7 +1265,7 @@
 
     const btnRotate = document.getElementById("btnSimRotate");
     if (btnRotate) {
-      const pref = state.uiPrefs.simOrientation || "auto";
+      const pref = bridge.normalizeOrientation(cfg.orientation);
       const label = btnRotate.querySelector("[data-sim-rotate-label]");
       if (label) {
         label.textContent =
@@ -1833,11 +1869,14 @@
     if (btnRotate) {
       btnRotate.addEventListener("click", () => {
         const order = ["auto", "portrait", "landscape"];
-        const cur = state.uiPrefs.simOrientation || "auto";
+        const cur = bridge.normalizeOrientation(state.config && state.config.orientation);
         const next = order[(order.indexOf(cur) + 1) % order.length];
-        state.uiPrefs.simOrientation = next;
-        bridge.saveUiPrefs();
-        scheduleSync(true);
+        if (typeof UI.setOrientation === "function") {
+          UI.setOrientation(next);
+        } else {
+          state.config.orientation = next;
+          scheduleSync(true);
+        }
       });
     }
 
@@ -1986,6 +2025,7 @@
 
   UI.sim = {
     sync: scheduleSync,
+    computeEffectiveColumns,
     syncStickyColumns,
     setMarginHighlight,
     playFadePreview,

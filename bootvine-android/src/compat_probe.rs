@@ -446,13 +446,202 @@ const fn canonical_dim(dim: (u32, u32)) -> (u32, u32) {
     }
 }
 
-fn collect_device_display_modes(
+fn is_quarter_turn_orientation_prop(val: &str) -> bool {
+    let norm = val.trim();
+    norm.eq_ignore_ascii_case("ORIENTATION_90")
+        || norm.eq_ignore_ascii_case("ORIENTATION_270")
+        || norm == "90"
+        || norm == "270"
+}
+
+fn has_installed_quarter_turn(props_text: &str) -> bool {
+    [
+        "ro.surface_flinger.primary_display_orientation",
+        "ro.boot.primary_display_orientation",
+    ]
+    .into_iter()
+    .filter_map(|key| lookup_prop(props_text, key))
+    .any(|val| is_quarter_turn_orientation_prop(&val))
+}
+
+fn parse_spaced_or_compact_pair(raw: &str) -> Option<(u32, u32)> {
+    let trimmed = raw.trim_start();
+    let w_end = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if w_end == 0 {
+        return None;
+    }
+    let w: u32 = trimmed[..w_end].parse().ok()?;
+    let after_w = trimmed[w_end..].trim_start();
+    let rest = after_w.strip_prefix(['x', '×', 'X'])?.trim_start();
+    let h_end = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if h_end == 0 {
+        return None;
+    }
+    let h: u32 = rest[..h_end].parse().ok()?;
+    if w > 100 && h > 100 && w <= 16_384 && h <= 16_384 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn is_primary_display_info_line(line: &str) -> bool {
+    if line.contains("type VIRTUAL")
+        || line.contains("type EXTERNAL")
+        || line.contains("type WIFI")
+        || line.contains("type OVERLAY")
+    {
+        return false;
+    }
+    if let Some(idx) = line.find("displayId ") {
+        let after = &line[idx + "displayId ".len()..];
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() && digits != "0" {
+            return false;
+        }
+    }
+    true
+}
+
+fn extract_real_size_from_display_info(line: &str) -> Option<(u32, u32)> {
+    let idx = line.find("real ")?;
+    parse_spaced_or_compact_pair(&line[idx + "real ".len()..])
+}
+
+fn extract_primary_logical_size(dumpsys_display: &str) -> Option<(u32, u32)> {
+    let mut base_candidate = None;
+    let mut in_primary_logical_block = true;
+    for raw_line in dumpsys_display.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("LogicalDisplay:")
+            && let Some(id_idx) = rest.find("id=")
+        {
+            let after = &rest[id_idx + 3..];
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            in_primary_logical_block = digits.is_empty() || digits == "0";
+        } else if let Some(id_idx) = line.find("mDisplayId=") {
+            let after = &line[id_idx + "mDisplayId=".len()..];
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty() {
+                in_primary_logical_block = digits == "0";
+            }
+        }
+
+        if line.contains("DisplayInfo{")
+            && is_primary_display_info_line(line)
+            && let Some(real_pair) = extract_real_size_from_display_info(line)
+        {
+            if line.contains("mOverrideDisplayInfo=") || line.contains("mInfo=") {
+                return Some(real_pair);
+            }
+            if line.contains("mBaseDisplayInfo=") {
+                base_candidate.get_or_insert(real_pair);
+            } else {
+                return Some(real_pair);
+            }
+        }
+
+        if in_primary_logical_block
+            && let Some(w_idx) = line.find("logicalWidth=")
+            && let Some(h_idx) = line.find("logicalHeight=")
+            && h_idx > w_idx
+        {
+            let w_digits: String = line[w_idx + "logicalWidth=".len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let h_digits: String = line[h_idx + "logicalHeight=".len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let (Ok(w), Ok(h)) = (w_digits.parse::<u32>(), h_digits.parse::<u32>())
+                && w > 100
+                && h > 100
+                && w <= 16_384
+                && h <= 16_384
+            {
+                base_candidate.get_or_insert((w, h));
+            }
+        }
+    }
+    base_candidate
+}
+
+const fn swap_if_portrait(dim: (u32, u32)) -> (u32, u32) {
+    if dim.0 < dim.1 { (dim.1, dim.0) } else { dim }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct OrientedDisplaySizes {
+    active: Option<(u32, u32)>,
+    distinct_native: Option<(u32, u32)>,
+}
+
+fn resolve_oriented_display_sizes(
     wm_out: Option<&str>,
     drm_modes: &[String],
     dumpsys_display: Option<&str>,
-) -> Vec<String> {
+    installed_quarter_turn: bool,
+) -> OrientedDisplaySizes {
     let sizes = parse_wm_sizes(wm_out);
-    let active = sizes.override_size.or(sizes.physical);
+    let live_logical = dumpsys_display.and_then(extract_primary_logical_size);
+    let raw_active = sizes.override_size.or(sizes.physical);
+
+    if let Some(raw_act) = raw_active {
+        let active = if let Some(live) = live_logical
+            && (canonical_dim(live) == canonical_dim(raw_act)
+                || sizes
+                    .physical
+                    .is_some_and(|p| canonical_dim(live) == canonical_dim(p)))
+        {
+            normalize_and_match_aspect(raw_act, Some(live))
+        } else if sizes.override_size.is_none() && installed_quarter_turn {
+            swap_if_portrait(raw_act)
+        } else {
+            raw_act
+        };
+
+        let distinct_native = sizes
+            .physical
+            .filter(|phys| canonical_dim(*phys) != canonical_dim(active))
+            .map(|phys| normalize_and_match_aspect(phys, Some(active)));
+        return OrientedDisplaySizes {
+            active: Some(active),
+            distinct_native,
+        };
+    }
+
+    if let Some(first_drm) = drm_modes.iter().find_map(|line| parse_res_pair(line)) {
+        let active = if let Some(live) = live_logical
+            && canonical_dim(live) == canonical_dim(first_drm)
+        {
+            live
+        } else if installed_quarter_turn {
+            (first_drm.1, first_drm.0)
+        } else {
+            first_drm
+        };
+        return OrientedDisplaySizes {
+            active: Some(active),
+            distinct_native: None,
+        };
+    }
+
+    OrientedDisplaySizes {
+        active: live_logical,
+        distinct_native: None,
+    }
+}
+
+fn collect_device_display_modes_with_orientation(
+    wm_out: Option<&str>,
+    drm_modes: &[String],
+    dumpsys_display: Option<&str>,
+    installed_quarter_turn: bool,
+) -> Vec<String> {
+    let resolved =
+        resolve_oriented_display_sizes(wm_out, drm_modes, dumpsys_display, installed_quarter_turn);
+    let active = resolved.active;
     let drm_pairs: Vec<(u32, u32)> = drm_modes
         .iter()
         .filter_map(|line| parse_res_pair(line))
@@ -460,11 +649,8 @@ fn collect_device_display_modes(
     let reference = active.or_else(|| drm_pairs.first().copied());
 
     let mut extras = Vec::new();
-    if let Some(p) = sizes.physical {
-        let norm_p = normalize_and_match_aspect(p, reference);
-        if active.is_none_or(|act| canonical_dim(norm_p) != canonical_dim(act)) {
-            extras.push(norm_p);
-        }
+    if let Some(norm_p) = resolved.distinct_native {
+        extras.push(norm_p);
     }
     for cand in drm_pairs {
         let norm = normalize_and_match_aspect(cand, reference);
@@ -499,16 +685,31 @@ fn collect_device_display_modes(
     ordered
 }
 
-fn detect_display_resolution(lang: UiLang, wm_out: Option<&str>, drm_modes: &[String]) -> String {
-    let sizes = parse_wm_sizes(wm_out);
-    match (sizes.physical, sizes.override_size) {
-        (Some((pw, ph)), Some((ow, oh))) if (pw, ph) != (ow, oh) => {
+#[cfg(test)]
+fn collect_device_display_modes(
+    wm_out: Option<&str>,
+    drm_modes: &[String],
+    dumpsys_display: Option<&str>,
+) -> Vec<String> {
+    collect_device_display_modes_with_orientation(wm_out, drm_modes, dumpsys_display, false)
+}
+
+fn detect_display_resolution_with_orientation(
+    lang: UiLang,
+    wm_out: Option<&str>,
+    drm_modes: &[String],
+    dumpsys_display: Option<&str>,
+    installed_quarter_turn: bool,
+) -> String {
+    let resolved =
+        resolve_oriented_display_sizes(wm_out, drm_modes, dumpsys_display, installed_quarter_turn);
+    match (resolved.active, resolved.distinct_native) {
+        (Some((aw, ah)), Some((pw, ph))) => {
             let tag = tr(lang, "原生", "原生", "native");
-            return format!("{ow}x{oh} ({tag} {pw}x{ph})");
+            return format!("{aw}x{ah} ({tag} {pw}x{ph})");
         }
-        (Some((pw, ph)), _) => return format!("{pw}x{ph}"),
-        (None, Some((ow, oh))) => return format!("{ow}x{oh}"),
-        (None, None) => {}
+        (Some((aw, ah)), None) => return format!("{aw}x{ah}"),
+        (None, _) => {}
     }
     if let Some(first) = drm_modes.first() {
         return first.clone();
@@ -516,13 +717,24 @@ fn detect_display_resolution(lang: UiLang, wm_out: Option<&str>, drm_modes: &[St
     tr(lang, "动态自适应", "動態自適應", "Dynamic Auto").to_owned()
 }
 
-fn probe_display_metadata(lang: UiLang) -> (String, Vec<String>) {
+fn probe_display_metadata(lang: UiLang, props_text: &str) -> (String, Vec<String>) {
+    let installed_quarter_turn = has_installed_quarter_turn(props_text);
     let wm_out = run_cmd("/system/bin/cmd", &["window", "size"]);
     let drm_modes = collect_drm_modes_lines();
     let dumpsys_display = run_cmd("/system/bin/dumpsys", &["display"]);
-    let display_resolution = detect_display_resolution(lang, wm_out.as_deref(), &drm_modes);
-    let display_modes =
-        collect_device_display_modes(wm_out.as_deref(), &drm_modes, dumpsys_display.as_deref());
+    let display_resolution = detect_display_resolution_with_orientation(
+        lang,
+        wm_out.as_deref(),
+        &drm_modes,
+        dumpsys_display.as_deref(),
+        installed_quarter_turn,
+    );
+    let display_modes = collect_device_display_modes_with_orientation(
+        wm_out.as_deref(),
+        &drm_modes,
+        dumpsys_display.as_deref(),
+        installed_quarter_turn,
+    );
     (display_resolution, display_modes)
 }
 
@@ -1257,7 +1469,7 @@ pub fn probe_live_compatibility_with_lang(
     });
     let root_provider = detect_root_provider();
     let selinux_mode = detect_selinux_mode();
-    let (display_resolution, display_modes) = probe_display_metadata(lang);
+    let (display_resolution, display_modes) = probe_display_metadata(lang, &props_text);
     let allow_settings_monet = sdk_int == 0 || sdk_int >= 31;
     let monet_seed =
         probe_system_monet_rgb(allow_settings_monet).map_or_else(String::new, format_rgb_hex);
@@ -1608,9 +1820,10 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
     );
     let _ = writeln!(
         out,
-        "    \"theme\": \"{}\", \"style\": \"{}\", \"monet_seed\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
+        "    \"theme\": \"{}\", \"style\": \"{}\", \"orientation\": \"{}\", \"monet_seed\": \"{}\", \"columns\": {}, \"column_layout\": \"{}\", \"pad_top\": {}, \"pad_bottom\": {}, \"pad_x\": {},",
         d.theme.as_str(),
         d.style.as_str(),
+        d.orientation.as_str(),
         json_escape(&d.monet_seed),
         d.columns,
         d.column_layout.as_str(),
@@ -1878,6 +2091,73 @@ mod tests {
         let drm_with_suffixes = vec!["1080x2400p60".to_owned(), "1440x3200-120".to_owned()];
         let modes2 = collect_device_display_modes(None, &drm_with_suffixes, None);
         assert_eq!(modes2, vec!["1080x2400", "1440x3200"]);
+
+        // Rotated portrait DSI panel on landscape tablet must not emit fake "(native 1600x2560)"
+        assert_eq!(
+            detect_display_resolution_with_orientation(
+                UiLang::En,
+                Some(rotated_wm),
+                &[],
+                None,
+                false
+            ),
+            "2560x1600"
+        );
+
+        // True resolution scaling override keeps native physical tag
+        let scaled_wm = "Physical size: 1440x3168\nOverride size: 1080x2376\n";
+        assert_eq!(
+            detect_display_resolution_with_orientation(
+                UiLang::En,
+                Some(scaled_wm),
+                &[],
+                None,
+                false
+            ),
+            "1080x2376 (native 1440x3168)"
+        );
+
+        // Portrait DSI tablet detected via ro.surface_flinger.primary_display_orientation=ORIENTATION_90
+        let tablet_props = "[ro.surface_flinger.primary_display_orientation]: [ORIENTATION_90]\n";
+        assert!(has_installed_quarter_turn(tablet_props));
+        let tablet_drm = vec!["1600x2560p120".to_owned(), "1200x1920p60".to_owned()];
+        assert_eq!(
+            detect_display_resolution_with_orientation(UiLang::ZhCn, None, &tablet_drm, None, true),
+            "2560x1600"
+        );
+        assert_eq!(
+            collect_device_display_modes_with_orientation(None, &tablet_drm, None, true),
+            vec!["2560x1600", "1920x1200"]
+        );
+
+        // Live dumpsys display logical viewport overrides unrotated Physical size on rotated tablets/phones
+        let live_dumpsys = concat!(
+            "  LogicalDisplay: id=0\n",
+            "    mBaseDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, real 1600 x 2560, rotation 0}\n",
+            "    mOverrideDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, real 2560 x 1600, rotation 1}\n",
+            "  LogicalDisplay: id=2\n",
+            "    mOverrideDisplayInfo=DisplayInfo{\"External\", displayId 2, type EXTERNAL, real 3840 x 2160}\n",
+        );
+        let unrotated_tablet_wm = "Physical size: 1600x2560\n";
+        assert_eq!(
+            detect_display_resolution_with_orientation(
+                UiLang::En,
+                Some(unrotated_tablet_wm),
+                &tablet_drm,
+                Some(live_dumpsys),
+                false
+            ),
+            "2560x1600"
+        );
+        assert_eq!(
+            collect_device_display_modes_with_orientation(
+                Some(unrotated_tablet_wm),
+                &tablet_drm,
+                Some(live_dumpsys),
+                false
+            ),
+            vec!["2560x1600", "1920x1200"]
+        );
     }
 
     #[test]

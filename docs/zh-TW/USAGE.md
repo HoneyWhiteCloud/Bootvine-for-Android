@@ -65,6 +65,7 @@ ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
 [display]
 theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
 style = "kmscon"                     # "kmscon" (現代富渲染) | "console" (原版核心 VT 終端機風格)
+orientation = "auto"                 # "auto" (跟隨實機：手機直向/平板橫向) | "portrait" | "landscape"
 # monet-seed = "#4f63ac"             # 選用：當 theme = "monet" 且無法讀取系統桌布設定時的退回種子色
 columns = 68                         # 終端機網格欄數 (48..=116)，欄數越小字級越大，直立手機建議 62~72
 column-layout = "auto"               # "auto" (直立雙欄/寬螢幕多欄) | "compact" | "multi"

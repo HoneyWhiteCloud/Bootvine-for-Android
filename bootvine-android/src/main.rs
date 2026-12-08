@@ -21,7 +21,8 @@ use std::{
 
 use bootvine_android::{
     android_config::{
-        DEFAULT_CMD_TIMEOUT, DisplayStyle, FullAndroidConfig, ThemePreset, decode_utf8_lenient,
+        DEFAULT_CMD_TIMEOUT, DisplayConfig, DisplayOrientation, DisplayStyle, FullAndroidConfig,
+        IconMode, ThemePreset, compute_effective_columns, decode_utf8_lenient,
         probe_system_monet_rgb, run_command_with_timeout,
     },
     android_vocabulary::android_vocabulary,
@@ -207,6 +208,7 @@ impl Drop for SurfaceHostProcess {
 
 struct SurfaceSession {
     proc: SurfaceHostProcess,
+    line_rx: Receiver<String>,
     cols: u16,
     rows: u16,
     nerd_icons: bool,
@@ -490,6 +492,8 @@ fn build_surface_host_command(
         .arg("bootvine.SurfaceHost")
         .arg("--font")
         .arg(&font_path)
+        .arg("--orientation")
+        .arg(cfg.display.orientation.as_str())
         .arg("--columns")
         .arg(cfg.display.columns.to_string())
         .arg("--pad-top")
@@ -637,10 +641,27 @@ impl SurfaceSession {
         let nerd_icons = cfg.display.nerd_icons.resolve(surface_nerd);
         Ok(Self {
             proc,
+            line_rx,
             cols,
             rows,
             nerd_icons,
         })
+    }
+
+    fn poll_grid_resize(&mut self, icon_mode: IconMode) -> bool {
+        let mut changed = false;
+        while let Ok(line) = self.line_rx.try_recv() {
+            if let Some((cols, rows, surface_nerd)) = parse_grid_handshake(&line) {
+                let nerd_icons = icon_mode.resolve(surface_nerd);
+                if self.cols != cols || self.rows != rows || self.nerd_icons != nerd_icons {
+                    self.cols = cols;
+                    self.rows = rows;
+                    self.nerd_icons = nerd_icons;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     fn send_frame(&mut self, packet: &[u8]) -> io::Result<()> {
@@ -1668,6 +1689,32 @@ fn sync_render_cache(
     }
 }
 
+fn apply_polled_grid_resize(
+    session: &mut SurfaceSession,
+    cache: &mut CachedRenderState,
+    origin: &BootOrigin,
+    display: &DisplayConfig,
+    last_frame_sent: &mut Option<Duration>,
+    log_resize: bool,
+) {
+    if session.poll_grid_resize(display.nerd_icons) {
+        if log_resize {
+            log_live_milestone(&format!(
+                "SurfaceHost grid resized -> {}x{} (nerd={})",
+                session.cols, session.rows, session.nerd_icons
+            ));
+        }
+        cache.ensure_matching(
+            origin,
+            display.style,
+            session.cols,
+            session.rows,
+            session.nerd_icons,
+        );
+        *last_frame_sent = None;
+    }
+}
+
 fn drive_live_render_loop(
     ctx: &LiveLoopContext<'_>,
     rx: &Receiver<AndroidEvent>,
@@ -1719,6 +1766,14 @@ fn drive_live_render_loop(
         }
 
         if let (Some(active_surface), Some(cache)) = (surface.as_mut(), render_state.as_mut()) {
+            apply_polled_grid_resize(
+                active_surface,
+                cache,
+                ctx.origin,
+                &ctx.cfg.display,
+                &mut last_frame_sent,
+                true,
+            );
             let packet = cache.render_diff(state, ctx.cfg, ctx.colors, now);
             if should_send_frame_packet(cache.has_previous, &packet, now, last_frame_sent) {
                 if let Err(err) = active_surface.send_frame(&packet) {
@@ -2216,6 +2271,14 @@ fn run_preview(module_dir: &Path, root_prefix: &Path, cfg: &FullAndroidConfig) -
         );
 
         let display_now = simulated_now.min(end_boot_ts);
+        apply_polled_grid_resize(
+            &mut surface,
+            &mut render_state,
+            &origin,
+            &cfg.display,
+            &mut last_frame_sent,
+            false,
+        );
         let packet = render_state.render_diff(&state, cfg, colors, display_now);
         if should_send_frame_packet(
             render_state.has_previous,
@@ -2274,6 +2337,15 @@ fn replay_recorded_events_to_completion(
     }
 }
 
+fn resolve_dump_text_dimensions(display: &DisplayConfig) -> (u16, u16) {
+    let base_cols = display.columns.max(48);
+    if display.orientation == DisplayOrientation::Landscape {
+        (compute_effective_columns(2560, 1600, base_cols), 34)
+    } else {
+        (base_cols, 40)
+    }
+}
+
 fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result<()> {
     let (origin, events, end_boot_ts) = collect_recorded_boot_events(root_prefix, cfg);
     let vocabulary = android_vocabulary();
@@ -2292,7 +2364,7 @@ fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result
         colors,
         &glyphs,
         end_boot_ts,
-        (cfg.display.columns.max(48), 40),
+        resolve_dump_text_dimensions(&cfg.display),
     );
     let mut stdout = io::stdout();
     for row in 0..buffer.area.height {
@@ -3259,5 +3331,43 @@ on early-init
         );
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn surface_host_command_forwards_orientation_and_dump_text_adapts_landscape() {
+        use std::path::Path;
+
+        use bootvine_android::android_config::{DisplayOrientation, FullAndroidConfig};
+
+        use super::{ZygoteRuntimeEnv, build_surface_host_command, resolve_dump_text_dimensions};
+
+        let cfg = FullAndroidConfig::parse_toml_str(
+            "[display]\norientation = \"landscape\"\ncolumns = 68\n",
+        );
+        assert_eq!(cfg.display.orientation, DisplayOrientation::Landscape);
+
+        let cmd = build_surface_host_command(
+            Path::new("/data/adb/modules/bootvine"),
+            &cfg,
+            &ZygoteRuntimeEnv::default(),
+        );
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|a| a.to_str().expect("utf-8 arg"))
+            .collect();
+        let orient_pos = args
+            .iter()
+            .position(|&a| a == "--orientation")
+            .expect("--orientation flag must be passed to SurfaceHost");
+        assert_eq!(args.get(orient_pos + 1).copied(), Some("landscape"));
+
+        assert_eq!(resolve_dump_text_dimensions(&cfg.display), (106, 34));
+        let portrait_cfg = FullAndroidConfig::parse_toml_str(
+            "[display]\norientation = \"portrait\"\ncolumns = 68\n",
+        );
+        assert_eq!(
+            resolve_dump_text_dimensions(&portrait_cfg.display),
+            (68, 40)
+        );
     }
 }

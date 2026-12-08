@@ -797,6 +797,61 @@ impl AndroidRuntimeConfig {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+pub enum DisplayOrientation {
+    #[default]
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+impl DisplayOrientation {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+
+    #[must_use]
+    pub const fn resolve_size(self, raw_w: u32, raw_h: u32) -> (u32, u32) {
+        let (min_dim, max_dim) = if raw_w <= raw_h {
+            (raw_w, raw_h)
+        } else {
+            (raw_h, raw_w)
+        };
+        match self {
+            Self::Auto => (raw_w, raw_h),
+            Self::Portrait => (min_dim, max_dim),
+            Self::Landscape => (max_dim, min_dim),
+        }
+    }
+}
+
+#[must_use]
+pub fn compute_effective_columns(width: u32, height: u32, target_columns: u16) -> u16 {
+    let clamped = target_columns.clamp(44, 128);
+    if width == 0 || height == 0 {
+        return clamped;
+    }
+    let aspect = f64::from(width) / f64::from(height);
+    if aspect <= 0.75 {
+        return clamped;
+    }
+    let boost = (1.0 + (aspect - 0.75) * 0.65).min(1.62);
+    let scaled = (f64::from(clamped) * boost).round().clamp(44.0, 168.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scaled column count is clamped to 44.0..=168.0 before rounding"
+    )]
+    let boosted = scaled as u16;
+    boosted.max(clamped).min(168)
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub enum ColumnLayout {
     #[default]
     Auto,
@@ -829,6 +884,7 @@ impl ColumnLayout {
 pub struct DisplayConfig {
     pub theme: ThemePreset,
     pub style: DisplayStyle,
+    pub orientation: DisplayOrientation,
     pub monet_seed: String,
     pub columns: u16,
     pub column_layout: ColumnLayout,
@@ -846,6 +902,7 @@ impl Default for DisplayConfig {
         Self {
             theme: ThemePreset::TokyoNight,
             style: DisplayStyle::Kmscon,
+            orientation: DisplayOrientation::Auto,
             monet_seed: String::new(),
             columns: 68,
             column_layout: ColumnLayout::Auto,
@@ -1050,6 +1107,7 @@ fn parse_display_section(section: Option<&Value>) -> DisplayConfig {
     DisplayConfig {
         theme: parse_field(table, "theme", defaults.theme),
         style: parse_field(table, "style", defaults.style),
+        orientation: parse_field(table, "orientation", defaults.orientation),
         monet_seed: parse_field(table, "monet-seed", defaults.monet_seed),
         columns: parse_field(table, "columns", defaults.columns),
         column_layout: parse_field(table, "column-layout", defaults.column_layout),
@@ -1603,5 +1661,67 @@ wait-for-display-manager = "300s"
         assert_eq!(parsed.screen.timing.hide_runs_shorter_than, cap);
         assert_eq!(parsed.screen.timing.keep_final_frame_for, cap);
         assert_eq!(parsed.screen.timing.wait_for_display_manager, cap);
+    }
+
+    #[test]
+    fn parses_display_orientation_and_scales_tablet_columns_monotonically() {
+        let default_cfg = FullAndroidConfig::default();
+        assert_eq!(default_cfg.display.orientation, DisplayOrientation::Auto);
+
+        let landscape_cfg =
+            FullAndroidConfig::parse_toml_str("[display]\norientation = \"landscape\"\n");
+        assert_eq!(
+            landscape_cfg.display.orientation,
+            DisplayOrientation::Landscape
+        );
+        assert_eq!(
+            landscape_cfg.display.orientation.resolve_size(1080, 2376),
+            (2376, 1080)
+        );
+        assert_eq!(
+            landscape_cfg.display.orientation.resolve_size(2560, 1600),
+            (2560, 1600)
+        );
+
+        let portrait_cfg =
+            FullAndroidConfig::parse_toml_str("[display]\norientation = \"portrait\"\n");
+        assert_eq!(
+            portrait_cfg.display.orientation,
+            DisplayOrientation::Portrait
+        );
+        assert_eq!(
+            portrait_cfg.display.orientation.resolve_size(2560, 1600),
+            (1600, 2560)
+        );
+
+        let bogus_cfg =
+            FullAndroidConfig::parse_toml_str("[display]\norientation = \"upside-down\"\n");
+        assert_eq!(bogus_cfg.display.orientation, DisplayOrientation::Auto);
+
+        // Portrait phone & portrait tablet keep exact target columns
+        assert_eq!(compute_effective_columns(1080, 2376, 68), 68);
+        assert_eq!(compute_effective_columns(1600, 2560, 68), 68);
+
+        // 16:10 landscape tablet (2560x1600) & 20:9 landscape phone (2376x1080) scale monotonically
+        let mut prev_tab = 0u16;
+        let mut prev_phone_land = 0u16;
+        for cols in (44..=128).step_by(2) {
+            let tab = compute_effective_columns(2560, 1600, cols);
+            let phone_land = compute_effective_columns(2376, 1080, cols);
+            assert!(
+                tab >= prev_tab,
+                "tablet cols must be monotonic at {cols}: {tab} < {prev_tab}"
+            );
+            assert!(
+                phone_land >= prev_phone_land,
+                "landscape phone cols must be monotonic at {cols}: {phone_land} < {prev_phone_land}"
+            );
+            prev_tab = tab;
+            prev_phone_land = phone_land;
+        }
+        assert_eq!(compute_effective_columns(2560, 1600, 44), 68);
+        assert_eq!(compute_effective_columns(2560, 1600, 68), 106);
+        assert_eq!(compute_effective_columns(2048, 1536, 68), 94);
+        assert_eq!(compute_effective_columns(2376, 1080, 68), 110);
     }
 }

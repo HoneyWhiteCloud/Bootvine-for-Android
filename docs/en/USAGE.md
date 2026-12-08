@@ -65,6 +65,7 @@ ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
 [display]
 theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
 style = "kmscon"                     # "kmscon" (rich Powerline/rounded) | "console" (classic Linux VT style)
+orientation = "auto"                 # "auto" (follow device: portrait phones / landscape tablets) | "portrait" | "landscape"
 # monet-seed = "#4f63ac"             # Optional fallback hex seed when theme = "monet" and system wallpaper seed is unreadable
 columns = 68                         # Terminal grid columns (48..=116); fewer columns = larger font (62~72 recommended for phones)
 column-layout = "auto"               # "auto" (2-col portrait / multi-col wide) | "compact" | "multi"

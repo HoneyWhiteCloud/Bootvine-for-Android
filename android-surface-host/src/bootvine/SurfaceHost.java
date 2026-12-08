@@ -30,10 +30,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class SurfaceHost {
+    static final int ORIENT_AUTO = 0;
+    static final int ORIENT_PORTRAIT = 1;
+    static final int ORIENT_LANDSCAPE = 2;
+
     private static final byte[] MAGIC = new byte[]{'B', 'V', 'F', '1'};
     private static final int CELL_FLAG_BOLD = 0x01;
     private static final int CELL_FLAG_WIDE_LEAD = 0x02;
@@ -84,12 +89,105 @@ public final class SurfaceHost {
     private static Method cachedModeHeightGetter = null;
     private static boolean txApplyBoolLookedUp = false;
     private static Method txApplyBoolMethod = null;
+    private static boolean dmMethodsLookedUp = false;
+    private static Method smCheckServiceMethod = null;
+    private static Method dmStubAsInterfaceMethod = null;
+    private static IBinder cachedDmBinder = null;
+    private static Object cachedDmInterface = null;
+    private static Method cachedDmGetDisplayInfoMethod = null;
+    private static Class<?> cachedDisplayInfoClass = null;
+    private static Field cachedLogicalWidthField = null;
+    private static Field cachedLogicalHeightField = null;
+    private static Field cachedLayerStackField = null;
+    private static Boolean cachedInstalledQuarterTurn = null;
+    private static boolean staticDisplayMethodsLookedUp = false;
+    private static Method getStaticDisplayInfoByIdMethod = null;
+    private static Method getStaticDisplayInfoByTokenMethod = null;
 
     private SurfaceHost() {
     }
 
-    private static final class HostOptions {
+    static int parseOrientationMode(String raw) {
+        if (raw == null) {
+            return ORIENT_AUTO;
+        }
+        String norm = raw.trim().toLowerCase(Locale.ROOT);
+        if ("portrait".equals(norm)) {
+            return ORIENT_PORTRAIT;
+        }
+        if ("landscape".equals(norm)) {
+            return ORIENT_LANDSCAPE;
+        }
+        return ORIENT_AUTO;
+    }
+
+    static String orientationModeLabel(int mode) {
+        if (mode == ORIENT_PORTRAIT) {
+            return "portrait";
+        }
+        if (mode == ORIENT_LANDSCAPE) {
+            return "landscape";
+        }
+        return "auto";
+    }
+
+    static DisplayMetricsInfo resolveTargetLogicalSize(int viewportW, int viewportH, int orientationMode) {
+        int minDim = Math.min(viewportW, viewportH);
+        int maxDim = Math.max(viewportW, viewportH);
+        if (orientationMode == ORIENT_PORTRAIT) {
+            return new DisplayMetricsInfo(minDim, maxDim);
+        }
+        if (orientationMode == ORIENT_LANDSCAPE) {
+            return new DisplayMetricsInfo(maxDim, minDim);
+        }
+        return new DisplayMetricsInfo(viewportW, viewportH);
+    }
+
+    static int computeEffectiveColumns(int width, int height, int targetColumns) {
+        int clamped = Math.max(44, Math.min(128, targetColumns));
+        if (width <= 0 || height <= 0) {
+            return clamped;
+        }
+        double aspect = (double) width / (double) height;
+        if (aspect <= 0.75) {
+            return clamped;
+        }
+        double boost = Math.min(1.62, 1.0 + (aspect - 0.75) * 0.65);
+        int boosted = (int) Math.round((double) clamped * boost);
+        return Math.min(168, Math.max(clamped, boosted));
+    }
+
+    static boolean isQuarterTurnRotation(int rotation) {
+        return rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+    }
+
+    static boolean isQuarterTurnProperty(String propVal) {
+        if (propVal == null) {
+            return false;
+        }
+        String norm = propVal.trim();
+        return "ORIENTATION_90".equalsIgnoreCase(norm)
+                || "ORIENTATION_270".equalsIgnoreCase(norm)
+                || "90".equals(norm)
+                || "270".equals(norm);
+    }
+
+    static DisplayMetricsInfo applyInstalledOrientation(DisplayMetricsInfo physicalSize, boolean quarterTurn) {
+        if (physicalSize == null || !quarterTurn) {
+            return physicalSize;
+        }
+        return new DisplayMetricsInfo(physicalSize.height, physicalSize.width, physicalSize.layerStack);
+    }
+
+    static boolean requiresQuarterTurnBlit(int viewportW, int viewportH, int logicalW, int logicalH) {
+        return viewportW != viewportH
+                && logicalW != logicalH
+                && ((viewportW > viewportH) != (logicalW > logicalH));
+    }
+
+    static final class HostOptions {
         String fontPath = null;
+        int orientationMode = ORIENT_AUTO;
         int targetColumns = DEFAULT_TARGET_COLUMNS;
         int padTop = 0;
         int padBottom = 0;
@@ -108,6 +206,9 @@ public final class SurfaceHost {
                 String val = args[i + 1];
                 if ("--font".equals(key)) {
                     opts.fontPath = val;
+                    i++;
+                } else if ("--orientation".equals(key)) {
+                    opts.orientationMode = parseOrientationMode(val);
                     i++;
                 } else if ("--columns".equals(key)) {
                     opts.targetColumns = clamp(parseIntOrDefault(val, DEFAULT_TARGET_COLUMNS), 44, 128);
@@ -148,13 +249,19 @@ public final class SurfaceHost {
         }
     }
 
-    private static final class DisplayMetricsInfo {
+    static final class DisplayMetricsInfo {
         final int width;
         final int height;
+        final int layerStack;
 
         DisplayMetricsInfo(int width, int height) {
+            this(width, height, 0);
+        }
+
+        DisplayMetricsInfo(int width, int height, int layerStack) {
             this.width = width;
             this.height = height;
+            this.layerStack = Math.max(0, layerStack);
         }
     }
 
@@ -957,6 +1064,134 @@ public final class SurfaceHost {
         return null;
     }
 
+    private static String readSystemProperty(String key) {
+        try {
+            Class<?> spClass = Class.forName("android.os.SystemProperties");
+            Method getMethod = findMethod(spClass, "get", String.class, String.class);
+            Object res = getMethod.invoke(null, key, "");
+            return (res != null) ? res.toString().trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean queryInstalledQuarterTurn() {
+        if (cachedInstalledQuarterTurn != null) {
+            return cachedInstalledQuarterTurn.booleanValue();
+        }
+        if (!staticDisplayMethodsLookedUp) {
+            staticDisplayMethodsLookedUp = true;
+            try {
+                getStaticDisplayInfoByIdMethod =
+                        findMethod(SurfaceControl.class, "getStaticDisplayInfo", long.class);
+            } catch (Throwable ignored) {
+            }
+            try {
+                getStaticDisplayInfoByTokenMethod =
+                        findMethod(SurfaceControl.class, "getStaticDisplayInfo", IBinder.class);
+            } catch (Throwable ignored) {
+            }
+        }
+        Object staticInfo = null;
+        if (getStaticDisplayInfoByIdMethod != null && cachedPrimaryDisplayId != null) {
+            try {
+                staticInfo = getStaticDisplayInfoByIdMethod.invoke(null, cachedPrimaryDisplayId.longValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        if (staticInfo == null && getStaticDisplayInfoByTokenMethod != null) {
+            IBinder token = queryPrimaryDisplayToken();
+            if (token != null) {
+                try {
+                    staticInfo = getStaticDisplayInfoByTokenMethod.invoke(null, token);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (staticInfo != null) {
+            try {
+                Field orientField = findField(staticInfo.getClass(), "installOrientation");
+                int installOrient = orientField.getInt(staticInfo);
+                boolean quarter = isQuarterTurnRotation(installOrient);
+                cachedInstalledQuarterTurn = Boolean.valueOf(quarter);
+                return quarter;
+            } catch (Throwable ignored) {
+            }
+        }
+        String sfProp = readSystemProperty("ro.surface_flinger.primary_display_orientation");
+        String bootProp = readSystemProperty("ro.boot.primary_display_orientation");
+        if (!sfProp.isEmpty() || !bootProp.isEmpty()) {
+            boolean quarter = isQuarterTurnProperty(sfProp) || isQuarterTurnProperty(bootProp);
+            cachedInstalledQuarterTurn = Boolean.valueOf(quarter);
+            return quarter;
+        }
+        if (displayReflectionReady) {
+            cachedInstalledQuarterTurn = Boolean.FALSE;
+        }
+        return false;
+    }
+
+    private static DisplayMetricsInfo queryDisplayManagerLogicalSize() {
+        if (!dmMethodsLookedUp) {
+            dmMethodsLookedUp = true;
+            try {
+                Class<?> smClass = Class.forName("android.os.ServiceManager");
+                smCheckServiceMethod = findMethod(smClass, "checkService", String.class);
+                Class<?> dmStubClass = Class.forName("android.hardware.display.IDisplayManager$Stub");
+                dmStubAsInterfaceMethod = findMethod(dmStubClass, "asInterface", IBinder.class);
+            } catch (Throwable ignored) {
+                smCheckServiceMethod = null;
+                dmStubAsInterfaceMethod = null;
+            }
+        }
+        if (smCheckServiceMethod == null || dmStubAsInterfaceMethod == null) {
+            return null;
+        }
+        try {
+            IBinder dmBinder = (IBinder) smCheckServiceMethod.invoke(null, "display");
+            if (dmBinder == null) {
+                return null;
+            }
+            Object dm = cachedDmInterface;
+            if (dm == null || dmBinder != cachedDmBinder) {
+                dm = dmStubAsInterfaceMethod.invoke(null, dmBinder);
+                if (dm == null) {
+                    return null;
+                }
+                cachedDmBinder = dmBinder;
+                cachedDmInterface = dm;
+                cachedDmGetDisplayInfoMethod = findMethod(dm.getClass(), "getDisplayInfo", int.class);
+            }
+            if (cachedDmGetDisplayInfoMethod == null) {
+                return null;
+            }
+            Object info = cachedDmGetDisplayInfoMethod.invoke(dm, 0);
+            if (info == null) {
+                return null;
+            }
+            Class<?> infoClass = info.getClass();
+            if (cachedDisplayInfoClass != infoClass) {
+                cachedLogicalWidthField = findField(infoClass, "logicalWidth");
+                cachedLogicalHeightField = findField(infoClass, "logicalHeight");
+                try {
+                    cachedLayerStackField = findField(infoClass, "layerStack");
+                } catch (Throwable ignored) {
+                    cachedLayerStackField = null;
+                }
+                cachedDisplayInfoClass = infoClass;
+            }
+            int w = cachedLogicalWidthField.getInt(info);
+            int h = cachedLogicalHeightField.getInt(info);
+            if (w <= 0 || h <= 0) {
+                return null;
+            }
+            int stack = (cachedLayerStackField != null) ? cachedLayerStackField.getInt(info) : 0;
+            return new DisplayMetricsInfo(w, h, stack);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static DisplayMetricsInfo queryWindowSizeViaCmd() {
         List<String> lines = runCommandWithTimeout(
                 SUBPROCESS_TIMEOUT_MS, "/system/bin/cmd", "window", "size");
@@ -973,13 +1208,24 @@ public final class SurfaceHost {
                 physical = parseSizePair(trimmed.substring("Physical size:".length()).trim());
             }
         }
-        return (override != null) ? override : physical;
+        if (override != null) {
+            return override;
+        }
+        if (physical != null && physical.width < physical.height && queryInstalledQuarterTurn()) {
+            return new DisplayMetricsInfo(physical.height, physical.width);
+        }
+        return physical;
     }
 
     private static DisplayMetricsInfo queryActiveDisplaySize(boolean allowSlowFallbacks) {
         if (!displayReflectionReady) {
             initDisplayControlReflection();
         }
+        DisplayMetricsInfo liveLogical = queryDisplayManagerLogicalSize();
+        if (liveLogical != null) {
+            return liveLogical;
+        }
+        boolean quarterTurn = queryInstalledQuarterTurn();
         if (getDynamicDisplayInfoByIdMethod != null) {
             Long targetId = cachedPrimaryDisplayId;
             if (targetId == null && getPhysicalDisplayIdsMethod != null) {
@@ -997,7 +1243,7 @@ public final class SurfaceHost {
                     Object dynInfo = getDynamicDisplayInfoByIdMethod.invoke(null, targetId.longValue());
                     DisplayMetricsInfo resolved = extractSizeFromDynamicDisplayInfo(dynInfo);
                     if (resolved != null) {
-                        return resolved;
+                        return applyInstalledOrientation(resolved, quarterTurn);
                     }
                 } catch (Throwable dynErr) {
                     if (!dynInfoErrorLogged) {
@@ -1009,16 +1255,16 @@ public final class SurfaceHost {
         }
         DisplayMetricsInfo legacyBinder = queryLegacyDisplayTokenSize();
         if (legacyBinder != null) {
-            return legacyBinder;
+            return applyInstalledOrientation(legacyBinder, quarterTurn);
         }
         if (allowSlowFallbacks) {
             DisplayMetricsInfo sfMode = querySurfaceFlingerDumpActiveMode();
             if (sfMode != null) {
-                return sfMode;
+                return applyInstalledOrientation(sfMode, quarterTurn);
             }
             DisplayMetricsInfo drmMode = queryKernelDrmOrFbResolution();
             if (drmMode != null) {
-                return drmMode;
+                return applyInstalledOrientation(drmMode, quarterTurn);
             }
             return queryWindowSizeViaCmd();
         }
@@ -1063,7 +1309,8 @@ public final class SurfaceHost {
         return Math.max(sdk, fallbackBuildSdk);
     }
 
-    private static OverlayResources createTopOverlay(int width, int height, boolean isOpaque) throws Exception {
+    private static OverlayResources createTopOverlay(
+            int width, int height, int layerStack, boolean isOpaque) throws Exception {
         SurfaceControl.Builder builder = new SurfaceControl.Builder()
                 .setName("BootvineOverlay");
         try {
@@ -1122,7 +1369,7 @@ public final class SurfaceHost {
                             dtx,
                             "setDisplayLayerStack",
                             new Class<?>[]{IBinder.class, int.class},
-                            new Object[]{displayToken, 0});
+                            new Object[]{displayToken, layerStack});
                     applyTransaction(dtx, false);
                 } catch (Throwable ignored) {
                 }
@@ -1155,7 +1402,7 @@ public final class SurfaceHost {
             }
 
             try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                invokeMethod(tx, "setLayerStack", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, 0});
+                invokeMethod(tx, "setLayerStack", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, layerStack});
                 invokeMethod(tx, "setLayer", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, BOOTVINE_LAYER});
                 invokeMethod(
                         tx,
@@ -1292,60 +1539,60 @@ public final class SurfaceHost {
         return measured;
     }
 
-    public static void main(String[] args) {
-        OverlayResources overlay = null;
-        Bitmap offscreen = null;
-        boolean failed = false;
-        try {
-            HostOptions opts = HostOptions.parse(args);
-            System.err.println("[SurfaceHost] starting, font=" + opts.fontPath
-                    + " cols=" + opts.targetColumns
-                    + " bgOpacity=" + opts.bgOpacityPercent
-                    + " fadeMs=" + opts.fadeOutMs);
+    private static final class GridLayout {
+        final int width;
+        final int height;
+        final int cols;
+        final int rows;
+        final int cellW;
+        final int cellH;
+        final int originX;
+        final int originY;
+        final float baselineOffset;
+        final Paint regularPaint;
+        final Paint boldPaint;
+        final boolean nerdSupported;
 
-            if (Looper.getMainLooper() == null) {
-                Looper.prepareMainLooper();
-            }
+        private GridLayout(
+                int width,
+                int height,
+                int cols,
+                int rows,
+                int cellW,
+                int cellH,
+                int originX,
+                int originY,
+                float baselineOffset,
+                Paint regularPaint,
+                Paint boldPaint,
+                boolean nerdSupported) {
+            this.width = width;
+            this.height = height;
+            this.cols = cols;
+            this.rows = rows;
+            this.cellW = cellW;
+            this.cellH = cellH;
+            this.originX = originX;
+            this.originY = originY;
+            this.baselineOffset = baselineOffset;
+            this.regularPaint = regularPaint;
+            this.boldPaint = boldPaint;
+            this.nerdSupported = nerdSupported;
+        }
 
-            exemptHiddenApiPolicy();
-            initSystemFontMap();
-            initDisplayControlReflection();
+        static GridLayout compute(
+                int logicalWidth,
+                int logicalHeight,
+                HostOptions opts,
+                Typeface regularFace,
+                Typeface boldFace) {
+            int padX = (opts.padX > 0) ? opts.padX : Math.max(24, logicalWidth / 36);
+            int padTop = (opts.padTop > 0) ? opts.padTop : Math.max(80, logicalHeight / 25);
+            int padBottom = (opts.padBottom > 0) ? opts.padBottom : Math.max(48, logicalHeight / 36);
+            int availWidth = Math.max(1, logicalWidth - padX * 2);
+            int availHeight = Math.max(1, logicalHeight - padTop - padBottom);
 
-            DisplayMetricsInfo liveInitial = queryActiveDisplaySize(false);
-            if (liveInitial != null) {
-                System.err.println("[SurfaceHost] live DynamicDisplayInfo="
-                        + liveInitial.width + "x" + liveInitial.height);
-            }
-            DisplayMetricsInfo display = (liveInitial != null) ? liveInitial : queryActiveDisplaySize(true);
-            if (display == null) {
-                display = new DisplayMetricsInfo(FALLBACK_WIDTH, FALLBACK_HEIGHT);
-                System.err.println("[SurfaceHost] falling back to display " + FALLBACK_WIDTH + "x" + FALLBACK_HEIGHT);
-            }
-            final int baseWidth = display.width;
-            final int baseHeight = display.height;
-            int renderWidth = baseWidth;
-            int renderHeight = baseHeight;
-
-            Typeface regularFace = loadMonospaceFont(opts.fontPath);
-            Typeface boldFace = null;
-            if (regularFace != null) {
-                try {
-                    boldFace = Typeface.create(regularFace, Typeface.BOLD);
-                } catch (Throwable ignored) {
-                }
-            }
-
-            int padX = (opts.padX > 0) ? opts.padX : Math.max(24, baseWidth / 36);
-            int padTop = (opts.padTop > 0) ? opts.padTop : Math.max(80, baseHeight / 25);
-            int padBottom = (opts.padBottom > 0) ? opts.padBottom : Math.max(48, baseHeight / 36);
-            int availWidth = Math.max(1, baseWidth - padX * 2);
-            int availHeight = Math.max(1, baseHeight - padTop - padBottom);
-
-            int effectiveCols = opts.targetColumns;
-            if (baseWidth >= Math.round(baseHeight * 0.78f) && effectiveCols <= 76) {
-                float aspectBoost = (float) baseWidth / Math.max(1.0f, baseHeight * 0.56f);
-                effectiveCols = Math.min(124, Math.max(effectiveCols, Math.round(effectiveCols * aspectBoost)));
-            }
+            int effectiveCols = computeEffectiveColumns(logicalWidth, logicalHeight, opts.targetColumns);
             float targetCellWidth = (float) availWidth / (float) effectiveCols;
             Paint regularPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
             if (regularFace != null) {
@@ -1365,12 +1612,12 @@ public final class SurfaceHost {
             int cellW = Math.max(8, Math.round(exactAdvance));
             int cellH = Math.max(14, Math.round((fm.descent - fm.ascent) * lineHeightRatio));
 
-            if (20 * cellH > availHeight || 44 * cellW > baseWidth) {
+            if (20 * cellH > availHeight || 44 * cellW > logicalWidth) {
                 float scaleH = (20 * cellH > availHeight)
                         ? ((float) availHeight / (float) (20 * cellH))
                         : 1.0f;
-                float scaleW = (44 * cellW > baseWidth)
-                        ? ((float) baseWidth / (float) (44 * cellW))
+                float scaleW = (44 * cellW > logicalWidth)
+                        ? ((float) logicalWidth / (float) (44 * cellW))
                         : 1.0f;
                 textSize = Math.max(1.0f, textSize * Math.min(scaleH, scaleW));
                 regularPaint.setTextScaleX(1.0f);
@@ -1379,7 +1626,7 @@ public final class SurfaceHost {
                 exactAdvance = regularPaint.measureText("M");
                 cellW = Math.max(1, (int) Math.floor(exactAdvance));
                 cellH = Math.max(1, (int) Math.floor((fm.descent - fm.ascent) * lineHeightRatio));
-                int maxCellW = Math.max(1, baseWidth / 44);
+                int maxCellW = Math.max(1, logicalWidth / 44);
                 int maxCellH = Math.max(1, availHeight / 20);
                 if (cellW > maxCellW) {
                     cellW = maxCellW;
@@ -1393,12 +1640,12 @@ public final class SurfaceHost {
             }
             float baselineOffset = -fm.ascent + (cellH - (fm.descent - fm.ascent)) * 0.5f;
 
-            int maxCols = Math.max(1, baseWidth / cellW);
+            int maxCols = Math.max(1, logicalWidth / cellW);
             int maxRows = Math.max(1, availHeight / cellH);
             int cols = Math.min(maxCols, Math.max(44, availWidth / cellW));
             int rows = Math.min(maxRows, Math.max(20, availHeight / cellH));
-            int originX = Math.max(0, (baseWidth - cols * cellW) / 2);
-            int maxOriginY = Math.max(0, baseHeight - padBottom - rows * cellH);
+            int originX = Math.max(0, (logicalWidth - cols * cellW) / 2);
+            int maxOriginY = Math.max(0, logicalHeight - padBottom - rows * cellH);
             int originY = Math.max(0, Math.min(padTop + Math.max(0, (availHeight - rows * cellH) / 4), maxOriginY));
 
             boolean nerdSupported = false;
@@ -1417,6 +1664,105 @@ public final class SurfaceHost {
                 boldPaint.setFakeBoldText(true);
             }
 
+            return new GridLayout(
+                    logicalWidth,
+                    logicalHeight,
+                    cols,
+                    rows,
+                    cellW,
+                    cellH,
+                    originX,
+                    originY,
+                    baselineOffset,
+                    regularPaint,
+                    boldPaint,
+                    nerdSupported);
+        }
+    }
+
+    private static void blitOffscreenToSurface(
+            Canvas surfaceCanvas,
+            Bitmap offscreen,
+            int viewportWidth,
+            int viewportHeight,
+            Rect dstRect,
+            Paint bitmapPaint) {
+        int surfW = surfaceCanvas.getWidth();
+        int surfH = surfaceCanvas.getHeight();
+        int offW = offscreen.getWidth();
+        int offH = offscreen.getHeight();
+        if (requiresQuarterTurnBlit(viewportWidth, viewportHeight, offW, offH)) {
+            surfaceCanvas.save();
+            surfaceCanvas.translate((float) surfW, 0f);
+            surfaceCanvas.rotate(90f);
+            if (surfH == offW && surfW == offH) {
+                surfaceCanvas.drawBitmap(offscreen, 0f, 0f, bitmapPaint);
+            } else {
+                dstRect.set(0, 0, surfH, surfW);
+                surfaceCanvas.drawBitmap(offscreen, null, dstRect, bitmapPaint);
+            }
+            surfaceCanvas.restore();
+        } else if (surfW == offW && surfH == offH) {
+            surfaceCanvas.drawBitmap(offscreen, 0f, 0f, bitmapPaint);
+        } else {
+            dstRect.set(0, 0, surfW, surfH);
+            surfaceCanvas.drawBitmap(offscreen, null, dstRect, bitmapPaint);
+        }
+    }
+
+    public static void main(String[] args) {
+        OverlayResources overlay = null;
+        Bitmap offscreen = null;
+        boolean failed = false;
+        try {
+            HostOptions opts = HostOptions.parse(args);
+            System.err.println("[SurfaceHost] starting, font=" + opts.fontPath
+                    + " orient=" + orientationModeLabel(opts.orientationMode)
+                    + " cols=" + opts.targetColumns
+                    + " bgOpacity=" + opts.bgOpacityPercent
+                    + " fadeMs=" + opts.fadeOutMs);
+
+            if (Looper.getMainLooper() == null) {
+                Looper.prepareMainLooper();
+            }
+
+            exemptHiddenApiPolicy();
+            initSystemFontMap();
+            initDisplayControlReflection();
+
+            DisplayMetricsInfo liveInitial = queryActiveDisplaySize(false);
+            if (liveInitial != null) {
+                System.err.println("[SurfaceHost] live display="
+                        + liveInitial.width + "x" + liveInitial.height
+                        + " stack=" + liveInitial.layerStack);
+            }
+            DisplayMetricsInfo display = (liveInitial != null) ? liveInitial : queryActiveDisplaySize(true);
+            if (display == null) {
+                display = new DisplayMetricsInfo(FALLBACK_WIDTH, FALLBACK_HEIGHT);
+                System.err.println("[SurfaceHost] falling back to display " + FALLBACK_WIDTH + "x" + FALLBACK_HEIGHT);
+            }
+            int viewportWidth = display.width;
+            int viewportHeight = display.height;
+            int surfaceBufWidth = viewportWidth;
+            int surfaceBufHeight = viewportHeight;
+            int activeLayerStack = display.layerStack;
+
+            DisplayMetricsInfo initialLogical =
+                    resolveTargetLogicalSize(viewportWidth, viewportHeight, opts.orientationMode);
+            int logicalWidth = initialLogical.width;
+            int logicalHeight = initialLogical.height;
+
+            Typeface regularFace = loadMonospaceFont(opts.fontPath);
+            Typeface boldFace = null;
+            if (regularFace != null) {
+                try {
+                    boldFace = Typeface.create(regularFace, Typeface.BOLD);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            GridLayout layout = GridLayout.compute(logicalWidth, logicalHeight, opts, regularFace, boldFace);
+
             Paint bgPaint = new Paint();
             bgPaint.setStyle(Paint.Style.FILL);
 
@@ -1424,17 +1770,19 @@ public final class SurfaceHost {
             final int backdropAlpha = Math.round(255.0f * ((float) opts.bgOpacityPercent / 100.0f));
             final int backdropArgb = (backdropAlpha << 24);
 
-            System.err.println("[SurfaceHost] base=" + baseWidth + "x" + baseHeight
-                    + " grid=" + cols + "x" + rows
-                    + " cell=" + cellW + "x" + cellH
-                    + " nerd=" + nerdSupported
+            System.err.println("[SurfaceHost] viewport=" + viewportWidth + "x" + viewportHeight
+                    + " logical=" + logicalWidth + "x" + logicalHeight
+                    + " rotated90=" + requiresQuarterTurnBlit(viewportWidth, viewportHeight, logicalWidth, logicalHeight)
+                    + " grid=" + layout.cols + "x" + layout.rows
+                    + " cell=" + layout.cellW + "x" + layout.cellH
+                    + " nerd=" + layout.nerdSupported
                     + " opaque=" + isOpaque);
 
-            overlay = createTopOverlay(baseWidth, baseHeight, isOpaque);
+            overlay = createTopOverlay(viewportWidth, viewportHeight, activeLayerStack, isOpaque);
             final OverlayResources hookRef = overlay;
             Runtime.getRuntime().addShutdownHook(new Thread(hookRef::destroy));
 
-            offscreen = Bitmap.createBitmap(baseWidth, baseHeight, Bitmap.Config.ARGB_8888);
+            offscreen = Bitmap.createBitmap(logicalWidth, logicalHeight, Bitmap.Config.ARGB_8888);
             Canvas offscreenCanvas = new Canvas(offscreen);
             offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
 
@@ -1454,7 +1802,7 @@ public final class SurfaceHost {
             }
             System.err.println("[SurfaceHost] overlay active");
 
-            System.out.println("GRID " + cols + " " + rows + " " + (nerdSupported ? "1" : "0"));
+            System.out.println("GRID " + layout.cols + " " + layout.rows + " " + (layout.nerdSupported ? "1" : "0"));
             System.out.flush();
 
             DataInputStream in = new DataInputStream(new BufferedInputStream(System.in, 65536));
@@ -1463,18 +1811,19 @@ public final class SurfaceHost {
             SymbolCache symbolCache = new SymbolCache();
             HashMap<String, Float> regularWideWidthCache = new HashMap<>(64);
             HashMap<String, Float> boldWideWidthCache = new HashMap<>(64);
-            char[] textRunBuf = new char[cols];
+            char[] textRunBuf = new char[layout.cols];
             final Rect dstRect = new Rect();
-            int totalCells = cols * rows;
+            int totalCells = layout.cols * layout.rows;
             int[] gridFg = new int[totalCells];
             int[] gridBg = new int[totalCells];
             boolean[] gridBold = new boolean[totalCells];
             String[] gridSym = new String[totalCells];
             boolean[] cellWideContinuation = new boolean[totalCells];
-            boolean[] dirtyRows = new boolean[rows];
+            boolean[] dirtyRows = new boolean[layout.rows];
             Arrays.fill(gridBg, 0xFF000000);
             int frameCount = 0;
             long lastDisplayPollNs = 0L;
+            boolean awaitingGridSync = false;
 
             Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
             bitmapPaint.setXfermode(new android.graphics.PorterDuffXfermode(PorterDuff.Mode.SRC));
@@ -1493,14 +1842,21 @@ public final class SurfaceHost {
                 int pktRows = in.readUnsignedShort();
                 int fullClear = in.readUnsignedByte();
                 int dirtyCount = in.readInt();
-                if (dirtyCount < 0 || dirtyCount > totalCells) {
+                int pktTotalCells = pktCols * pktRows;
+                if (dirtyCount < 0 || dirtyCount > Math.max(totalCells, pktTotalCells) || pktTotalCells > 131072) {
                     throw new IOException(
-                            "Invalid dirtyCount=" + dirtyCount + " for grid " + cols + "x" + rows);
+                            "Invalid dirtyCount=" + dirtyCount + " for pkt " + pktCols + "x" + pktRows
+                                    + " (active grid " + layout.cols + "x" + layout.rows + ")");
+                }
+
+                boolean dimsMatch = (pktCols == layout.cols && pktRows == layout.rows);
+                if (dimsMatch && awaitingGridSync) {
+                    awaitingGridSync = false;
                 }
 
                 boolean needsFullBackdropClear = false;
                 boolean anyDirty = false;
-                if (fullClear != 0) {
+                if (dimsMatch && fullClear != 0) {
                     Arrays.fill(gridBg, 0xFF000000);
                     Arrays.fill(gridBold, false);
                     Arrays.fill(gridSym, null);
@@ -1510,6 +1866,8 @@ public final class SurfaceHost {
                     anyDirty = true;
                 }
 
+                int cols = layout.cols;
+                int rows = layout.rows;
                 for (int i = 0; i < dirtyCount; i++) {
                     int col = in.readUnsignedShort();
                     int row = in.readUnsignedShort();
@@ -1524,7 +1882,7 @@ public final class SurfaceHost {
                     if (symLen > 0) {
                         in.readFully(symBuf, 0, symLen);
                     }
-                    if (col >= pktCols || row >= pktRows || col >= cols || row >= rows) {
+                    if (!dimsMatch || col >= pktCols || row >= pktRows || col >= cols || row >= rows) {
                         continue;
                     }
 
@@ -1575,92 +1933,163 @@ public final class SurfaceHost {
                     lastDisplayPollNs = nowPollNs;
                     DisplayMetricsInfo curDisplay = queryActiveDisplaySize(false);
                     if (curDisplay != null
-                            && (curDisplay.width != renderWidth || curDisplay.height != renderHeight)) {
-                        int newW = curDisplay.width;
-                        int newH = curDisplay.height;
+                            && (curDisplay.width != viewportWidth
+                                    || curDisplay.height != viewportHeight
+                                    || curDisplay.layerStack != activeLayerStack)) {
+                        int newViewW = curDisplay.width;
+                        int newViewH = curDisplay.height;
+                        int newStack = curDisplay.layerStack;
                         synchronized (overlay.lock) {
                             if (overlay.isStoppedOrDestroyed()) {
                                 break;
                             }
-                            if (overlay.blastBufferQueue != null) {
+                            if (newStack != activeLayerStack) {
+                                try (SurfaceControl.Transaction stx = new SurfaceControl.Transaction()) {
+                                    invokeMethod(
+                                            stx,
+                                            "setLayerStack",
+                                            new Class<?>[]{SurfaceControl.class, int.class},
+                                            new Object[]{overlay.surfaceControl, newStack});
+                                    applyTransaction(stx, false);
+                                    activeLayerStack = newStack;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (newViewW != viewportWidth || newViewH != viewportHeight) {
+                                if (overlay.blastBufferQueue != null) {
+                                    try {
+                                        invokeMethod(
+                                                overlay.blastBufferQueue,
+                                                "update",
+                                                new Class<?>[]{SurfaceControl.class, int.class, int.class, int.class},
+                                                new Object[]{overlay.surfaceControl, newViewW, newViewH, PixelFormat.RGBA_8888});
+                                        resetDisplayScaleMatrix(overlay.surfaceControl);
+                                        surfaceBufWidth = newViewW;
+                                        surfaceBufHeight = newViewH;
+                                    } catch (Throwable resizeErr) {
+                                        System.err.println("[SurfaceHost] BLAST update fallback to setMatrix: " + resizeErr);
+                                        applyDisplayScaleMatrix(
+                                                overlay.surfaceControl,
+                                                surfaceBufWidth,
+                                                surfaceBufHeight,
+                                                newViewW,
+                                                newViewH);
+                                    }
+                                } else {
+                                    boolean resizedLegacyBuf = false;
+                                    try (SurfaceControl.Transaction btx = new SurfaceControl.Transaction()) {
+                                        invokeMethod(
+                                                btx,
+                                                "setBufferSize",
+                                                new Class<?>[]{SurfaceControl.class, int.class, int.class},
+                                                new Object[]{overlay.surfaceControl, newViewW, newViewH});
+                                        applyTransaction(btx, false);
+                                        resetDisplayScaleMatrix(overlay.surfaceControl);
+                                        surfaceBufWidth = newViewW;
+                                        surfaceBufHeight = newViewH;
+                                        resizedLegacyBuf = true;
+                                    } catch (Throwable ignored) {
+                                    }
+                                    if (!resizedLegacyBuf) {
+                                        applyDisplayScaleMatrix(
+                                                overlay.surfaceControl,
+                                                surfaceBufWidth,
+                                                surfaceBufHeight,
+                                                newViewW,
+                                                newViewH);
+                                    }
+                                }
+                                viewportWidth = newViewW;
+                                viewportHeight = newViewH;
+                                resized = true;
+                            }
+
+                            DisplayMetricsInfo newLogical =
+                                    resolveTargetLogicalSize(viewportWidth, viewportHeight, opts.orientationMode);
+                            if (newLogical.width != logicalWidth || newLogical.height != logicalHeight) {
                                 Bitmap resizedBmp = null;
                                 try {
-                                    resizedBmp = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888);
-                                    invokeMethod(
-                                            overlay.blastBufferQueue,
-                                            "update",
-                                            new Class<?>[]{SurfaceControl.class, int.class, int.class, int.class},
-                                            new Object[]{overlay.surfaceControl, newW, newH, PixelFormat.RGBA_8888});
+                                    GridLayout newLayout = GridLayout.compute(
+                                            newLogical.width, newLogical.height, opts, regularFace, boldFace);
+                                    resizedBmp = Bitmap.createBitmap(
+                                            newLogical.width, newLogical.height, Bitmap.Config.ARGB_8888);
                                     if (offscreen != null) {
                                         offscreen.recycle();
                                     }
                                     offscreen = resizedBmp;
                                     resizedBmp = null;
                                     offscreenCanvas = new Canvas(offscreen);
-                                    resetDisplayScaleMatrix(overlay.surfaceControl);
-                                    renderWidth = newW;
-                                    renderHeight = newH;
-                                    Arrays.fill(dirtyRows, true);
-                                    needsFullBackdropClear = true;
-                                    anyDirty = true;
-                                    resized = true;
-                                    System.err.println("[SurfaceHost] resized BLAST buffer -> " + newW + "x" + newH
-                                            + " (base " + baseWidth + "x" + baseHeight + ")");
-                                } catch (Throwable resizeErr) {
+                                    offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+                                    logicalWidth = newLogical.width;
+                                    logicalHeight = newLogical.height;
+                                    regularWideWidthCache.clear();
+                                    boldWideWidthCache.clear();
+
+                                    if (newLayout.cols != layout.cols || newLayout.rows != layout.rows) {
+                                        layout = newLayout;
+                                        totalCells = layout.cols * layout.rows;
+                                        textRunBuf = new char[layout.cols];
+                                        gridFg = new int[totalCells];
+                                        gridBg = new int[totalCells];
+                                        gridBold = new boolean[totalCells];
+                                        gridSym = new String[totalCells];
+                                        cellWideContinuation = new boolean[totalCells];
+                                        dirtyRows = new boolean[layout.rows];
+                                        Arrays.fill(gridBg, 0xFF000000);
+                                        anyDirty = false;
+                                        awaitingGridSync = true;
+                                        System.out.println("GRID " + layout.cols + " " + layout.rows
+                                                + " " + (layout.nerdSupported ? "1" : "0"));
+                                        System.out.flush();
+                                    } else {
+                                        layout = newLayout;
+                                        Arrays.fill(dirtyRows, true);
+                                        needsFullBackdropClear = true;
+                                        anyDirty = true;
+                                    }
+                                    System.err.println("[SurfaceHost] logical canvas resized -> "
+                                            + logicalWidth + "x" + logicalHeight
+                                            + " (viewport " + viewportWidth + "x" + viewportHeight
+                                            + ", grid " + layout.cols + "x" + layout.rows + ")");
+                                } catch (Throwable layoutErr) {
                                     if (resizedBmp != null) {
                                         resizedBmp.recycle();
                                     }
-                                    System.err.println("[SurfaceHost] BLAST update fallback to setMatrix: " + resizeErr);
-                                    renderWidth = newW;
-                                    renderHeight = newH;
-                                    applyDisplayScaleMatrix(
-                                            overlay.surfaceControl,
-                                            offscreen.getWidth(),
-                                            offscreen.getHeight(),
-                                            renderWidth,
-                                            renderHeight);
-                                    resized = true;
+                                    System.err.println("[SurfaceHost] logical canvas resize failed: " + layoutErr);
                                 }
-                            } else {
-                                renderWidth = newW;
-                                renderHeight = newH;
-                                applyDisplayScaleMatrix(
-                                        overlay.surfaceControl,
-                                        offscreen.getWidth(),
-                                        offscreen.getHeight(),
-                                        renderWidth,
-                                        renderHeight);
-                                resized = true;
                             }
                         }
                     }
                 }
 
-                if (!anyDirty && !resized) {
+                if (awaitingGridSync || (!anyDirty && !resized)) {
                     continue;
                 }
 
                 if (anyDirty) {
-                    int offscreenW = offscreen.getWidth();
-                    int offscreenH = offscreen.getHeight();
+                    int colsNow = layout.cols;
+                    int rowsNow = layout.rows;
+                    int cellW = layout.cellW;
+                    int cellH = layout.cellH;
+                    int originX = layout.originX;
+                    int originY = layout.originY;
+                    float baselineOffset = layout.baselineOffset;
+                    Paint regularPaint = layout.regularPaint;
+                    Paint boldPaint = layout.boldPaint;
+
                     offscreenCanvas.save();
-                    if (offscreenW != baseWidth || offscreenH != baseHeight) {
-                        offscreenCanvas.scale(
-                                (float) offscreenW / (float) baseWidth,
-                                (float) offscreenH / (float) baseHeight);
-                    }
                     if (needsFullBackdropClear) {
                         offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
                     }
 
                     int row = 0;
-                    while (row < rows) {
+                    while (row < rowsNow) {
                         if (!dirtyRows[row]) {
                             row++;
                             continue;
                         }
                         int spanStart = row;
-                        while (row < rows && dirtyRows[row]) {
+                        while (row < rowsNow && dirtyRows[row]) {
                             row++;
                         }
                         int spanEnd = row;
@@ -1669,15 +2098,15 @@ public final class SurfaceHost {
                             offscreenCanvas.save();
                             int bandTop = originY + spanStart * cellH;
                             int bandBottom = originY + spanEnd * cellH;
-                            offscreenCanvas.clipRect(0, bandTop, baseWidth, bandBottom);
+                            offscreenCanvas.clipRect(0, bandTop, layout.width, bandBottom);
                             offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
                         }
 
                         for (int r = spanStart; r < spanEnd; r++) {
                             int py = originY + r * cellH;
-                            int rowBase = r * cols;
+                            int rowBase = r * colsNow;
                             int col = 0;
-                            while (col < cols) {
+                            while (col < colsNow) {
                                 int idx = rowBase + col;
                                 int bgColor = gridBg[idx];
                                 if (bgColor == 0xFF000000) {
@@ -1686,16 +2115,16 @@ public final class SurfaceHost {
                                 }
                                 int runStart = col;
                                 col++;
-                                if (col < cols
+                                if (col < colsNow
                                         && cellWideContinuation[rowBase + col]
                                         && gridBg[rowBase + col] == 0xFF000000) {
                                     col++;
                                 }
-                                while (col < cols) {
+                                while (col < colsNow) {
                                     int nextIdx = rowBase + col;
                                     if (gridBg[nextIdx] == bgColor) {
                                         col++;
-                                        if (col < cols
+                                        if (col < colsNow
                                                 && cellWideContinuation[rowBase + col]
                                                 && gridBg[rowBase + col] == 0xFF000000) {
                                             col++;
@@ -1716,9 +2145,9 @@ public final class SurfaceHost {
 
                         for (int r = spanStart; r < spanEnd; r++) {
                             float baselineY = originY + r * cellH + baselineOffset;
-                            int rowBase = r * cols;
+                            int rowBase = r * colsNow;
                             int col = 0;
-                            while (col < cols) {
+                            while (col < colsNow) {
                                 int idx = rowBase + col;
                                 if (cellWideContinuation[idx]) {
                                     col++;
@@ -1734,13 +2163,13 @@ public final class SurfaceHost {
                                 Paint textPaint = isBold ? boldPaint : regularPaint;
                                 textPaint.setColor(fgColor);
 
-                                boolean isWideLead = (col + 1 < cols && cellWideContinuation[idx + 1]);
+                                boolean isWideLead = (col + 1 < colsNow && cellWideContinuation[idx + 1]);
                                 if (!isWideLead
                                         && symbol.length() == 1
                                         && isBatchableBmpChar(symbol.charAt(0))) {
                                     int runStart = col;
                                     int runLen = 0;
-                                    while (col < cols) {
+                                    while (col < colsNow) {
                                         int cIdx = rowBase + col;
                                         if (cellWideContinuation[cIdx]) {
                                             break;
@@ -1750,7 +2179,7 @@ public final class SurfaceHost {
                                                 || cSym.length() != 1
                                                 || gridBold[cIdx] != isBold
                                                 || gridFg[cIdx] != fgColor
-                                                || (col + 1 < cols && cellWideContinuation[cIdx + 1])
+                                                || (col + 1 < colsNow && cellWideContinuation[cIdx + 1])
                                                 || !isBatchableBmpChar(cSym.charAt(0))) {
                                             break;
                                         }
@@ -1799,14 +2228,13 @@ public final class SurfaceHost {
                     Canvas surfaceCanvas = overlay.surface.lockCanvas(null);
                     if (surfaceCanvas != null) {
                         try {
-                            int surfW = surfaceCanvas.getWidth();
-                            int surfH = surfaceCanvas.getHeight();
-                            if (surfW == offscreen.getWidth() && surfH == offscreen.getHeight()) {
-                                surfaceCanvas.drawBitmap(offscreen, 0f, 0f, bitmapPaint);
-                            } else {
-                                dstRect.set(0, 0, surfW, surfH);
-                                surfaceCanvas.drawBitmap(offscreen, null, dstRect, bitmapPaint);
-                            }
+                            blitOffscreenToSurface(
+                                    surfaceCanvas,
+                                    offscreen,
+                                    viewportWidth,
+                                    viewportHeight,
+                                    dstRect,
+                                    bitmapPaint);
                         } finally {
                             overlay.surface.unlockCanvasAndPost(surfaceCanvas);
                         }
