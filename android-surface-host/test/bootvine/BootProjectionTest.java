@@ -47,6 +47,25 @@ public final class BootProjectionTest {
                 "content=Rect(5"), landscapePanel), "42") == null, "reject offset projection");
         check(SurfaceHost.BootProjection.parse(List.of(header, portraitStack), "42") == null,
                 "reject incomplete dump");
+        // Xiaomi Pad 8 R1 trace. Both milestones fired while the display was still portrait.
+        var handoff = new SurfaceHost.ProjectionHandoff();
+        var portrait = new SurfaceHost.DisplayMetricsInfo(2136, 3200);
+        var landscape = new SurfaceHost.DisplayMetricsInfo(3200, 2136);
+        check(handoff.resolve(sideways, portrait, 0, 3, false) == sideways, "17.502s calibration");
+        var during = handoff.resolve(null, portrait, 0, 3, true);
+        check(handoff.usingLogicalDisplay && during.canvasTurns(3, -1) == 1
+                && during.height == 3200, "31.536s keep landscape content");
+        var after = handoff.resolve(sideways, landscape, 1, 3, true);
+        check(handoff.usingLogicalDisplay && after.canvasTurns(3, -1) == 0
+                && after.width == 3200, "32.314s handoff with stale compositor sample");
+        check(handoff.resolve(sideways, null, -1, 3, true) == after, "hold on missing DM");
+        check(handoff.resolve(null, new SurfaceHost.DisplayMetricsInfo(800, 600),
+                1, 3, true) == null, "different resolution needs fresh evidence");
+        check(handoff.resolve(null, new SurfaceHost.DisplayMetricsInfo(3200, 2136, 1),
+                1, 3, true) == null, "different layer stack cannot reuse calibration");
+        check(new SurfaceHost.ProjectionHandoff().resolve(null, portrait, 0, 3, true) == null,
+                "no prediction without matching SF and DM observations");
+
         checkCorners(0, 3200, 2136, new int[][] {{0,0}, {3200,0}, {3200,2136}, {0,2136}});
         checkCorners(1, 2136, 3200, new int[][] {{2136,0}, {2136,3200}, {0,3200}, {0,0}});
         checkCorners(2, 3200, 2136, new int[][] {{3200,2136}, {0,2136}, {0,0}, {3200,0}});

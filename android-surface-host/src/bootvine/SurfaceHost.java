@@ -1768,6 +1768,48 @@ public final class SurfaceHost {
                 + "x" + p.panelHeight + " sfRot=" + p.rotation;
     }
 
+    // A boot milestone can precede the actual display rotation. Establish the relationship
+    // between the two coordinate systems while both sources are available.
+    static final class ProjectionHandoff {
+        private BootProjection reference;
+        private int layerStack;
+        private BootProjection lastPresented;
+        boolean usingLogicalDisplay;
+
+        BootProjection resolve(BootProjection sample, DisplayMetricsInfo dm, int rotation,
+                int install, boolean finishing) {
+            usingLogicalDisplay = false;
+            if (dm != null && reference != null && layerStack != dm.layerStack) {
+                reference = null;
+                lastPresented = null;
+            }
+            boolean knownRotation = rotation >= 0 && rotation <= 3 && install >= 0 && install <= 3;
+            int physicalRotation = (install + rotation) & 3;
+            if (knownRotation && dm != null && sample != null && sample.width == dm.width
+                    && sample.height == dm.height && sample.rotation == physicalRotation) {
+                reference = sample;
+                layerStack = dm.layerStack;
+            }
+            if (finishing && reference != null && dm != null && knownRotation) {
+                // Predict only the same full-screen viewport or its quarter-turn.
+                // A different resolution still needs a fresh compositor sample.
+                boolean swap = ((reference.rotation - physicalRotation) & 1) != 0;
+                int width = swap ? reference.height : reference.width;
+                int height = swap ? reference.width : reference.height;
+                if (dm.width == width && dm.height == height) {
+                    lastPresented = new BootProjection(width, height, reference.panelWidth,
+                            reference.panelHeight, physicalRotation);
+                    usingLogicalDisplay = true;
+                    return lastPresented;
+                }
+            }
+            // The last SF sample may predate the handoff once polling has stopped.
+            if (finishing && dm == null && lastPresented != null) return lastPresented;
+            if (sample != null) lastPresented = sample;
+            return sample;
+        }
+    }
+
     private static final class ProjectionProbe {
         final String id;
         final int targetRotation;
@@ -1775,7 +1817,8 @@ public final class SurfaceHost {
         volatile boolean busy;
         volatile int consecutiveMisses;
         long nextProbeNs;
-        boolean active = true;
+        final ProjectionHandoff handoff = new ProjectionHandoff();
+        boolean finishing;
 
         ProjectionProbe(long physicalId, int initialLogicalRotation) {
             id = Long.toUnsignedString(physicalId);
@@ -1785,7 +1828,7 @@ public final class SurfaceHost {
             latest = sample();
             consecutiveMisses = latest == null ? 1 : 0;
             nextProbeNs = System.nanoTime() + 1_000_000_000L;
-            System.err.println("[SurfaceHost] boot-projection test=tablet-r1 bootOrientation="
+            System.err.println("[SurfaceHost] boot-projection test=tablet-r2 bootOrientation="
                     + property + " targetRotation=" + targetRotation + " available=" + (latest != null));
         }
 
@@ -1794,13 +1837,13 @@ public final class SurfaceHost {
                     "/system/bin/dumpsys", "SurfaceFlinger", "--comp-displays"), id);
         }
 
-        BootProjection poll(long now) {
-            if (!active) return null;
-            if ("1".equals(readSystemProperty("sys.boot_completed"))
-                    || "stopped".equals(readSystemProperty("init.svc.bootanim"))) {
-                active = false;
-                return null;
+        BootProjection poll(long now, DisplayMetricsInfo dm, int rotation, int install) {
+            if (!finishing) {
+                finishing = "1".equals(readSystemProperty("sys.boot_completed"))
+                        || "stopped".equals(readSystemProperty("init.svc.bootanim"));
             }
+            BootProjection resolved = handoff.resolve(latest, dm, rotation, install, finishing);
+            if (handoff.usingLogicalDisplay) return resolved;
             if (now >= nextProbeNs && !busy && consecutiveMisses < 3) {
                 nextProbeNs = now + (latest == null ? 2_000_000_000L : 750_000_000L);
                 busy = true;
@@ -1816,7 +1859,7 @@ public final class SurfaceHost {
                 probe.setDaemon(true);
                 probe.start();
             }
-            return latest;
+            return resolved;
         }
     }
 
@@ -2092,10 +2135,13 @@ public final class SurfaceHost {
                 if (frameCount == 1 || (nowPollNs - lastDisplayPollNs) >= DISPLAY_POLL_INTERVAL_NS) {
                     lastDisplayPollNs = nowPollNs;
                     DisplayMetricsInfo curDisplay = queryActiveDisplaySize(false);
-                    BootProjection next = probe == null ? null : probe.poll(nowPollNs);
+                    BootProjection next = probe == null ? null : probe.poll(nowPollNs,
+                            "display-manager".equals(displaySource) ? curDisplay : null,
+                            logicalRotation, queryInstallRotation());
                     int nextTurns = next == null ? 0 : next.canvasTurns(queryInstallRotation(), probe.targetRotation);
                     String observed = displaySource + " " + (curDisplay == null ? "?" : curDisplay.width + "x" + curDisplay.height)
-                            + " dmRot=" + logicalRotation;
+                            + " dmRot=" + logicalRotation + " handoff="
+                            + (probe != null && probe.handoff.usingLogicalDisplay);
                     if (!observed.equals(inputState) || !projectionLabel(next).equals(projectionLabel(projection))) {
                         System.err.println("[SurfaceHost] input=" + observed + " projection=" + projectionLabel(next)
                                 + " canvasTurns=" + nextTurns + " uptimeMs=" + android.os.SystemClock.uptimeMillis());
