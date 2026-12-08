@@ -5,7 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
-import android.graphics.Rect;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
 import android.graphics.fonts.FontFamily;
@@ -31,6 +31,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -99,7 +101,10 @@ public final class SurfaceHost {
     private static Field cachedLogicalWidthField = null;
     private static Field cachedLogicalHeightField = null;
     private static Field cachedLayerStackField = null;
-    private static Boolean cachedInstalledQuarterTurn = null;
+    private static Integer cachedInstallRotation;
+    private static Field cachedRotationField;
+    private static String displaySource = "fallback";
+    private static int logicalRotation = -1;
     private static boolean staticDisplayMethodsLookedUp = false;
     private static Method getStaticDisplayInfoByIdMethod = null;
     private static Method getStaticDisplayInfoByTokenMethod = null;
@@ -161,15 +166,17 @@ public final class SurfaceHost {
         return rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
     }
 
-    static boolean isQuarterTurnProperty(String propVal) {
-        if (propVal == null) {
-            return false;
+    static int parseRotation(String value) {
+        if (value == null) return -1;
+        String angle = value.trim().toUpperCase(Locale.ROOT)
+                .replaceFirst("^(?:ORIENTATION_|ROTATION_)", "");
+        switch (angle) {
+            case "0": return 0;
+            case "90": return 1;
+            case "180": return 2;
+            case "270": return 3;
+            default: return -1;
         }
-        String norm = propVal.trim();
-        return "ORIENTATION_90".equalsIgnoreCase(norm)
-                || "ORIENTATION_270".equalsIgnoreCase(norm)
-                || "90".equals(norm)
-                || "270".equals(norm);
     }
 
     static DisplayMetricsInfo applyInstalledOrientation(DisplayMetricsInfo physicalSize, boolean quarterTurn) {
@@ -507,14 +514,20 @@ public final class SurfaceHost {
             } catch (Throwable ignored) {
             }
             final Process started = proc;
+            final boolean compositionDump = "--comp-displays".equals(command[command.length - 1]);
             final List<String> lines = new ArrayList<>();
             readerThread = new Thread(() -> {
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(started.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        if (compositionDump) {
+                            line = line.trim();
+                            if (!line.startsWith("Display ") && !line.startsWith("layerStackSpace=")
+                                    && !line.startsWith("displaySpace=")) continue;
+                        }
                         synchronized (lines) {
-                            lines.add(line);
+                            if (!compositionDump || lines.size() < 128) lines.add(line);
                         }
                     }
                 } catch (Throwable ignored) {
@@ -1075,9 +1088,9 @@ public final class SurfaceHost {
         }
     }
 
-    private static boolean queryInstalledQuarterTurn() {
-        if (cachedInstalledQuarterTurn != null) {
-            return cachedInstalledQuarterTurn.booleanValue();
+    private static int queryInstallRotation() {
+        if (cachedInstallRotation != null) {
+            return cachedInstallRotation;
         }
         if (!staticDisplayMethodsLookedUp) {
             staticDisplayMethodsLookedUp = true;
@@ -1112,23 +1125,17 @@ public final class SurfaceHost {
             try {
                 Field orientField = findField(staticInfo.getClass(), "installOrientation");
                 int installOrient = orientField.getInt(staticInfo);
-                boolean quarter = isQuarterTurnRotation(installOrient);
-                cachedInstalledQuarterTurn = Boolean.valueOf(quarter);
-                return quarter;
+                if (installOrient >= 0 && installOrient <= 3) {
+                    cachedInstallRotation = installOrient;
+                    return installOrient;
+                }
             } catch (Throwable ignored) {
             }
         }
-        String sfProp = readSystemProperty("ro.surface_flinger.primary_display_orientation");
-        String bootProp = readSystemProperty("ro.boot.primary_display_orientation");
-        if (!sfProp.isEmpty() || !bootProp.isEmpty()) {
-            boolean quarter = isQuarterTurnProperty(sfProp) || isQuarterTurnProperty(bootProp);
-            cachedInstalledQuarterTurn = Boolean.valueOf(quarter);
-            return quarter;
-        }
-        if (displayReflectionReady) {
-            cachedInstalledQuarterTurn = Boolean.FALSE;
-        }
-        return false;
+        int angle = parseRotation(readSystemProperty("ro.surface_flinger.primary_display_orientation"));
+        if (angle < 0) angle = parseRotation(readSystemProperty("ro.boot.primary_display_orientation"));
+        if (angle >= 0) cachedInstallRotation = angle;
+        return angle;
     }
 
     private static DisplayMetricsInfo queryDisplayManagerLogicalSize() {
@@ -1178,6 +1185,11 @@ public final class SurfaceHost {
                 } catch (Throwable ignored) {
                     cachedLayerStackField = null;
                 }
+                try {
+                    cachedRotationField = findField(infoClass, "rotation");
+                } catch (NoSuchFieldException ignored) {
+                    cachedRotationField = null;
+                }
                 cachedDisplayInfoClass = infoClass;
             }
             int w = cachedLogicalWidthField.getInt(info);
@@ -1186,6 +1198,7 @@ public final class SurfaceHost {
                 return null;
             }
             int stack = (cachedLayerStackField != null) ? cachedLayerStackField.getInt(info) : 0;
+            logicalRotation = cachedRotationField == null ? -1 : cachedRotationField.getInt(info);
             return new DisplayMetricsInfo(w, h, stack);
         } catch (Throwable ignored) {
             return null;
@@ -1211,7 +1224,7 @@ public final class SurfaceHost {
         if (override != null) {
             return override;
         }
-        if (physical != null && physical.width < physical.height && queryInstalledQuarterTurn()) {
+        if (physical != null && physical.width < physical.height && isQuarterTurnRotation(queryInstallRotation())) {
             return new DisplayMetricsInfo(physical.height, physical.width);
         }
         return physical;
@@ -1221,11 +1234,14 @@ public final class SurfaceHost {
         if (!displayReflectionReady) {
             initDisplayControlReflection();
         }
+        logicalRotation = -1;
+        displaySource = "unavailable";
         DisplayMetricsInfo liveLogical = queryDisplayManagerLogicalSize();
         if (liveLogical != null) {
+            displaySource = "display-manager";
             return liveLogical;
         }
-        boolean quarterTurn = queryInstalledQuarterTurn();
+        boolean quarterTurn = isQuarterTurnRotation(queryInstallRotation());
         if (getDynamicDisplayInfoByIdMethod != null) {
             Long targetId = cachedPrimaryDisplayId;
             if (targetId == null && getPhysicalDisplayIdsMethod != null) {
@@ -1243,6 +1259,7 @@ public final class SurfaceHost {
                     Object dynInfo = getDynamicDisplayInfoByIdMethod.invoke(null, targetId.longValue());
                     DisplayMetricsInfo resolved = extractSizeFromDynamicDisplayInfo(dynInfo);
                     if (resolved != null) {
+                        displaySource = "active-mode";
                         return applyInstalledOrientation(resolved, quarterTurn);
                     }
                 } catch (Throwable dynErr) {
@@ -1255,17 +1272,21 @@ public final class SurfaceHost {
         }
         DisplayMetricsInfo legacyBinder = queryLegacyDisplayTokenSize();
         if (legacyBinder != null) {
+            displaySource = "legacy-mode";
             return applyInstalledOrientation(legacyBinder, quarterTurn);
         }
         if (allowSlowFallbacks) {
             DisplayMetricsInfo sfMode = querySurfaceFlingerDumpActiveMode();
             if (sfMode != null) {
+                displaySource = "sf-dump";
                 return applyInstalledOrientation(sfMode, quarterTurn);
             }
             DisplayMetricsInfo drmMode = queryKernelDrmOrFbResolution();
             if (drmMode != null) {
+                displaySource = "kernel";
                 return applyInstalledOrientation(drmMode, quarterTurn);
             }
+            displaySource = "window-size";
             return queryWindowSizeViaCmd();
         }
         return null;
@@ -1680,34 +1701,157 @@ public final class SurfaceHost {
         }
     }
 
-    private static void blitOffscreenToSurface(
-            Canvas surfaceCanvas,
-            Bitmap offscreen,
-            int viewportWidth,
-            int viewportHeight,
-            Rect dstRect,
-            Paint bitmapPaint) {
-        int surfW = surfaceCanvas.getWidth();
-        int surfH = surfaceCanvas.getHeight();
-        int offW = offscreen.getWidth();
-        int offH = offscreen.getHeight();
-        if (requiresQuarterTurnBlit(viewportWidth, viewportHeight, offW, offH)) {
-            surfaceCanvas.save();
-            surfaceCanvas.translate((float) surfW, 0f);
-            surfaceCanvas.rotate(90f);
-            if (surfH == offW && surfW == offH) {
-                surfaceCanvas.drawBitmap(offscreen, 0f, 0f, bitmapPaint);
-            } else {
-                dstRect.set(0, 0, surfH, surfW);
-                surfaceCanvas.drawBitmap(offscreen, null, dstRect, bitmapPaint);
-            }
-            surfaceCanvas.restore();
-        } else if (surfW == offW && surfH == offH) {
-            surfaceCanvas.drawBitmap(offscreen, 0f, 0f, bitmapPaint);
-        } else {
-            dstRect.set(0, 0, surfW, surfH);
-            surfaceCanvas.drawBitmap(offscreen, null, dstRect, bitmapPaint);
+    // AOSP --comp-displays reports these spaces for each physical and virtual output.
+    // Only accept the selected panel and a full, origin-aligned layer stack.
+    static final class BootProjection {
+        private static final Pattern SPACE = Pattern.compile(
+                "bounds=Rect\\(0,\\s*0,\\s*(\\d+),\\s*(\\d+)\\),\\s*"
+                + "content=Rect\\(0,\\s*0,\\s*(\\d+),\\s*(\\d+)\\),\\s*"
+                + "orientation=(ROTATION_(?:0|90|180|270))\\b");
+        final int width, height, panelWidth, panelHeight, rotation;
+
+        BootProjection(int width, int height, int panelWidth, int panelHeight, int rotation) {
+            this.width = width;
+            this.height = height;
+            this.panelWidth = panelWidth;
+            this.panelHeight = panelHeight;
+            this.rotation = rotation;
         }
+
+        static BootProjection parse(List<String> lines, String id) {
+            if (lines == null) return null;
+            boolean selected = false;
+            int w = 0, h = 0;
+            for (String line : lines) {
+                String t = line.trim();
+                if (t.startsWith("Display ")) {
+                    selected = t.startsWith("Display " + id + " (physical,");
+                    w = h = 0;
+                } else if (selected && (t.startsWith("layerStackSpace=") || t.startsWith("displaySpace="))) {
+                    Matcher m = SPACE.matcher(t);
+                    if (!m.find()) return null;
+                    int width, height;
+                    try {
+                        width = Integer.parseInt(m.group(1));
+                        height = Integer.parseInt(m.group(2));
+                    } catch (NumberFormatException invalid) {
+                        return null;
+                    }
+                    if (!m.group(1).equals(m.group(3)) || !m.group(2).equals(m.group(4))
+                            || width <= 0 || height <= 0 || width > 16384 || height > 16384) return null;
+                    int rotation = parseRotation(m.group(5));
+                    if (t.startsWith("layerStackSpace=")) {
+                        if (rotation != 0) return null;
+                        w = width;
+                        h = height;
+                    } else if (w > 0) {
+                        return new BootProjection(w, h, width, height, rotation);
+                    }
+                }
+            }
+            return null;
+        }
+
+        int canvasTurns(int install, int targetLogicalRotation) {
+            // SurfaceFlinger will rotate the submitted layer by 'rotation' on composition.
+            int target = (Math.max(0, install) + Math.max(0, targetLogicalRotation)) & 3;
+            boolean landscape = (target & 1) == 0 ? panelWidth > panelHeight : panelHeight > panelWidth;
+            // The first observation requested landscape. Without a handedness hint on a
+            // portrait-native panel, use the clockwise landscape reported in issue #6.
+            if (!landscape) target = (target + 1) & 3;
+            return (target - rotation) & 3;
+        }
+    }
+
+    private static String projectionLabel(BootProjection p) {
+        return p == null ? "unavailable" : p.width + "x" + p.height + " panel=" + p.panelWidth
+                + "x" + p.panelHeight + " sfRot=" + p.rotation;
+    }
+
+    private static final class ProjectionProbe {
+        final String id;
+        final int targetRotation;
+        volatile BootProjection latest;
+        volatile boolean busy;
+        volatile int consecutiveMisses;
+        long nextProbeNs;
+        boolean active = true;
+
+        ProjectionProbe(long physicalId, int initialLogicalRotation) {
+            id = Long.toUnsignedString(physicalId);
+            String property = readSystemProperty("ro.bootanim.set_orientation_" + id);
+            int bootRotation = parseRotation(property);
+            targetRotation = initialLogicalRotation >= 0 ? initialLogicalRotation : bootRotation;
+            latest = sample();
+            consecutiveMisses = latest == null ? 1 : 0;
+            nextProbeNs = System.nanoTime() + 1_000_000_000L;
+            System.err.println("[SurfaceHost] boot-projection test=tablet-r1 bootOrientation="
+                    + property + " targetRotation=" + targetRotation + " available=" + (latest != null));
+        }
+
+        private BootProjection sample() {
+            return BootProjection.parse(runCommandWithTimeout(350L,
+                    "/system/bin/dumpsys", "SurfaceFlinger", "--comp-displays"), id);
+        }
+
+        BootProjection poll(long now) {
+            if (!active) return null;
+            if ("1".equals(readSystemProperty("sys.boot_completed"))
+                    || "stopped".equals(readSystemProperty("init.svc.bootanim"))) {
+                active = false;
+                return null;
+            }
+            if (now >= nextProbeNs && !busy && consecutiveMisses < 3) {
+                nextProbeNs = now + (latest == null ? 2_000_000_000L : 750_000_000L);
+                busy = true;
+                Thread probe = new Thread(() -> {
+                    try {
+                        BootProjection result = sample();
+                        consecutiveMisses = result == null ? consecutiveMisses + 1 : 0;
+                        if (result != null || consecutiveMisses >= 2) latest = result;
+                    } finally {
+                        busy = false;
+                    }
+                }, "bootvine-projection");
+                probe.setDaemon(true);
+                probe.start();
+            }
+            return latest;
+        }
+    }
+
+    static void setBlitValues(float[] m, int turns, int w, int h, int srcW, int srcH) {
+        float x = (float) w / ((turns & 1) == 0 ? srcW : srcH);
+        float y = (float) h / ((turns & 1) == 0 ? srcH : srcW);
+        Arrays.fill(m, 0f);
+        m[8] = 1f;
+        // Matrix rows are [scaleX, skewX, translateX] and [skewY, scaleY, translateY].
+        switch (turns) {
+            case 1:
+                m[1] = -x;
+                m[2] = w;
+                m[3] = y;
+                break;
+            case 2:
+                m[0] = -x;
+                m[2] = w;
+                m[4] = -y;
+                m[5] = h;
+                break;
+            case 3:
+                m[1] = x;
+                m[3] = -y;
+                m[5] = h;
+                break;
+            default:
+                m[0] = x;
+                m[4] = y;
+        }
+    }
+
+    private static DisplayMetricsInfo canvasSize(int w, int h, int mode, int turns) {
+        if ((turns & 1) != 0) return new DisplayMetricsInfo(h, w);
+        return resolveTargetLogicalSize(w, h, mode);
     }
 
     public static void main(String[] args) {
@@ -1741,6 +1885,20 @@ public final class SurfaceHost {
                 display = new DisplayMetricsInfo(FALLBACK_WIDTH, FALLBACK_HEIGHT);
                 System.err.println("[SurfaceHost] falling back to display " + FALLBACK_WIDTH + "x" + FALLBACK_HEIGHT);
             }
+            ProjectionProbe probe = null;
+            if (opts.orientationMode == ORIENT_AUTO && display.width > display.height
+                    && cachedPrimaryDisplayId != null && android.os.Build.VERSION.SDK_INT >= 31
+                    && !"1".equals(readSystemProperty("sys.boot_completed"))
+                    && !"stopped".equals(readSystemProperty("init.svc.bootanim"))) {
+                probe = new ProjectionProbe(cachedPrimaryDisplayId, logicalRotation);
+            }
+            BootProjection projection = probe == null ? null : probe.latest;
+            int bootTurns = projection == null ? 0 : projection.canvasTurns(queryInstallRotation(), probe.targetRotation);
+            String inputState = displaySource + " " + display.width + "x" + display.height + " dmRot=" + logicalRotation;
+            if (projection != null) display = new DisplayMetricsInfo(projection.width, projection.height, display.layerStack);
+            System.err.println("[SurfaceHost] input=" + inputState + " projection=" + projectionLabel(projection)
+                    + " install=" + queryInstallRotation() + " canvasTurns=" + bootTurns
+                    + " uptimeMs=" + android.os.SystemClock.uptimeMillis());
             int viewportWidth = display.width;
             int viewportHeight = display.height;
             int surfaceBufWidth = viewportWidth;
@@ -1748,7 +1906,7 @@ public final class SurfaceHost {
             int activeLayerStack = display.layerStack;
 
             DisplayMetricsInfo initialLogical =
-                    resolveTargetLogicalSize(viewportWidth, viewportHeight, opts.orientationMode);
+                    canvasSize(viewportWidth, viewportHeight, opts.orientationMode, bootTurns);
             int logicalWidth = initialLogical.width;
             int logicalHeight = initialLogical.height;
 
@@ -1772,7 +1930,7 @@ public final class SurfaceHost {
 
             System.err.println("[SurfaceHost] viewport=" + viewportWidth + "x" + viewportHeight
                     + " logical=" + logicalWidth + "x" + logicalHeight
-                    + " rotated90=" + requiresQuarterTurnBlit(viewportWidth, viewportHeight, logicalWidth, logicalHeight)
+                    + " bootTurns=" + bootTurns
                     + " grid=" + layout.cols + "x" + layout.rows
                     + " cell=" + layout.cellW + "x" + layout.cellH
                     + " nerd=" + layout.nerdSupported
@@ -1812,7 +1970,9 @@ public final class SurfaceHost {
             HashMap<String, Float> regularWideWidthCache = new HashMap<>(64);
             HashMap<String, Float> boldWideWidthCache = new HashMap<>(64);
             char[] textRunBuf = new char[layout.cols];
-            final Rect dstRect = new Rect();
+            final Matrix blitMatrix = new Matrix();
+            final float[] blitValues = new float[9];
+            int lastCanvasW = -1, lastCanvasH = -1, lastTurns = -1;
             int totalCells = layout.cols * layout.rows;
             int[] gridFg = new int[totalCells];
             int[] gridBg = new int[totalCells];
@@ -1932,10 +2092,24 @@ public final class SurfaceHost {
                 if (frameCount == 1 || (nowPollNs - lastDisplayPollNs) >= DISPLAY_POLL_INTERVAL_NS) {
                     lastDisplayPollNs = nowPollNs;
                     DisplayMetricsInfo curDisplay = queryActiveDisplaySize(false);
+                    BootProjection next = probe == null ? null : probe.poll(nowPollNs);
+                    int nextTurns = next == null ? 0 : next.canvasTurns(queryInstallRotation(), probe.targetRotation);
+                    String observed = displaySource + " " + (curDisplay == null ? "?" : curDisplay.width + "x" + curDisplay.height)
+                            + " dmRot=" + logicalRotation;
+                    if (!observed.equals(inputState) || !projectionLabel(next).equals(projectionLabel(projection))) {
+                        System.err.println("[SurfaceHost] input=" + observed + " projection=" + projectionLabel(next)
+                                + " canvasTurns=" + nextTurns + " uptimeMs=" + android.os.SystemClock.uptimeMillis());
+                        inputState = observed;
+                    }
+                    projection = next;
+                    if (next != null) {
+                        curDisplay = new DisplayMetricsInfo(next.width, next.height,
+                                curDisplay == null ? activeLayerStack : curDisplay.layerStack);
+                    }
                     if (curDisplay != null
                             && (curDisplay.width != viewportWidth
                                     || curDisplay.height != viewportHeight
-                                    || curDisplay.layerStack != activeLayerStack)) {
+                                    || curDisplay.layerStack != activeLayerStack || nextTurns != bootTurns)) {
                         int newViewW = curDisplay.width;
                         int newViewH = curDisplay.height;
                         int newStack = curDisplay.layerStack;
@@ -1943,6 +2117,8 @@ public final class SurfaceHost {
                             if (overlay.isStoppedOrDestroyed()) {
                                 break;
                             }
+                            resized = nextTurns != bootTurns;
+                            bootTurns = nextTurns;
                             if (newStack != activeLayerStack) {
                                 try (SurfaceControl.Transaction stx = new SurfaceControl.Transaction()) {
                                     invokeMethod(
@@ -2005,7 +2181,7 @@ public final class SurfaceHost {
                             }
 
                             DisplayMetricsInfo newLogical =
-                                    resolveTargetLogicalSize(viewportWidth, viewportHeight, opts.orientationMode);
+                                    canvasSize(viewportWidth, viewportHeight, opts.orientationMode, bootTurns);
                             if (newLogical.width != logicalWidth || newLogical.height != logicalHeight) {
                                 Bitmap resizedBmp = null;
                                 try {
@@ -2228,13 +2404,23 @@ public final class SurfaceHost {
                     Canvas surfaceCanvas = overlay.surface.lockCanvas(null);
                     if (surfaceCanvas != null) {
                         try {
-                            blitOffscreenToSurface(
-                                    surfaceCanvas,
-                                    offscreen,
-                                    viewportWidth,
-                                    viewportHeight,
-                                    dstRect,
-                                    bitmapPaint);
+                            int turns = bootTurns;
+                            if (opts.orientationMode != ORIENT_AUTO
+                                    && requiresQuarterTurnBlit(viewportWidth, viewportHeight, logicalWidth, logicalHeight)) {
+                                turns = 1;
+                            }
+                            int w = surfaceCanvas.getWidth(), h = surfaceCanvas.getHeight();
+                            if (w != lastCanvasW || h != lastCanvasH || turns != lastTurns) {
+                                System.err.println("[SurfaceHost] blit canvas=" + w + "x" + h
+                                        + " bitmap=" + offscreen.getWidth() + "x" + offscreen.getHeight()
+                                        + " clockwise=" + (turns * 90));
+                                lastCanvasW = w;
+                                lastCanvasH = h;
+                                lastTurns = turns;
+                            }
+                            setBlitValues(blitValues, turns, w, h, offscreen.getWidth(), offscreen.getHeight());
+                            blitMatrix.setValues(blitValues);
+                            surfaceCanvas.drawBitmap(offscreen, blitMatrix, bitmapPaint);
                         } finally {
                             overlay.surface.unlockCanvasAndPost(surfaceCanvas);
                         }
