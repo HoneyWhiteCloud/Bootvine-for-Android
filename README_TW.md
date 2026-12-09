@@ -38,5 +38,6 @@
 
 - **上游原作**：改寫並移植自 **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**，衷心感謝原作者 **wvhulle**。
 - **社群貢獻**：感謝 **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**、**[xrh0905](https://github.com/xrh0905)** 以及所有回報 Issue 與提供實機測試回饋的社群使用者。
+- 感謝 [Kalpa0448](https://github.com/Kalpa0448) 在小米平板 8 上實測橫向、直向與跟隨實機三種冷啟動模式，並提供診斷日誌。
 - **字型與生態系**：內建等寬圖示字型 **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)**（`OFL-1.1`）；感謝 **KernelSU**、**APatch** 與 **Magisk** 開源生態系。
 - **開源授權**：依據與上游一致的 **[GPL-3.0-or-later](./LICENSE)** 開源授權條款發布。

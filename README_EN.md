@@ -38,5 +38,6 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
 
 - **Upstream Project**: Adapted and rewritten from **[wvhulle/bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** — sincere thanks to **wvhulle**.
 - **Community Contributors**: Thanks to **[GlassFoxowo (`@foxderin`)](https://github.com/foxderin)**, **[xrh0905](https://github.com/xrh0905)**, and everyone reporting issues and testing on real devices.
+- Thanks to [Kalpa0448](https://github.com/Kalpa0448) for testing landscape, portrait and automatic orientation during cold boots on the Xiaomi Pad 8 and sharing the diagnostic logs.
 - **Font & Ecosystem**: Bundled icon font powered by **[JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts)** (`OFL-1.1`); thanks to the **KernelSU**, **APatch**, and **Magisk** open-source communities.
 - **License**: Released under **[GPL-3.0-or-later](./LICENSE)**, matching upstream.

@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## v0.2.8
+
+- WebUI 可为开机动画和预览选择跟随设备、锁定横屏或锁定竖屏。启动中途切换分辨率或方向时，锁定模式按实际输出矩形等比绘制，跟随模式在平板启动动画交接时更新方向。
+- 横屏显示按变化行绘制到已转向的缓存，减少计时器更新时整帧旋转的开销。三种模式均在小米平板 8 的 HyperOS 4 / Android 17 上完成冷启动验证。
+- Boot and preview now support automatic, locked landscape and locked portrait orientation. Locked layouts preserve their aspect ratio during display changes. Rotated frames reuse a dirty-row cache to reduce the cost of timer updates on tablets.
+
+感谢 [Kalpa0448](https://github.com/Kalpa0448) 在小米平板 8 上验证三种开机方向，并提供诊断日志。 Thank you for testing all three orientation modes on the Xiaomi Pad 8 and sharing the cold-boot logs.
+
 ## v0.2.7
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades

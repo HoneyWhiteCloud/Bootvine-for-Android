@@ -26,6 +26,29 @@ public final class BootProjectionTest {
         }
     }
 
+    private static void checkLockedDisplay(int mode, int viewportW, int viewportH,
+            int bufferW, int bufferH, boolean layerScaled, int expectTurns) {
+        for (int reportedTurns = 0; reportedTurns < 4; reportedTurns++) {
+            var logical = SurfaceHost.canvasSize(viewportW, viewportH, mode, reportedTurns);
+            boolean landscape = mode == SurfaceHost.ORIENT_LANDSCAPE;
+            check(logical.width == (landscape ? 3200 : 2136) && logical.height == (landscape ? 2136 : 3200),
+                    "locked grid changed with reported rotation");
+            int cached = SurfaceHost.contentTurns(mode, viewportW, viewportH, reportedTurns);
+            int visibleW = layerScaled ? viewportW : bufferW, visibleH = layerScaled ? viewportH : bufferH;
+            int wanted = SurfaceHost.contentTurns(mode, visibleW, visibleH, reportedTurns);
+            check(wanted == expectTurns, "incorrect locked presentation");
+            int remaining = (wanted - cached) & 3;
+            float[] m = new float[9];
+            boolean bars = SurfaceHost.fitLockedFrame(m, remaining, viewportW, viewportH,
+                    bufferW, bufferH, visibleW, visibleH);
+            check(!bars, "a width/height swap should still fill the panel");
+            float xScale = (float) visibleW / bufferW, yScale = (float) visibleH / bufferH;
+            check(Math.abs(Math.hypot(m[0] * xScale, m[3] * yScale) - 1) < 0.001
+                    && Math.abs(Math.hypot(m[1] * xScale, m[4] * yScale) - 1) < 0.001,
+                    "locked presentation stretched the glyphs");
+        }
+    }
+
     public static void main(String[] args) {
         String header = "Display 42 (physical, \"Built-in Screen\")";
         String portraitStack = space("layerStackSpace", 2136, 3200, 0);
@@ -71,6 +94,20 @@ public final class BootProjectionTest {
         checkCorners(2, 3200, 2136, new int[][] {{3200,2136}, {0,2136}, {0,0}, {3200,0}});
         checkCorners(3, 2136, 3200, new int[][] {{0,3200}, {0,0}, {2136,0}, {2136,3200}});
         checkCorners(1, 1068, 1600, new int[][] {{1068,0}, {1068,1600}, {0,1600}, {0,0}});
+        int landscapeMode = SurfaceHost.ORIENT_LANDSCAPE, portraitMode = SurfaceHost.ORIENT_PORTRAIT;
+        checkLockedDisplay(landscapeMode, 2136, 3200, 2136, 3200, false, 1);
+        checkLockedDisplay(landscapeMode, 3200, 2136, 2136, 3200, false, 1);
+        checkLockedDisplay(landscapeMode, 2136, 3200, 3200, 2136, false, 0);
+        checkLockedDisplay(portraitMode, 3200, 2136, 3200, 2136, false, 1);
+        checkLockedDisplay(portraitMode, 3200, 2136, 2136, 3200, false, 0);
+        checkLockedDisplay(portraitMode, 2136, 3200, 3200, 2136, false, 1);
+        checkLockedDisplay(landscapeMode, 2136, 3200, 3200, 2136, true, 1);
+        checkLockedDisplay(portraitMode, 3200, 2136, 2136, 3200, true, 1);
+        check(SurfaceHost.contentTurns(portraitMode, 1200, 1200, 3) == 0, "square buffer");
+        check(SurfaceHost.contentTurns(SurfaceHost.ORIENT_AUTO, 2136, 3200, 3) == 3, "auto projection");
+        float[] fit = new float[9];
+        check(SurfaceHost.fitLockedFrame(fit, 0, 1600, 900, 1200, 900, 1200, 900)
+                && fit[0] == 0.75f && fit[4] == 0.75f && fit[5] == 112.5f, "center changed aspect ratio");
         System.out.println("BootProjectionTest passed");
     }
 }

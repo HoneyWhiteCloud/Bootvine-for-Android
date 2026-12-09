@@ -186,10 +186,10 @@ public final class SurfaceHost {
         return new DisplayMetricsInfo(physicalSize.height, physicalSize.width, physicalSize.layerStack);
     }
 
-    static boolean requiresQuarterTurnBlit(int viewportW, int viewportH, int logicalW, int logicalH) {
-        return viewportW != viewportH
-                && logicalW != logicalH
-                && ((viewportW > viewportH) != (logicalW > logicalH));
+    static int contentTurns(int mode, int w, int h, int autoTurns) {
+        if (mode == ORIENT_AUTO) return autoTurns;
+        if (w == h) return 0;
+        return (mode == ORIENT_LANDSCAPE) == (w > h) ? 0 : 1;
     }
 
     static final class HostOptions {
@@ -1331,7 +1331,7 @@ public final class SurfaceHost {
     }
 
     private static OverlayResources createTopOverlay(
-            int width, int height, int layerStack, boolean isOpaque) throws Exception {
+            int width, int height, int layerStack, boolean isOpaque, boolean lockedOrientation) throws Exception {
         SurfaceControl.Builder builder = new SurfaceControl.Builder()
                 .setName("BootvineOverlay");
         try {
@@ -1383,7 +1383,7 @@ public final class SurfaceHost {
         try {
             sc = builder.build();
 
-            IBinder displayToken = queryPrimaryDisplayToken();
+            IBinder displayToken = lockedOrientation ? null : queryPrimaryDisplayToken();
             if (displayToken != null) {
                 try (SurfaceControl.Transaction dtx = new SurfaceControl.Transaction()) {
                     invokeMethod(
@@ -1451,7 +1451,7 @@ public final class SurfaceHost {
         }
     }
 
-    private static void applyDisplayScaleMatrix(
+    private static boolean applyDisplayScaleMatrix(
             SurfaceControl sc, int srcWidth, int srcHeight, int targetWidth, int targetHeight) {
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
             float sx = (float) targetWidth / (float) srcWidth;
@@ -1469,8 +1469,10 @@ public final class SurfaceHost {
             applyTransaction(tx, false);
             System.err.println("[SurfaceHost] display resized -> " + targetWidth + "x" + targetHeight
                     + " (scale " + sx + "x" + sy + " from " + srcWidth + "x" + srcHeight + ")");
+            return true;
         } catch (Throwable t) {
             System.err.println("[SurfaceHost] setMatrix failed: " + t);
+            return false;
         }
     }
 
@@ -1863,9 +1865,9 @@ public final class SurfaceHost {
         }
     }
 
-    static void setBlitValues(float[] m, int turns, int w, int h, int srcW, int srcH) {
-        float x = (float) w / ((turns & 1) == 0 ? srcW : srcH);
-        float y = (float) h / ((turns & 1) == 0 ? srcH : srcW);
+    static void setBlitValues(float[] m, int turns, float w, float h, int srcW, int srcH) {
+        float x = w / ((turns & 1) == 0 ? srcW : srcH);
+        float y = h / ((turns & 1) == 0 ? srcH : srcW);
         Arrays.fill(m, 0f);
         m[8] = 1f;
         // Matrix rows are [scaleX, skewX, translateX] and [skewY, scaleY, translateY].
@@ -1892,14 +1894,58 @@ public final class SurfaceHost {
         }
     }
 
-    private static DisplayMetricsInfo canvasSize(int w, int h, int mode, int turns) {
-        if ((turns & 1) != 0) return new DisplayMetricsInfo(h, w);
+    static DisplayMetricsInfo canvasSize(int w, int h, int mode, int turns) {
+        if (mode == ORIENT_AUTO && (turns & 1) != 0) return new DisplayMetricsInfo(h, w);
         return resolveTargetLogicalSize(w, h, mode);
+    }
+
+    // Fit in the visible rectangle first. A legacy layer matrix can stretch a
+    // smaller buffer to that rectangle, so convert back to buffer coordinates last.
+    static boolean fitLockedFrame(float[] matrix, int turns, int srcW, int srcH,
+            int bufferW, int bufferH, int visibleW, int visibleH) {
+        int rotatedW = (turns & 1) == 0 ? srcW : srcH;
+        int rotatedH = (turns & 1) == 0 ? srcH : srcW;
+        if ((long) rotatedW * visibleH == (long) rotatedH * visibleW) {
+            setBlitValues(matrix, turns, bufferW, bufferH, srcW, srcH);
+            return false;
+        }
+        float scale = Math.min((float) visibleW / rotatedW, (float) visibleH / rotatedH);
+        float w = (rotatedW * scale / visibleW) * bufferW;
+        float h = (rotatedH * scale / visibleH) * bufferH;
+        setBlitValues(matrix, turns, w, h, srcW, srcH);
+        matrix[2] += (bufferW - w) * 0.5f;
+        matrix[5] += (bufferH - h) * 0.5f;
+        return true;
+    }
+
+    // Store the dirty-row cache in surface orientation. A timer update then rotates
+    // only the rows being painted, leaving the final software blit axis-aligned.
+    static final class RasterFrame {
+        final Bitmap bitmap;
+        final Canvas canvas;
+        final int turns;
+
+        RasterFrame(int logicalWidth, int logicalHeight, int turns, int backdropArgb) {
+            this.turns = turns;
+            boolean swap = (turns & 1) != 0;
+            int w = swap ? logicalHeight : logicalWidth;
+            int h = swap ? logicalWidth : logicalHeight;
+            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            canvas = new Canvas(bitmap);
+            if (turns != 0) {
+                float[] values = new float[9];
+                setBlitValues(values, turns, w, h, logicalWidth, logicalHeight);
+                Matrix matrix = new Matrix();
+                matrix.setValues(values);
+                canvas.concat(matrix);
+            }
+            canvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+        }
     }
 
     public static void main(String[] args) {
         OverlayResources overlay = null;
-        Bitmap offscreen = null;
+        RasterFrame raster = null;
         boolean failed = false;
         try {
             HostOptions opts = HostOptions.parse(args);
@@ -1929,14 +1975,18 @@ public final class SurfaceHost {
                 System.err.println("[SurfaceHost] falling back to display " + FALLBACK_WIDTH + "x" + FALLBACK_HEIGHT);
             }
             ProjectionProbe probe = null;
-            if (opts.orientationMode == ORIENT_AUTO && display.width > display.height
+            boolean lockedOrientation = opts.orientationMode != ORIENT_AUTO;
+            boolean needProjection = lockedOrientation ? !"display-manager".equals(displaySource)
+                    : display.width > display.height;
+            if (needProjection
                     && cachedPrimaryDisplayId != null && android.os.Build.VERSION.SDK_INT >= 31
                     && !"1".equals(readSystemProperty("sys.boot_completed"))
                     && !"stopped".equals(readSystemProperty("init.svc.bootanim"))) {
                 probe = new ProjectionProbe(cachedPrimaryDisplayId, logicalRotation);
             }
             BootProjection projection = probe == null ? null : probe.latest;
-            int bootTurns = projection == null ? 0 : projection.canvasTurns(queryInstallRotation(), probe.targetRotation);
+            int bootTurns = projection == null || lockedOrientation ? 0
+                    : projection.canvasTurns(queryInstallRotation(), probe.targetRotation);
             String inputState = displaySource + " " + display.width + "x" + display.height + " dmRot=" + logicalRotation;
             if (projection != null) display = new DisplayMetricsInfo(projection.width, projection.height, display.layerStack);
             System.err.println("[SurfaceHost] input=" + inputState + " projection=" + projectionLabel(projection)
@@ -1946,6 +1996,7 @@ public final class SurfaceHost {
             int viewportHeight = display.height;
             int surfaceBufWidth = viewportWidth;
             int surfaceBufHeight = viewportHeight;
+            boolean layerScaled = false;
             int activeLayerStack = display.layerStack;
 
             DisplayMetricsInfo initialLogical =
@@ -1979,13 +2030,13 @@ public final class SurfaceHost {
                     + " nerd=" + layout.nerdSupported
                     + " opaque=" + isOpaque);
 
-            overlay = createTopOverlay(viewportWidth, viewportHeight, activeLayerStack, isOpaque);
+            overlay = createTopOverlay(viewportWidth, viewportHeight, activeLayerStack, isOpaque, lockedOrientation);
             final OverlayResources hookRef = overlay;
             Runtime.getRuntime().addShutdownHook(new Thread(hookRef::destroy));
 
-            offscreen = Bitmap.createBitmap(logicalWidth, logicalHeight, Bitmap.Config.ARGB_8888);
-            Canvas offscreenCanvas = new Canvas(offscreen);
-            offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+            int targetTurns = contentTurns(opts.orientationMode, viewportWidth, viewportHeight, bootTurns);
+            raster = new RasterFrame(logicalWidth, logicalHeight, targetTurns, backdropArgb);
+            Canvas offscreenCanvas = raster.canvas;
 
             synchronized (overlay.lock) {
                 if (!overlay.isStoppedOrDestroyed()
@@ -2026,6 +2077,8 @@ public final class SurfaceHost {
             Arrays.fill(gridBg, 0xFF000000);
             int frameCount = 0;
             long lastDisplayPollNs = 0L;
+            long windowStartNs = System.nanoTime(), maxRasterNs = 0L, maxPostNs = 0L;
+            int postedInWindow = 0;
             boolean awaitingGridSync = false;
 
             Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -2135,10 +2188,11 @@ public final class SurfaceHost {
                 if (frameCount == 1 || (nowPollNs - lastDisplayPollNs) >= DISPLAY_POLL_INTERVAL_NS) {
                     lastDisplayPollNs = nowPollNs;
                     DisplayMetricsInfo curDisplay = queryActiveDisplaySize(false);
-                    BootProjection next = probe == null ? null : probe.poll(nowPollNs,
-                            "display-manager".equals(displaySource) ? curDisplay : null,
-                            logicalRotation, queryInstallRotation());
-                    int nextTurns = next == null ? 0 : next.canvasTurns(queryInstallRotation(), probe.targetRotation);
+                    boolean hasLogicalRect = curDisplay != null && "display-manager".equals(displaySource);
+                    BootProjection next = probe == null || (lockedOrientation && hasLogicalRect) ? null
+                            : probe.poll(nowPollNs, hasLogicalRect ? curDisplay : null, logicalRotation, queryInstallRotation());
+                    int nextTurns = next == null || lockedOrientation ? 0
+                            : next.canvasTurns(queryInstallRotation(), probe.targetRotation);
                     String observed = displaySource + " " + (curDisplay == null ? "?" : curDisplay.width + "x" + curDisplay.height)
                             + " dmRot=" + logicalRotation + " handoff="
                             + (probe != null && probe.handoff.usingLogicalDisplay);
@@ -2186,11 +2240,12 @@ public final class SurfaceHost {
                                                 new Class<?>[]{SurfaceControl.class, int.class, int.class, int.class},
                                                 new Object[]{overlay.surfaceControl, newViewW, newViewH, PixelFormat.RGBA_8888});
                                         resetDisplayScaleMatrix(overlay.surfaceControl);
+                                        layerScaled = false;
                                         surfaceBufWidth = newViewW;
                                         surfaceBufHeight = newViewH;
                                     } catch (Throwable resizeErr) {
                                         System.err.println("[SurfaceHost] BLAST update fallback to setMatrix: " + resizeErr);
-                                        applyDisplayScaleMatrix(
+                                        layerScaled = applyDisplayScaleMatrix(
                                                 overlay.surfaceControl,
                                                 surfaceBufWidth,
                                                 surfaceBufHeight,
@@ -2207,13 +2262,14 @@ public final class SurfaceHost {
                                                 new Object[]{overlay.surfaceControl, newViewW, newViewH});
                                         applyTransaction(btx, false);
                                         resetDisplayScaleMatrix(overlay.surfaceControl);
+                                        layerScaled = false;
                                         surfaceBufWidth = newViewW;
                                         surfaceBufHeight = newViewH;
                                         resizedLegacyBuf = true;
                                     } catch (Throwable ignored) {
                                     }
                                     if (!resizedLegacyBuf) {
-                                        applyDisplayScaleMatrix(
+                                        layerScaled = applyDisplayScaleMatrix(
                                                 overlay.surfaceControl,
                                                 surfaceBufWidth,
                                                 surfaceBufHeight,
@@ -2228,20 +2284,18 @@ public final class SurfaceHost {
 
                             DisplayMetricsInfo newLogical =
                                     canvasSize(viewportWidth, viewportHeight, opts.orientationMode, bootTurns);
-                            if (newLogical.width != logicalWidth || newLogical.height != logicalHeight) {
-                                Bitmap resizedBmp = null;
+                            targetTurns = contentTurns(opts.orientationMode, layerScaled ? viewportWidth : surfaceBufWidth,
+                                    layerScaled ? viewportHeight : surfaceBufHeight, bootTurns);
+                            if (newLogical.width != logicalWidth || newLogical.height != logicalHeight
+                                    || targetTurns != raster.turns) {
                                 try {
                                     GridLayout newLayout = GridLayout.compute(
                                             newLogical.width, newLogical.height, opts, regularFace, boldFace);
-                                    resizedBmp = Bitmap.createBitmap(
-                                            newLogical.width, newLogical.height, Bitmap.Config.ARGB_8888);
-                                    if (offscreen != null) {
-                                        offscreen.recycle();
-                                    }
-                                    offscreen = resizedBmp;
-                                    resizedBmp = null;
-                                    offscreenCanvas = new Canvas(offscreen);
-                                    offscreenCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+                                    RasterFrame nextRaster = new RasterFrame(newLogical.width, newLogical.height,
+                                            targetTurns, backdropArgb);
+                                    raster.bitmap.recycle();
+                                    raster = nextRaster;
+                                    offscreenCanvas = raster.canvas;
                                     logicalWidth = newLogical.width;
                                     logicalHeight = newLogical.height;
                                     regularWideWidthCache.clear();
@@ -2274,9 +2328,6 @@ public final class SurfaceHost {
                                             + " (viewport " + viewportWidth + "x" + viewportHeight
                                             + ", grid " + layout.cols + "x" + layout.rows + ")");
                                 } catch (Throwable layoutErr) {
-                                    if (resizedBmp != null) {
-                                        resizedBmp.recycle();
-                                    }
                                     System.err.println("[SurfaceHost] logical canvas resize failed: " + layoutErr);
                                 }
                             }
@@ -2288,6 +2339,7 @@ public final class SurfaceHost {
                     continue;
                 }
 
+                long rasterStartNs = System.nanoTime();
                 if (anyDirty) {
                     int colsNow = layout.cols;
                     int rowsNow = layout.rows;
@@ -2441,6 +2493,7 @@ public final class SurfaceHost {
                     Arrays.fill(dirtyRows, false);
                 }
 
+                long postStartNs = System.nanoTime();
                 synchronized (overlay.lock) {
                     if (overlay.isStoppedOrDestroyed()
                             || overlay.surface == null
@@ -2450,27 +2503,47 @@ public final class SurfaceHost {
                     Canvas surfaceCanvas = overlay.surface.lockCanvas(null);
                     if (surfaceCanvas != null) {
                         try {
-                            int turns = bootTurns;
-                            if (opts.orientationMode != ORIENT_AUTO
-                                    && requiresQuarterTurnBlit(viewportWidth, viewportHeight, logicalWidth, logicalHeight)) {
-                                turns = 1;
-                            }
                             int w = surfaceCanvas.getWidth(), h = surfaceCanvas.getHeight();
+                            int visibleW = layerScaled ? viewportWidth : w;
+                            int visibleH = layerScaled ? viewportHeight : h;
+                            int turns = (contentTurns(opts.orientationMode, visibleW, visibleH, bootTurns)
+                                    - raster.turns) & 3;
                             if (w != lastCanvasW || h != lastCanvasH || turns != lastTurns) {
                                 System.err.println("[SurfaceHost] blit canvas=" + w + "x" + h
-                                        + " bitmap=" + offscreen.getWidth() + "x" + offscreen.getHeight()
+                                        + " bitmap=" + raster.bitmap.getWidth() + "x" + raster.bitmap.getHeight()
+                                        + " rasterClockwise=" + (raster.turns * 90)
                                         + " clockwise=" + (turns * 90));
                                 lastCanvasW = w;
                                 lastCanvasH = h;
                                 lastTurns = turns;
                             }
-                            setBlitValues(blitValues, turns, w, h, offscreen.getWidth(), offscreen.getHeight());
+                            if (lockedOrientation) {
+                                if (fitLockedFrame(blitValues, turns, raster.bitmap.getWidth(), raster.bitmap.getHeight(),
+                                        w, h, visibleW, visibleH)) {
+                                    surfaceCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+                                }
+                            } else {
+                                setBlitValues(blitValues, turns, w, h, raster.bitmap.getWidth(), raster.bitmap.getHeight());
+                            }
                             blitMatrix.setValues(blitValues);
-                            surfaceCanvas.drawBitmap(offscreen, blitMatrix, bitmapPaint);
+                            surfaceCanvas.drawBitmap(raster.bitmap, blitMatrix, bitmapPaint);
                         } finally {
                             overlay.surface.unlockCanvasAndPost(surfaceCanvas);
                         }
+                        postedInWindow++;
                     }
+                }
+                long postedNs = System.nanoTime();
+                maxRasterNs = Math.max(maxRasterNs, postStartNs - rasterStartNs);
+                maxPostNs = Math.max(maxPostNs, postedNs - postStartNs);
+                if (postedNs - windowStartNs >= 3_000_000_000L) {
+                    System.err.println("[SurfaceHost] frame timing posted=" + postedInWindow
+                            + " windowMs=" + (postedNs - windowStartNs) / 1_000_000L
+                            + " maxRasterMs=" + maxRasterNs / 1_000_000L
+                            + " maxPostMs=" + maxPostNs / 1_000_000L);
+                    windowStartNs = postedNs;
+                    postedInWindow = 0;
+                    maxRasterNs = maxPostNs = 0L;
                 }
             }
             if (frameCount > 0) {
@@ -2485,8 +2558,8 @@ public final class SurfaceHost {
             if (overlay != null) {
                 overlay.destroy();
             }
-            if (offscreen != null) {
-                offscreen.recycle();
+            if (raster != null) {
+                raster.bitmap.recycle();
             }
         }
         System.exit(failed ? 1 : 0);

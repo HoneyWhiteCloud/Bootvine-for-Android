@@ -31,7 +31,7 @@
       hardware_tier: "full",
       effective_tier: effectiveTier,
       meta: {
-        module_version: "v0.2.7",
+        module_version: "v0.2.8",
         detected_lang: "",
         arch: "aarch64",
         sdk_int: 36,
