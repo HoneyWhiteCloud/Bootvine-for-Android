@@ -47,6 +47,7 @@
     bg_opacity: 100,
     fade_out_ms: 420,
     show_timeline: true,
+    pin_timeline: true,
     max_timeline_runs: 5,
     show_failures: true,
   };
@@ -570,6 +571,7 @@
       "",
       "[panels]",
       `show-timeline = ${Boolean(cfg.show_timeline)}`,
+      `pin-timeline = ${Boolean(cfg.pin_timeline)}`,
       `max-timeline-runs = ${maxTimelineRuns}`,
       `show-failures = ${Boolean(cfg.show_failures)}`,
     ];

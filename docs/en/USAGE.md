@@ -79,6 +79,7 @@ fade-out-ms = 420                    # Cosine alpha fade-out duration on desktop
 
 [panels]
 show-timeline = true                 # Show bottom slowest-runs Timeline bar chart
+pin-timeline = true                  # Reserve vertical height for Timeline so a long tree cannot collapse it
 max-timeline-runs = 5                # Maximum historical slow tasks shown in Timeline (1..=10)
 show-failures = true                 # Show non-zero exit service Failure diagnostic panel
 ```

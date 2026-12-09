@@ -79,6 +79,7 @@ fade-out-ms = 420                    # 进桌面余弦平滑淡出时长 ms (0..
 
 [panels]
 show-timeline = true                 # 是否显示底部最慢任务耗时时间轴
+pin-timeline = true                  # 树状图项目过多时仍为底部时间轴保留高度，防止被压缩隐藏
 max-timeline-runs = 5                # 底部时间轴最多展示的历史慢任务条数 (1..=10)
 show-failures = true                 # 是否显示非零退出服务异常诊断面板
 ```

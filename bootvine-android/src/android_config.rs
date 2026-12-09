@@ -936,6 +936,7 @@ impl DisplayConfig {
 #[serde(default, rename_all = "kebab-case")]
 pub struct PanelConfig {
     pub show_timeline: bool,
+    pub pin_timeline: bool,
     pub max_timeline_runs: usize,
     pub show_failures: bool,
 }
@@ -944,6 +945,7 @@ impl Default for PanelConfig {
     fn default() -> Self {
         Self {
             show_timeline: true,
+            pin_timeline: true,
             max_timeline_runs: 5,
             show_failures: true,
         }
@@ -961,6 +963,7 @@ impl PanelConfig {
     pub const fn to_panel_options(self, compact_columns: bool) -> PanelOptions {
         PanelOptions {
             show_timeline: self.show_timeline,
+            pin_timeline: self.pin_timeline,
             max_timeline_runs: self.max_timeline_runs,
             show_failures: self.show_failures,
             compact_columns,
@@ -1132,6 +1135,7 @@ fn parse_panels_section(section: Option<&Value>) -> PanelConfig {
     };
     PanelConfig {
         show_timeline: parse_field(table, "show-timeline", defaults.show_timeline),
+        pin_timeline: parse_field(table, "pin-timeline", defaults.pin_timeline),
         max_timeline_runs: parse_field(table, "max-timeline-runs", defaults.max_timeline_runs),
         show_failures: parse_field(table, "show-failures", defaults.show_failures),
     }
@@ -1288,6 +1292,7 @@ keep-final-frame-for = "3s"
         assert_eq!(parsed.display.columns, 68);
         assert_eq!(parsed.display.column_layout, ColumnLayout::Auto);
         assert!(parsed.android.enabled_on_boot);
+        assert!(parsed.panels.pin_timeline);
     }
 
     #[test]
@@ -1313,6 +1318,7 @@ fade-out-ms = 600
 
 [panels]
 show-timeline = true
+pin-timeline = false
 max-timeline-runs = 8
 show-failures = false
 "#;
@@ -1325,6 +1331,8 @@ show-failures = false
         assert_eq!(parsed.display.columns, 88);
         assert_eq!(parsed.display.pad_top, 96);
         assert_eq!(parsed.display.bg_opacity, 90);
+        assert!(!parsed.panels.pin_timeline);
+        assert!(!parsed.panels.to_panel_options(false).pin_timeline);
         assert_eq!(parsed.panels.max_timeline_runs, 8);
         assert!(!parsed.panels.show_failures);
     }
@@ -1435,6 +1443,7 @@ bg-opacity = 300
 
 [panels]
 show-timeline = false
+pin-timeline = "always"
 max-timeline-runs = -3
 show-failures = false
 "#;
@@ -1450,6 +1459,7 @@ show-failures = false
         assert_eq!(parsed.display.bg_opacity, 100);
 
         assert!(!parsed.panels.show_timeline);
+        assert!(parsed.panels.pin_timeline);
         assert_eq!(parsed.panels.max_timeline_runs, 5);
         assert!(!parsed.panels.show_failures);
     }

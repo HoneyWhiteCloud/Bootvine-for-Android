@@ -62,6 +62,24 @@ pub(super) fn render_prompted(
     )
 }
 
+pub(super) fn render_with_panels(
+    state: &BootState,
+    now: Duration,
+    width: u16,
+    height: u16,
+    panels: PanelOptions,
+) -> Vec<String> {
+    screen_lines(&draw_screen_with_panels(
+        state,
+        now,
+        Size::new(width, height),
+        ShownPrompt::Hidden,
+        &classic_unicode_glyphs(),
+        Colors::default(),
+        panels,
+    ))
+}
+
 fn draw_screen(
     state: &BootState,
     now: Duration,
@@ -69,6 +87,26 @@ fn draw_screen(
     password_prompt: ShownPrompt,
     glyphs: &Glyphs,
     colors: Colors,
+) -> Buffer {
+    draw_screen_with_panels(
+        state,
+        now,
+        size,
+        password_prompt,
+        glyphs,
+        colors,
+        PanelOptions::default(),
+    )
+}
+
+fn draw_screen_with_panels(
+    state: &BootState,
+    now: Duration,
+    size: Size,
+    password_prompt: ShownPrompt,
+    glyphs: &Glyphs,
+    colors: Colors,
+    panels: PanelOptions,
 ) -> Buffer {
     let mut terminal =
         Terminal::new(TestBackend::new(size.width, size.height)).expect("test backend");
@@ -86,7 +124,7 @@ fn draw_screen(
                     now,
                     origin: &ryzen_origin(),
                     password_prompt,
-                    panels: PanelOptions::default(),
+                    panels,
                 },
                 frame.area(),
             );

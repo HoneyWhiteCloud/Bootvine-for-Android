@@ -1841,8 +1841,8 @@ fn write_json_config(out: &mut String, config: &FullAndroidConfig) {
     );
     let _ = writeln!(
         out,
-        "    \"show_timeline\": {}, \"max_timeline_runs\": {}, \"show_failures\": {}",
-        p.show_timeline, p.max_timeline_runs, p.show_failures
+        "    \"show_timeline\": {}, \"pin_timeline\": {}, \"max_timeline_runs\": {}, \"show_failures\": {}",
+        p.show_timeline, p.pin_timeline, p.max_timeline_runs, p.show_failures
     );
     out.push_str("  }\n");
 }
@@ -2065,6 +2065,7 @@ mod tests {
         assert!(json.contains("\"enable_kmsg\": true"));
         assert!(json.contains("\"enable_logcat\": true"));
         assert!(json.contains("\"enable_vendor_probe\": true"));
+        assert!(json.contains("\"pin_timeline\": true"));
     }
 
     #[test]

@@ -1432,6 +1432,12 @@ p {
   cursor: pointer;
 }
 
+.md-switch-row.disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .md-card > .md-switch-row:first-of-type {
   border-top: none;
   padding-top: 2px;

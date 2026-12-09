@@ -79,6 +79,7 @@ fade-out-ms = 420                    # 進桌面餘弦平滑淡出時長 ms (0..
 
 [panels]
 show-timeline = true                 # 是否顯示底部最慢任務耗時時間軸
+pin-timeline = true                  # 樹狀圖項目過多時仍為底部時間軸保留高度，防止被壓縮隱藏
 max-timeline-runs = 5                # 底部時間軸最多顯示的歷史慢速任務筆數 (1..=10)
 show-failures = true                 # 是否顯示非零結束服務異常診斷面板
 ```

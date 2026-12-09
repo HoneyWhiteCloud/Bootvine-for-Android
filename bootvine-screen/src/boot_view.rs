@@ -54,6 +54,7 @@ use crate::{
 };
 
 const MIN_TIMELINE_HEIGHT: u16 = RULED_ROW_HEIGHT + PANEL_MINIMUM_HEIGHT;
+const PINNED_TIMELINE_MIN_HEIGHT: u16 = RULED_ROW_HEIGHT + TEXT_ROW_HEIGHT;
 const ENDED_TRUNK: &str = "   ";
 
 const ELAPSED: SpanPrinter = SpanPrinter::new()
@@ -69,8 +70,13 @@ const WHOLE_UNITS: SpanPrinter = SpanPrinter::new()
     .spacing(Spacing::None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "PanelOptions exposes independent user-facing boolean panel toggles"
+)]
 pub struct PanelOptions {
     pub show_timeline: bool,
+    pub pin_timeline: bool,
     pub max_timeline_runs: usize,
     pub show_failures: bool,
     pub compact_columns: bool,
@@ -80,6 +86,7 @@ impl Default for PanelOptions {
     fn default() -> Self {
         Self {
             show_timeline: true,
+            pin_timeline: false,
             max_timeline_runs: DEFAULT_SLOWEST_RUNS_SHOWN,
             show_failures: true,
             compact_columns: false,
@@ -200,6 +207,11 @@ impl Widget for BootView<'_> {
             UnitTree::height_of(pending_count, 0),
             failure_panel.as_ref().map_or(0, FailurePanel::height),
             timeline.as_ref().map_or(0, Timeline::height),
+            if self.panels.pin_timeline {
+                TimelineRetention::Pinned
+            } else {
+                TimelineRetention::OverflowOnly
+            },
         );
         #[expect(
             clippy::disallowed_methods,
@@ -251,6 +263,12 @@ impl Widget for BootView<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimelineRetention {
+    OverflowOnly,
+    Pinned,
+}
+
 struct Heights {
     tree: u16,
     failures: u16,
@@ -263,21 +281,69 @@ impl Heights {
         reason = "each panel gets whatever height is left after the ones before it, which is zero \
                   once the terminal is full"
     )]
-    fn share(free: u16, tree_need: u16, failures_need: u16, timeline_need: u16) -> Self {
-        let reserved = PANEL_MINIMUM_HEIGHT
+    fn share(
+        free: u16,
+        tree_need: u16,
+        failures_need: u16,
+        timeline_need: u16,
+        retention: TimelineRetention,
+    ) -> Self {
+        if retention == TimelineRetention::OverflowOnly || timeline_need == 0 {
+            let reserved = PANEL_MINIMUM_HEIGHT
+                .min(failures_need)
+                .min(free.saturating_sub(PANEL_MINIMUM_HEIGHT));
+            let failures = failures_need
+                .min(free.saturating_sub(tree_need))
+                .max(reserved);
+            let failures = if failures >= RULED_ROW_HEIGHT {
+                failures
+            } else {
+                0
+            };
+            let leftover = free.saturating_sub(tree_need).saturating_sub(failures);
+            let timeline = if leftover >= MIN_TIMELINE_HEIGHT {
+                timeline_need.min(leftover)
+            } else {
+                0
+            };
+            return Self {
+                tree: free - failures - timeline,
+                failures,
+                timeline,
+            };
+        }
+
+        let tree_floor = PANEL_MINIMUM_HEIGHT.min(tree_need);
+        let raw_failures_floor = PANEL_MINIMUM_HEIGHT
             .min(failures_need)
-            .min(free.saturating_sub(PANEL_MINIMUM_HEIGHT));
-        let failures = failures_need
-            .min(free.saturating_sub(tree_need))
-            .max(reserved);
-        let failures = if failures >= RULED_ROW_HEIGHT {
-            failures
+            .min(free.saturating_sub(tree_floor));
+        let failures_floor = if raw_failures_floor >= RULED_ROW_HEIGHT {
+            raw_failures_floor
         } else {
             0
         };
-        let leftover = free.saturating_sub(tree_need).saturating_sub(failures);
-        let timeline = if leftover >= MIN_TIMELINE_HEIGHT {
-            timeline_need.min(leftover)
+        let non_failure_free = free.saturating_sub(failures_floor);
+        let avail_for_timeline = non_failure_free.saturating_sub(tree_floor);
+        let timeline_cap = (non_failure_free / 2).max(MIN_TIMELINE_HEIGHT);
+        let raw_timeline_floor = timeline_need.min(timeline_cap).min(avail_for_timeline);
+        let timeline_floor = if raw_timeline_floor >= PINNED_TIMELINE_MIN_HEIGHT {
+            raw_timeline_floor
+        } else {
+            0
+        };
+
+        let tree_budget = free - failures_floor - timeline_floor;
+        let tree_used = tree_need.min(tree_budget);
+        let failures_budget = free - tree_used - timeline_floor;
+        let failures_raw = failures_need.min(failures_budget).max(failures_floor);
+        let failures = if failures_raw >= RULED_ROW_HEIGHT {
+            failures_raw
+        } else {
+            0
+        };
+        let timeline_budget = free - tree_used - failures;
+        let timeline = if timeline_floor > 0 {
+            timeline_need.min(timeline_budget)
         } else {
             0
         };
@@ -373,29 +439,95 @@ mod tests {
 
     #[test]
     fn the_tree_takes_the_room_and_the_timeline_only_what_is_left() {
-        let heights = Heights::share(30, 40, 0, 50);
+        let heights = Heights::share(30, 40, 0, 50, TimelineRetention::OverflowOnly);
         assert_eq!((heights.tree, heights.timeline), (30, 0));
-        let heights = Heights::share(30, 12, 0, 50);
+        let heights = Heights::share(30, 12, 0, 50, TimelineRetention::OverflowOnly);
         assert_eq!((heights.tree, heights.timeline), (12, 18));
-        let heights = Heights::share(30, 25, 0, 50);
+        let heights = Heights::share(30, 25, 0, 50, TimelineRetention::OverflowOnly);
         assert_eq!((heights.tree, heights.timeline), (30, 0));
-        let heights = Heights::share(30, 12, 0, 8);
+        let heights = Heights::share(30, 12, 0, 8, TimelineRetention::OverflowOnly);
         assert_eq!((heights.tree, heights.timeline), (22, 8));
     }
 
     #[test]
     fn failures_come_before_the_timeline_and_keep_a_few_rows_beside_a_full_tree() {
-        let heights = Heights::share(30, 12, 6, 50);
+        let heights = Heights::share(30, 12, 6, 50, TimelineRetention::OverflowOnly);
         assert_eq!(
             (heights.tree, heights.failures, heights.timeline),
             (12, 6, 12)
         );
-        let heights = Heights::share(30, 40, 9, 50);
+        let heights = Heights::share(30, 40, 9, 50, TimelineRetention::OverflowOnly);
         assert_eq!(
             (heights.tree, heights.failures, heights.timeline),
             (26, 4, 0)
         );
-        let heights = Heights::share(5, 40, 9, 50);
+        let heights = Heights::share(5, 40, 9, 50, TimelineRetention::OverflowOnly);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (5, 0, 0)
+        );
+    }
+
+    #[test]
+    fn pinned_timeline_reserves_adaptive_room_without_starving_the_tree() {
+        // Portrait screen with an overflowing tree: full 9-row timeline stays intact.
+        let heights = Heights::share(42, 50, 0, 9, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (33, 0, 9)
+        );
+
+        // Overflowing tree + failures: failures keeps 4 rows, timeline keeps 9 rows, tree takes rest.
+        let heights = Heights::share(42, 50, 6, 9, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (29, 4, 9)
+        );
+
+        // Huge timeline on a compact landscape screen: capped at half non-failure space (50/50).
+        let heights = Heights::share(20, 40, 0, 15, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (10, 0, 10)
+        );
+
+        // Small tree with huge timeline still lets timeline expand past its reserved floor.
+        let heights = Heights::share(20, 6, 0, 15, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (6, 0, 14)
+        );
+
+        // Failure storm cannot wipe out a pinned timeline either.
+        let heights = Heights::share(42, 10, 30, 9, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (10, 23, 9)
+        );
+
+        // Early boot with a single timeline entry (3 rows) still stays visible.
+        let heights = Heights::share(40, 45, 0, 3, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (37, 0, 3)
+        );
+
+        // Tight screen still fits tree floor (4) + failures floor (4) + timeline (4).
+        let heights = Heights::share(12, 40, 6, 9, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (4, 4, 4)
+        );
+
+        // Too tight for even 1 timeline bar beside tree + failure floors drops timeline gracefully.
+        let heights = Heights::share(10, 40, 6, 9, TimelineRetention::Pinned);
+        assert_eq!(
+            (heights.tree, heights.failures, heights.timeline),
+            (6, 4, 0)
+        );
+
+        // Tiny terminal never panics or underflows.
+        let heights = Heights::share(5, 40, 9, 50, TimelineRetention::Pinned);
         assert_eq!(
             (heights.tree, heights.failures, heights.timeline),
             (5, 0, 0)
