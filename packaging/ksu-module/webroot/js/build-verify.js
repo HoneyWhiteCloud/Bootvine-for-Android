@@ -314,15 +314,66 @@
     renderBanner();
   }
 
+  let bannerResizeObserver = null;
+  let lastBannerOffsetPx = -1;
+
+  function ensureBannerObserver() {
+    if (bannerResizeObserver || typeof ResizeObserver !== "function") return;
+    const stack = document.getElementById("topBannerStack");
+    if (!stack) return;
+    bannerResizeObserver = new ResizeObserver(() => {
+      syncBannerOffset();
+    });
+    bannerResizeObserver.observe(stack);
+  }
+
+  function syncBannerOffset() {
+    const stack = document.getElementById("topBannerStack");
+    if (!stack) return 0;
+    ensureBannerObserver();
+
+    let hasVisible = false;
+    for (const child of stack.children) {
+      if (!child.classList.contains("hidden")) {
+        hasVisible = true;
+        break;
+      }
+    }
+    stack.classList.toggle("is-empty", !hasVisible);
+
+    const rectH = hasVisible ? Math.ceil(stack.getBoundingClientRect().height) : 0;
+    const nextPx = hasVisible ? rectH : 0;
+    if (nextPx !== lastBannerOffsetPx) {
+      lastBannerOffsetPx = nextPx;
+      if (document.documentElement && document.documentElement.style) {
+        document.documentElement.style.setProperty("--banner-offset", `${nextPx}px`);
+      }
+      if (UI.sim && typeof UI.sim.syncStickyColumns === "function") {
+        UI.sim.syncStickyColumns(false);
+      }
+    }
+    return nextPx;
+  }
+
   function renderBanner() {
     const banner = document.getElementById("buildNoticeBanner");
     const textEl = document.getElementById("buildNoticeText");
     if (!banner || !textEl) return;
 
+    const closeBtn = document.getElementById("btnBuildNoticeClose");
+    if (closeBtn) {
+      const closeLabel = t("build_notice_close");
+      closeBtn.setAttribute("aria-label", closeLabel);
+      closeBtn.title = closeLabel;
+    }
+
     const notice = state.buildNotice;
-    if (!notice || !notice.visible) {
+    if (!notice || !notice.visible || state.buildNoticeDismissed) {
       banner.classList.add("hidden");
-      banner.removeAttribute("data-kind");
+      if (!notice || !notice.visible) {
+        banner.removeAttribute("data-kind");
+      }
+      syncBannerOffset();
       return;
     }
 
@@ -334,6 +385,12 @@
     banner.dataset.kind = notice.kind;
     textEl.textContent = t(i18nKey, { meta: notice.meta || "local" });
     banner.classList.remove("hidden");
+    syncBannerOffset();
+  }
+
+  function dismissBanner() {
+    state.buildNoticeDismissed = true;
+    renderBanner();
   }
 
   function evaluateInitialSync() {
@@ -419,5 +476,7 @@
     verifyLiveAndRefresh,
     reconcileWithNativeMeta,
     renderBanner,
+    dismissBanner,
+    syncBannerOffset,
   };
 })();

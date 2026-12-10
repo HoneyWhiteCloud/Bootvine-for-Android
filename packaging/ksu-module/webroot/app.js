@@ -204,18 +204,22 @@
             .filter((x) => typeof x === "string" && x.trim() && x.trim() !== "unknown")
             .join(" · ") || "local";
         state.buildNotice = { visible: true, kind: fallbackKind, meta: fallbackMeta };
-        const banner = document.getElementById("buildNoticeBanner");
-        const textEl = document.getElementById("buildNoticeText");
-        if (banner && textEl) {
-          const keyMap = {
-            ci: "build_notice_ci",
-            ci_unsigned: "build_notice_ci_unsigned",
-            prerelease: "build_notice_prerelease",
-            local: "build_notice_local",
-          };
-          banner.dataset.kind = fallbackKind;
-          textEl.textContent = t(keyMap[fallbackKind] || "build_notice_local", { meta: fallbackMeta });
-          banner.classList.remove("hidden");
+        if (UI.buildVerify && typeof UI.buildVerify.renderBanner === "function") {
+          UI.buildVerify.renderBanner();
+        } else if (!state.buildNoticeDismissed) {
+          const banner = document.getElementById("buildNoticeBanner");
+          const textEl = document.getElementById("buildNoticeText");
+          if (banner && textEl) {
+            const keyMap = {
+              ci: "build_notice_ci",
+              ci_unsigned: "build_notice_ci_unsigned",
+              prerelease: "build_notice_prerelease",
+              local: "build_notice_local",
+            };
+            banner.dataset.kind = fallbackKind;
+            textEl.textContent = t(keyMap[fallbackKind] || "build_notice_local", { meta: fallbackMeta });
+            banner.classList.remove("hidden");
+          }
         }
       }
     }
@@ -728,6 +732,9 @@
           if (seq !== probeSeq) return false;
           const banner = document.getElementById("demoBanner");
           if (banner) banner.classList.remove("hidden");
+          if (UI.buildVerify && typeof UI.buildVerify.syncBannerOffset === "function") {
+            UI.buildVerify.syncBannerOffset();
+          }
           const mock = UI.demo.buildDemoMockReport(state.config);
           if (!preserveUnsaved && !state.isDirty && startRev === configRevision) {
             populateControlsFromConfig(mock.config);
@@ -1090,6 +1097,21 @@
 
     document.getElementById("btnUndoConfig").addEventListener("click", undoConfigChanges);
     document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
+    const btnBuildNoticeClose = document.getElementById("btnBuildNoticeClose");
+    if (btnBuildNoticeClose) {
+      btnBuildNoticeClose.addEventListener("click", () => {
+        if (UI.buildVerify && typeof UI.buildVerify.dismissBanner === "function") {
+          UI.buildVerify.dismissBanner();
+        } else {
+          state.buildNoticeDismissed = true;
+          const banner = document.getElementById("buildNoticeBanner");
+          if (banner) banner.classList.add("hidden");
+          if (sim && typeof sim.syncStickyColumns === "function") {
+            sim.syncStickyColumns(false);
+          }
+        }
+      });
+    }
     document.getElementById("btnTopPreview").addEventListener("click", triggerLivePreview);
     document.getElementById("btnRescanCompat").addEventListener("click", async () => {
       if (activeProbeCount > 0) return;

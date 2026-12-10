@@ -144,19 +144,27 @@
     </div>
   </header>
 
-  <!-- @DEMO_START -->
-  <div class="demo-banner hidden" id="demoBanner" role="status" data-i18n="demo_banner"></div>
-  <!-- @DEMO_END -->
-  <div class="build-notice-banner hidden" id="buildNoticeBanner" role="status" aria-live="polite">
-    <svg class="build-notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 9v4" />
-      <path d="M12 17h.01" />
-      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-    </svg>
-    <span class="build-notice-text" id="buildNoticeText"></span>
-  </div>
-
   <main class="md-main">
+    <div class="top-banner-stack is-empty" id="topBannerStack">
+      <!-- @DEMO_START -->
+      <div class="demo-banner hidden" id="demoBanner" role="status" data-i18n="demo_banner"></div>
+      <!-- @DEMO_END -->
+      <div class="build-notice-banner hidden" id="buildNoticeBanner" role="status" aria-live="polite">
+        <svg class="build-notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+        </svg>
+        <span class="build-notice-text" id="buildNoticeText"></span>
+        <button type="button" class="build-notice-close" id="btnBuildNoticeClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
     <!-- TAB 0: Boot Report & Node Provenance -->
     <section class="tab-view active" id="panel-report" aria-labelledby="nav-report">
       <article class="md-card md-hero-card" id="bootReportHeroCard" data-tier="full">

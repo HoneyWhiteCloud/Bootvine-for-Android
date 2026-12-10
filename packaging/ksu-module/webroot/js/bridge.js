@@ -92,6 +92,7 @@
     preservedColorsLoaded: false,
     undoStack: [],
     isDirty: false,
+    buildNoticeDismissed: false,
     hostMonetTokens: null,
     wallpaperSeedHex: "#4f63ac",
     uiPrefs: initialUiPrefs,
