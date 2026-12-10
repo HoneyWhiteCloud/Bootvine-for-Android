@@ -550,33 +550,69 @@ p {
   cursor: pointer;
 }
 
+.top-banner-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  pointer-events: none;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px max(14px, calc(50% - 346px)) 0;
+}
+
+.top-banner-stack.is-empty {
+  padding-top: 0;
+}
+
 /* @DEMO_START */
 .demo-banner {
+  pointer-events: auto;
   flex-shrink: 0;
-  width: calc(100% - 28px);
-  max-width: 692px;
-  margin: 6px auto 2px;
+  width: 100%;
+  margin: 0;
   padding: 10px 14px;
   border-radius: var(--shape-lg);
   background-color: var(--md-sys-color-tertiary-container);
+  background-color: color-mix(
+    in srgb,
+    var(--md-sys-color-tertiary-container) 90%,
+    transparent
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: var(--md-sys-color-on-tertiary-container);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 72%, transparent);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   font-size: 12.5px;
+  line-height: 1.45;
 }
 /* @DEMO_END */
 
 .build-notice-banner {
+  pointer-events: auto;
   flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  width: calc(100% - 28px);
-  max-width: 692px;
-  margin: 6px auto 2px;
+  width: 100%;
+  margin: 0;
   padding: 10px 14px;
   border-radius: var(--shape-lg);
   background-color: var(--md-sys-color-tertiary-container);
+  background-color: color-mix(
+    in srgb,
+    var(--md-sys-color-tertiary-container) 90%,
+    transparent
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: var(--md-sys-color-on-tertiary-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 72%, transparent);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -584,8 +620,9 @@ p {
 .build-notice-banner[data-kind="local"],
 .build-notice-banner[data-kind="ci_unsigned"] {
   background-color: var(--md-status-warn-bg);
+  background-color: color-mix(in srgb, var(--md-status-warn-bg) 92%, transparent);
   color: var(--md-status-warn-fg);
-  border-color: var(--md-status-warn-fg);
+  border-color: color-mix(in srgb, var(--md-status-warn-fg) 68%, transparent);
 }
 
 .build-notice-icon {
@@ -600,6 +637,42 @@ p {
   min-width: 0;
 }
 
+.build-notice-close {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px -4px 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--shape-full);
+  background-color: transparent;
+  color: currentColor;
+  opacity: 0.78;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition-property: background-color, opacity, transform;
+  transition-duration: 140ms;
+}
+
+.build-notice-close:hover,
+.build-notice-close:focus-visible {
+  opacity: 1;
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.build-notice-close:active {
+  opacity: 1;
+  transform: scale(0.92);
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.build-notice-close svg {
+  width: 15px;
+  height: 15px;
+}
+
 /* Android MD3 Scaffold Viewport & Pre-Mounted Destination Screens */
 .md-main {
   flex: 1 1 0%;
@@ -610,6 +683,7 @@ p {
 }
 
 .tab-view {
+  --tab-pad-top: 12px;
   position: absolute;
   inset: 0;
   overflow-y: auto;
@@ -618,7 +692,7 @@ p {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--md-sys-color-outline-variant) transparent;
-  padding: 12px max(14px, calc(50% - 346px)) calc(100px + var(--inset-bottom));
+  padding: calc(var(--tab-pad-top) + var(--banner-offset, 0px)) max(14px, calc(50% - 346px)) calc(100px + var(--inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1432,6 +1506,12 @@ p {
   cursor: pointer;
 }
 
+.md-switch-row.disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .md-card > .md-switch-row:first-of-type {
   border-top: none;
   padding-top: 2px;
@@ -2209,34 +2289,23 @@ p {
     padding: 16px 18px 18px;
   }
 
-  /* @DEMO_START */
-  .demo-banner {
-    width: auto;
-    max-width: none;
-    margin: 6px
+  .top-banner-stack {
+    padding: 8px
       max(24px, calc(50% - var(--rail-clearance) / 2 - var(--workspace-max) / 2))
-      2px
+      0
       max(
         calc(var(--rail-clearance) + 12px),
         calc(50% + var(--rail-clearance) / 2 - var(--workspace-max) / 2)
       );
   }
-  /* @DEMO_END */
 
-  .build-notice-banner {
-    width: auto;
-    max-width: none;
-    margin: 6px
-      max(24px, calc(50% - var(--rail-clearance) / 2 - var(--workspace-max) / 2))
-      2px
-      max(
-        calc(var(--rail-clearance) + 12px),
-        calc(50% + var(--rail-clearance) / 2 - var(--workspace-max) / 2)
-      );
+  .top-banner-stack.is-empty {
+    padding-top: 0;
   }
 
   .tab-view {
-    padding: 16px
+    --tab-pad-top: 16px;
+    padding: calc(var(--tab-pad-top) + var(--banner-offset, 0px))
       max(24px, calc(50% - var(--rail-clearance) / 2 - var(--workspace-max) / 2))
       calc(88px + var(--inset-bottom))
       max(
@@ -2269,7 +2338,7 @@ p {
   }
 
   .tab-view {
-    padding-top: 20px;
+    --tab-pad-top: 20px;
     gap: 16px;
   }
 

@@ -37,5 +37,6 @@ fade-out-ms = 420
 
 [panels]
 show-timeline = true
+pin-timeline = true
 max-timeline-runs = 5
 show-failures = true

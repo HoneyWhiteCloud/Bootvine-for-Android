@@ -8,6 +8,7 @@
   const RULED_ROW_HEIGHT = 2;
   const PANEL_MINIMUM_HEIGHT = 4;
   const MIN_TIMELINE_HEIGHT = RULED_ROW_HEIGHT + PANEL_MINIMUM_HEIGHT;
+  const PINNED_TIMELINE_MIN_HEIGHT = RULED_ROW_HEIGHT + TEXT_ROW_HEIGHT;
   const ANNOTATION_COLUMN_WIDTH = 9;
   const COLUMN_GAP_WIDTH = 1;
   const TIMELINE_LABEL_WIDTH = 28;
@@ -228,16 +229,41 @@
     };
   }
 
-  function computeHeightsShare(free, treeNeed, failuresNeed, timelineNeed) {
-    const reserved = Math.min(
+  function computeHeightsShare(free, treeNeed, failuresNeed, timelineNeed, pinTimeline = false) {
+    if (!pinTimeline || timelineNeed <= 0) {
+      const reserved = Math.min(
+        PANEL_MINIMUM_HEIGHT,
+        failuresNeed,
+        Math.max(0, free - PANEL_MINIMUM_HEIGHT)
+      );
+      const failuresRaw = Math.max(reserved, Math.min(failuresNeed, Math.max(0, free - treeNeed)));
+      const failures = failuresRaw >= RULED_ROW_HEIGHT ? failuresRaw : 0;
+      const leftover = Math.max(0, free - treeNeed - failures);
+      const timeline = leftover >= MIN_TIMELINE_HEIGHT ? Math.min(timelineNeed, leftover) : 0;
+      const tree = Math.max(0, free - failures - timeline);
+      return { tree, failures, timeline };
+    }
+
+    const treeFloor = Math.min(PANEL_MINIMUM_HEIGHT, treeNeed);
+    const rawFailuresFloor = Math.min(
       PANEL_MINIMUM_HEIGHT,
       failuresNeed,
-      Math.max(0, free - PANEL_MINIMUM_HEIGHT)
+      Math.max(0, free - treeFloor)
     );
-    const failuresRaw = Math.max(reserved, Math.min(failuresNeed, Math.max(0, free - treeNeed)));
+    const failuresFloor = rawFailuresFloor >= RULED_ROW_HEIGHT ? rawFailuresFloor : 0;
+    const nonFailureFree = Math.max(0, free - failuresFloor);
+    const availForTimeline = Math.max(0, nonFailureFree - treeFloor);
+    const timelineCap = Math.max(Math.floor(nonFailureFree / 2), MIN_TIMELINE_HEIGHT);
+    const rawTimelineFloor = Math.min(timelineNeed, timelineCap, availForTimeline);
+    const timelineFloor = rawTimelineFloor >= PINNED_TIMELINE_MIN_HEIGHT ? rawTimelineFloor : 0;
+
+    const treeBudget = free - failuresFloor - timelineFloor;
+    const treeUsed = Math.min(treeNeed, treeBudget);
+    const failuresBudget = free - treeUsed - timelineFloor;
+    const failuresRaw = Math.max(failuresFloor, Math.min(failuresNeed, failuresBudget));
     const failures = failuresRaw >= RULED_ROW_HEIGHT ? failuresRaw : 0;
-    const leftover = Math.max(0, free - treeNeed - failures);
-    const timeline = leftover >= MIN_TIMELINE_HEIGHT ? Math.min(timelineNeed, leftover) : 0;
+    const timelineBudget = free - treeUsed - failures;
+    const timeline = timelineFloor > 0 ? Math.min(timelineNeed, timelineBudget) : 0;
     const tree = Math.max(0, free - failures - timeline);
     return { tree, failures, timeline };
   }
@@ -1181,7 +1207,13 @@
         ? RULED_ROW_HEIGHT + timelineEntryCount
         : 0;
 
-    const heights = computeHeightsShare(free, treeNeed, failuresNeed, timelineNeed);
+    const heights = computeHeightsShare(
+      free,
+      treeNeed,
+      failuresNeed,
+      timelineNeed,
+      Boolean(cfg.pin_timeline)
+    );
     const actualTreeH = Math.min(treeNeed, heights.tree);
     const spacerRows = Math.max(0, free - actualTreeH - heights.failures - heights.timeline);
 
@@ -1471,6 +1503,14 @@
 
     const panelStyle = window.getComputedStyle(panel);
     const padBottom = parseFloat(panelStyle.paddingBottom) || 16;
+    const bannerStack = document.getElementById("topBannerStack");
+    let topAnchor = 0;
+    if (bannerStack && !bannerStack.classList.contains("is-empty")) {
+      const bRect = bannerStack.getBoundingClientRect();
+      if (bRect.height > 0) {
+        topAnchor = Math.ceil(bRect.height) + 12;
+      }
+    }
     const saveBar = document.getElementById("saveBar");
     let saveBarClearance = 0;
     if (saveBar && saveBar.classList.contains("visible")) {
@@ -1490,13 +1530,13 @@
       [stickyPane, hLeft],
       [colStack, hRight],
     ]) {
-      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - bottomClearance) {
-        stickyTops.set(col, 0);
-        col.style.top = "0px";
+      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - topAnchor - bottomClearance) {
+        stickyTops.set(col, topAnchor);
+        col.style.top = `${topAnchor}px`;
       } else {
-        const minTop = Math.min(0, viewH - colH - bottomClearance);
-        const prev = stickyTops.get(col) ?? 0;
-        const next = Math.max(minTop, Math.min(0, prev - dy));
+        const minTop = Math.min(topAnchor, viewH - colH - bottomClearance);
+        const prev = stickyTops.get(col) ?? topAnchor;
+        const next = Math.max(minTop, Math.min(topAnchor, prev - dy));
         stickyTops.set(col, next);
         col.style.top = `${Math.round(next)}px`;
       }

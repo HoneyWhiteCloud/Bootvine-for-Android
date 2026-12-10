@@ -204,18 +204,22 @@
             .filter((x) => typeof x === "string" && x.trim() && x.trim() !== "unknown")
             .join(" · ") || "local";
         state.buildNotice = { visible: true, kind: fallbackKind, meta: fallbackMeta };
-        const banner = document.getElementById("buildNoticeBanner");
-        const textEl = document.getElementById("buildNoticeText");
-        if (banner && textEl) {
-          const keyMap = {
-            ci: "build_notice_ci",
-            ci_unsigned: "build_notice_ci_unsigned",
-            prerelease: "build_notice_prerelease",
-            local: "build_notice_local",
-          };
-          banner.dataset.kind = fallbackKind;
-          textEl.textContent = t(keyMap[fallbackKind] || "build_notice_local", { meta: fallbackMeta });
-          banner.classList.remove("hidden");
+        if (UI.buildVerify && typeof UI.buildVerify.renderBanner === "function") {
+          UI.buildVerify.renderBanner();
+        } else if (!state.buildNoticeDismissed) {
+          const banner = document.getElementById("buildNoticeBanner");
+          const textEl = document.getElementById("buildNoticeText");
+          if (banner && textEl) {
+            const keyMap = {
+              ci: "build_notice_ci",
+              ci_unsigned: "build_notice_ci_unsigned",
+              prerelease: "build_notice_prerelease",
+              local: "build_notice_local",
+            };
+            banner.dataset.kind = fallbackKind;
+            textEl.textContent = t(keyMap[fallbackKind] || "build_notice_local", { meta: fallbackMeta });
+            banner.classList.remove("hidden");
+          }
         }
       }
     }
@@ -303,6 +307,8 @@
       ),
       bg_opacity: clampInt(src.bg_opacity, 35, 100, DEFAULT_CONFIG.bg_opacity),
       fade_out_ms: clampInt(src.fade_out_ms, 0, 2500, DEFAULT_CONFIG.fade_out_ms),
+      pin_timeline:
+        typeof src.pin_timeline === "boolean" ? src.pin_timeline : DEFAULT_CONFIG.pin_timeline,
       max_timeline_runs: clampInt(src.max_timeline_runs, 1, 12, DEFAULT_CONFIG.max_timeline_runs),
       extra_daemons: Array.isArray(src.extra_daemons) ? [...src.extra_daemons] : [],
       ignored_failures: Array.isArray(src.ignored_failures)
@@ -320,6 +326,20 @@
         : "") || theme.normalizeHexColor(state.config?.monet_seed);
     if (preferred) {
       picker.value = preferred;
+    }
+  }
+
+  function syncTimelineDependentControls(showTimeline) {
+    const enabled = Boolean(showTimeline);
+    const pinEl = document.getElementById("cfgPinTimeline");
+    if (pinEl) {
+      pinEl.disabled = !enabled;
+      const row = pinEl.closest(".md-switch-row");
+      if (row) row.classList.toggle("disabled", !enabled);
+    }
+    const maxRunsEl = document.getElementById("cfgMaxTimelineRuns");
+    if (maxRunsEl) {
+      maxRunsEl.disabled = !enabled;
     }
   }
 
@@ -357,7 +377,9 @@
     document.getElementById("cfgMaxLive").value = c.max_live_seconds;
 
     document.getElementById("cfgShowTimeline").checked = Boolean(c.show_timeline);
+    document.getElementById("cfgPinTimeline").checked = Boolean(c.pin_timeline);
     document.getElementById("cfgMaxTimelineRuns").value = c.max_timeline_runs;
+    syncTimelineDependentControls(c.show_timeline);
     document.getElementById("cfgShowFailures").checked = Boolean(c.show_failures);
     document.getElementById("cfgShowModules").checked = Boolean(c.show_root_modules);
     document.getElementById("cfgHideKernelSuffix").checked = Boolean(c.hide_kernel_suffix);
@@ -557,6 +579,10 @@
     },
     cfgShowTimeline: (c, el) => {
       c.show_timeline = Boolean(el.checked);
+      syncTimelineDependentControls(c.show_timeline);
+    },
+    cfgPinTimeline: (c, el) => {
+      c.pin_timeline = Boolean(el.checked);
     },
     cfgMaxTimelineRuns: (c, el) => {
       c.max_timeline_runs = clampInt(el.value, 1, 12, DEFAULT_CONFIG.max_timeline_runs);
@@ -615,6 +641,7 @@
 
     refreshDynamicValueLabels();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+    if (nav && typeof nav.syncMd3Sliders === "function") nav.syncMd3Sliders();
     const targetId = eventTargetId || "ctrl";
     if (targetId === "cfgPadTop" || targetId === "cfgPadBottom" || targetId === "cfgPadX") {
       sim.setMarginHighlight(1200);
@@ -705,6 +732,9 @@
           if (seq !== probeSeq) return false;
           const banner = document.getElementById("demoBanner");
           if (banner) banner.classList.remove("hidden");
+          if (UI.buildVerify && typeof UI.buildVerify.syncBannerOffset === "function") {
+            UI.buildVerify.syncBannerOffset();
+          }
           const mock = UI.demo.buildDemoMockReport(state.config);
           if (!preserveUnsaved && !state.isDirty && startRev === configRevision) {
             populateControlsFromConfig(mock.config);
@@ -1054,7 +1084,8 @@
       "cfgPadTop", "cfgPadBottom", "cfgPadX", "cfgEnabledOnBoot", "cfgEditionMode", "cfgEnableKmsg",
       "cfgEnableLogcat", "cfgEnableVendorProbe", "cfgFps", "cfgPreviewSpeed", "cfgKeepFinished",
       "cfgHideShorter", "cfgKeepFinal", "cfgSfWait", "cfgMaxLive", "cfgShowTimeline",
-      "cfgMaxTimelineRuns", "cfgShowFailures", "cfgShowModules", "cfgHideKernelSuffix",
+      "cfgPinTimeline", "cfgMaxTimelineRuns", "cfgShowFailures", "cfgShowModules",
+      "cfgHideKernelSuffix",
       "cfgCustomHost", "cfgCustomSystem", "cfgExtraDaemons", "cfgIgnoredFailures",
     ];
     for (const id of controlIds) {
@@ -1066,6 +1097,21 @@
 
     document.getElementById("btnUndoConfig").addEventListener("click", undoConfigChanges);
     document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
+    const btnBuildNoticeClose = document.getElementById("btnBuildNoticeClose");
+    if (btnBuildNoticeClose) {
+      btnBuildNoticeClose.addEventListener("click", () => {
+        if (UI.buildVerify && typeof UI.buildVerify.dismissBanner === "function") {
+          UI.buildVerify.dismissBanner();
+        } else {
+          state.buildNoticeDismissed = true;
+          const banner = document.getElementById("buildNoticeBanner");
+          if (banner) banner.classList.add("hidden");
+          if (sim && typeof sim.syncStickyColumns === "function") {
+            sim.syncStickyColumns(false);
+          }
+        }
+      });
+    }
     document.getElementById("btnTopPreview").addEventListener("click", triggerLivePreview);
     document.getElementById("btnRescanCompat").addEventListener("click", async () => {
       if (activeProbeCount > 0) return;

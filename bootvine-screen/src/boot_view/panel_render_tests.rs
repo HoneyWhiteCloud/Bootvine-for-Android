@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{iter::once, time::Duration};
 
 use ratatui_core::layout::Size;
 
 use super::{
-    PasswordPrompt, ShownPrompt,
+    PanelOptions, PasswordPrompt, ShownPrompt,
     screen_render_fixtures::{
-        boot_in_progress, draw_in_font, render, render_prompted, screen_lines,
+        boot_in_progress, draw_in_font, render, render_prompted, render_with_panels, screen_lines,
     },
 };
 use crate::{
@@ -529,4 +529,65 @@ fn dependency_failures_stay_out_of_the_failure_panel() {
     assert!(!screen.contains(" Failures "), "{screen}");
     assert!(screen.contains("[×] web"), "{screen}");
     assert!(screen.contains("× 1 failed"), "{screen}");
+}
+
+#[test]
+fn pinned_timeline_survives_an_overflowing_tree_while_default_drops_it() {
+    let extra_units: Vec<String> = (0..28)
+        .map(|index| format!("svc{index:02}.service"))
+        .collect();
+    let after: Vec<&str> = extra_units
+        .iter()
+        .map(String::as_str)
+        .chain(["slow-running.service"])
+        .collect();
+    let mut state = queued_boot(
+        Phase::Host,
+        Duration::ZERO,
+        once(waiting("multi-user.target", &after))
+            .chain(extra_units.iter().map(|name| waiting(name, &[])))
+            .chain(once(running("slow-running.service", &[], 2000 * MS))),
+    );
+    queue_unit(
+        &mut state,
+        100,
+        running("early-heavy.service", &[], 500 * MS),
+        500 * MS,
+    );
+    state.finish_job(100, JobResult::Done, 3500 * MS);
+
+    let unpinned = render_with_panels(&state, 6000 * MS, 80, 24, PanelOptions::default());
+    let unpinned_screen = unpinned.join("\n");
+    assert!(
+        !unpinned_screen.contains(" Timeline "),
+        "unpinned timeline should give way to the overflowing tree:\n{unpinned_screen}"
+    );
+
+    let pinned = render_with_panels(
+        &state,
+        6000 * MS,
+        80,
+        24,
+        PanelOptions {
+            pin_timeline: true,
+            ..PanelOptions::default()
+        },
+    );
+    let pinned_screen = pinned.join("\n");
+    assert!(
+        pinned_screen.contains(" Timeline "),
+        "pinned timeline should stay visible:\n{pinned_screen}"
+    );
+    assert!(
+        pinned_screen.contains("early-heavy"),
+        "finished slow run should remain on pinned timeline:\n{pinned_screen}"
+    );
+    assert!(
+        pinned_screen.contains("slow-running"),
+        "running service should remain visible:\n{pinned_screen}"
+    );
+    assert!(
+        pinned.iter().any(|line| line.contains(" more")),
+        "overflowing tree should collapse with a hidden-unit count:\n{pinned_screen}"
+    );
 }
