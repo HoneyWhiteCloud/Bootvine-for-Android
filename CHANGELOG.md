@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v0.2.9-rc.1
+
+### 新增特性与体验优化 / Highlights & UX Refinements
+- **底部耗时条形图防压缩锁定（`[panels].pin-timeline`）**：在 `bootvine-screen` 新增 `PanelOptions.pin_timeline`（核心默认 `false` 保持上游兼容，Android 端默认开启），当上方服务等待树节点过多或异常面板占高时，自适应为底部 `Timeline` 保留所需行高（上限为可用非异常高度的一半且至少 6 行，同时为树状图保留至少 4 行并自动折叠溢出项），防止底部耗时条形图被压缩隐藏；WebUI「子面板裁剪与顶栏信息定制」同步新增三语开关与真机比例画布模拟器高度算法联动。
+- **WebUI 构建提示横幅可关闭与透明悬浮层优化**：为 `buildNoticeBanner` 右侧新增单次会话关闭按钮（不写入本地持久存储，每次重新打开 WebUI 仍会展示）及三语无障碍提示；将 `demoBanner` 与 `buildNoticeBanner` 迁入 `<main>` 顶部全透明悬浮层（外围留白透明且滚动穿透，本体为毛玻璃浮层胶囊），配合动态 `--banner-offset` 与宽屏 sticky 预留高度，消除滚动时的生硬水平截断遮挡。
+- **Pinned Timeline Bar Chart & Dismissible Floating Banners (EN)**: Added `[panels].pin-timeline` (default `true` on Android, `false` in `bootvine-screen` for upstream parity) with adaptive height reservation and a WebUI toggle synced to the live TUI simulator so long service trees no longer collapse the bottom duration bar chart; added a session-only dismiss button on `buildNoticeBanner` (reappearing on reopen) and moved top banners into a transparent frosted overlay stack with dynamic offset and sticky-column clearance to eliminate harsh scroll cutoffs.
+
+---
+
 ## v0.2.8
 
 - WebUI 可为开机动画和预览选择跟随设备、锁定横屏或锁定竖屏。启动中途切换分辨率或方向时，锁定模式按实际输出矩形等比绘制，跟随模式在平板启动动画交接时更新方向。
