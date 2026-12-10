@@ -2,7 +2,7 @@
 categories = ["command-line-utilities", "os::linux-apis"]
 description = "The boot screen of bootvine as data and pure functions: model, messages, commands, subscriptions, update and view"
 edition = "2024"
-include = ["/src", "/LICENSE"]
+include = ["/src"]
 keywords = ["systemd", "boot", "initrd", "tui", "console"]
 license = "GPL-3.0-or-later"
 name = "bootvine-screen"
