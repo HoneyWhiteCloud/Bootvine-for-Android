@@ -327,6 +327,23 @@
     bannerResizeObserver.observe(stack);
   }
 
+  let bannerCloseTimer = 0;
+  let bannerCloseTransitionHandler = null;
+
+  function cancelPendingBannerClose(banner) {
+    if (bannerCloseTimer) {
+      clearTimeout(bannerCloseTimer);
+      bannerCloseTimer = 0;
+    }
+    if (banner && bannerCloseTransitionHandler) {
+      banner.removeEventListener("transitionend", bannerCloseTransitionHandler);
+      bannerCloseTransitionHandler = null;
+    }
+    if (banner) {
+      banner.classList.remove("is-closing");
+    }
+  }
+
   function syncBannerOffset() {
     const stack = document.getElementById("topBannerStack");
     if (!stack) return 0;
@@ -334,7 +351,7 @@
 
     let hasVisible = false;
     for (const child of stack.children) {
-      if (!child.classList.contains("hidden")) {
+      if (!child.classList.contains("hidden") && !child.classList.contains("is-closing")) {
         hasVisible = true;
         break;
       }
@@ -369,10 +386,14 @@
 
     const notice = state.buildNotice;
     if (!notice || !notice.visible || state.buildNoticeDismissed) {
-      banner.classList.add("hidden");
       if (!notice || !notice.visible) {
         banner.removeAttribute("data-kind");
       }
+      if (banner.classList.contains("is-closing") && state.buildNoticeDismissed) {
+        return;
+      }
+      cancelPendingBannerClose(banner);
+      banner.classList.add("hidden");
       syncBannerOffset();
       return;
     }
@@ -382,6 +403,7 @@
     else if (notice.kind === "ci_unsigned") i18nKey = "build_notice_ci_unsigned";
     else if (notice.kind === "prerelease") i18nKey = "build_notice_prerelease";
 
+    cancelPendingBannerClose(banner);
     banner.dataset.kind = notice.kind;
     textEl.textContent = t(i18nKey, { meta: notice.meta || "local" });
     banner.classList.remove("hidden");
@@ -390,7 +412,38 @@
 
   function dismissBanner() {
     state.buildNoticeDismissed = true;
-    renderBanner();
+    const banner = document.getElementById("buildNoticeBanner");
+    if (!banner || banner.classList.contains("hidden")) {
+      renderBanner();
+      return;
+    }
+    if (banner.classList.contains("is-closing")) return;
+
+    const prefersReducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion) {
+      cancelPendingBannerClose(banner);
+      banner.classList.add("hidden");
+      syncBannerOffset();
+      return;
+    }
+
+    const finishClose = () => {
+      cancelPendingBannerClose(banner);
+      banner.classList.add("hidden");
+      syncBannerOffset();
+    };
+
+    bannerCloseTransitionHandler = (event) => {
+      if (event.target !== banner) return;
+      if (event.propertyName !== "opacity" && event.propertyName !== "transform") return;
+      finishClose();
+    };
+    banner.addEventListener("transitionend", bannerCloseTransitionHandler);
+    bannerCloseTimer = window.setTimeout(finishClose, 260);
+    banner.classList.add("is-closing");
+    syncBannerOffset();
   }
 
   function evaluateInitialSync() {

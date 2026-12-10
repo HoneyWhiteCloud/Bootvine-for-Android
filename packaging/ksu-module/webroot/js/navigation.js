@@ -183,10 +183,16 @@
     let latestTxId = 0;
     let currentTransition = null;
 
+    const getInnerScrollPanes = (panel) =>
+      panel ? Array.from(panel.querySelectorAll(".md-sticky-pane, .md-col-stack")) : [];
+
     const syncTopBarScrolled = () => {
       const activePanel = panels[activeIndex];
       if (topBar && activePanel) {
-        topBar.classList.toggle("scrolled", activePanel.scrollTop > 6);
+        const isScrolled =
+          activePanel.scrollTop > 6 ||
+          getInnerScrollPanes(activePanel).some((pane) => pane.scrollTop > 6);
+        topBar.classList.toggle("scrolled", isScrolled);
       }
     };
 
@@ -200,13 +206,13 @@
 
     panels.forEach((panel, idx) => {
       if (!panel) return;
-      panel.addEventListener(
-        "scroll",
-        () => {
-          if (idx === activeIndex) syncTopBarScrolled();
-        },
-        { passive: true }
-      );
+      const onPaneScroll = () => {
+        if (idx === activeIndex) syncTopBarScrolled();
+      };
+      panel.addEventListener("scroll", onPaneScroll, { passive: true });
+      getInnerScrollPanes(panel).forEach((pane) => {
+        pane.addEventListener("scroll", onPaneScroll, { passive: true });
+      });
     });
     syncTopBarScrolled();
 
@@ -216,7 +222,11 @@
       if (index === activeIndex) {
         const activePanel = panels[activeIndex];
         if (activePanel) {
-          activePanel.scrollTo({ top: 0, behavior: reducedMotion ? "instant" : "smooth" });
+          const scrollOpts = { top: 0, behavior: reducedMotion ? "instant" : "smooth" };
+          activePanel.scrollTo(scrollOpts);
+          getInnerScrollPanes(activePanel).forEach((pane) => {
+            if (pane.scrollTop > 0) pane.scrollTo(scrollOpts);
+          });
         }
         return;
       }

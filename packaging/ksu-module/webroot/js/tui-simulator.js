@@ -1480,67 +1480,18 @@
     }
   }
 
-  function syncStickyColumns(fromScroll) {
+  function syncStickyColumns() {
     const panel = document.getElementById("panel-display");
     if (!panel) return;
     const stickyPane = panel.querySelector(".md-sticky-pane");
     const colStack = panel.querySelector(".md-col-stack");
     if (!stickyPane || !colStack) return;
 
-    const isWide = window.innerWidth >= 840;
-    if (!isWide) {
-      stickyPane.style.top = "";
-      colStack.style.top = "";
-      stickyTops.set(stickyPane, 0);
-      stickyTops.set(colStack, 0);
-      lastPanelScrollTop = panel.scrollTop;
-      return;
-    }
-
-    const scrollTop = panel.scrollTop;
-    const dy = fromScroll ? scrollTop - lastPanelScrollTop : 0;
-    lastPanelScrollTop = scrollTop;
-
-    const panelStyle = window.getComputedStyle(panel);
-    const padBottom = parseFloat(panelStyle.paddingBottom) || 16;
-    const bannerStack = document.getElementById("topBannerStack");
-    let topAnchor = 0;
-    if (bannerStack && !bannerStack.classList.contains("is-empty")) {
-      const bRect = bannerStack.getBoundingClientRect();
-      if (bRect.height > 0) {
-        topAnchor = Math.ceil(bRect.height) + 12;
-      }
-    }
-    const saveBar = document.getElementById("saveBar");
-    let saveBarClearance = 0;
-    if (saveBar && saveBar.classList.contains("visible")) {
-      const sbRect = saveBar.getBoundingClientRect();
-      if (sbRect.height > 0) {
-        saveBarClearance = sbRect.height + 20;
-      }
-    }
-    const bottomClearance = Math.max(16, padBottom, saveBarClearance);
-
-    const viewH = panel.clientHeight;
-    const hLeft = stickyPane.offsetHeight;
-    const hRight = colStack.offsetHeight;
-    const gridH = Math.max(hLeft, hRight);
-
-    for (const [col, colH] of [
-      [stickyPane, hLeft],
-      [colStack, hRight],
-    ]) {
-      if (colH <= 0 || colH >= gridH - 2 || colH <= viewH - topAnchor - bottomClearance) {
-        stickyTops.set(col, topAnchor);
-        col.style.top = `${topAnchor}px`;
-      } else {
-        const minTop = Math.min(topAnchor, viewH - colH - bottomClearance);
-        const prev = stickyTops.get(col) ?? topAnchor;
-        const next = Math.max(minTop, Math.min(topAnchor, prev - dy));
-        stickyTops.set(col, next);
-        col.style.top = `${Math.round(next)}px`;
-      }
-    }
+    stickyPane.style.top = "";
+    colStack.style.top = "";
+    stickyTops.set(stickyPane, 0);
+    stickyTops.set(colStack, 0);
+    lastPanelScrollTop = panel.scrollTop;
   }
 
   function setMarginHighlight(durationMs = 1200) {

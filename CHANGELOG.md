@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v0.2.9-rc.2
+
+### 界面与交互优化 / UI & UX Refinements
+- **WebUI 构建提示横幅关闭动效**：为 `buildNoticeBanner` 新增关闭过渡动画（上移、微缩并淡出，220ms，遵循 `prefers-reduced-motion`），配合 `transitionend` 与超时兜底回收顶部 `--banner-offset`，让下方内容区同步平滑上移归位。
+- **横屏 / 宽屏双栏工作台独立滚动**：在 `>=840px` 宽屏布局下将「显示与主题」页（`#panel-display`）调整为固定高度网格，使左侧真机比例画布预览（`.md-sticky-pane`）与右侧配置卡片栈（`.md-col-stack`）各自独立滚动互不牵连，同时同步顶栏滚动状态、双击回顶以及浮动保存栏底部留白。
+- **全屏预览不再自动保存并保留未保存底栏**：调整顶部「预览」按钮逻辑，存在未保存修改时不再自动覆盖 `config.toml`，改为将当前未保存配置写入临时文件 `.preview-config.toml` 并通过 `action.sh --config` 透传给 `bootvine-android --mode preview`（预览结束后自动清理），在展示当前未保存实时效果的同时保持底部保存栏（`.md-save-dock-inner`）持续可见。
+- **Banner Dismiss Animation, Independent Dual-Pane Scrolling & Non-Saving Live Preview (EN)**: Added a 220ms exit transition for `buildNoticeBanner` (respecting `prefers-reduced-motion`) with smooth `--banner-offset` collapse; separated `.md-sticky-pane` and `.md-col-stack` into independent scroll containers on wide/landscape viewports (`>=840px`) with synced top-bar elevation and save-dock clearance; updated Live Preview to pass unsaved edits via a temporary `.preview-config.toml` through `action.sh --config` (auto-cleaned on exit) instead of auto-saving `config.toml`, keeping the floating save dock visible until explicitly saved or undone.
+
+---
+
 ## v0.2.9-rc.1
 
 ### 新增特性与体验优化 / Highlights & UX Refinements
@@ -16,6 +26,8 @@
 - Boot and preview now support automatic, locked landscape and locked portrait orientation. Locked layouts preserve their aspect ratio during display changes. Rotated frames reuse a dirty-row cache to reduce the cost of timer updates on tablets.
 
 感谢 [Kalpa0448](https://github.com/Kalpa0448) 在小米平板 8 上验证三种开机方向，并提供诊断日志。 Thank you for testing all three orientation modes on the Xiaomi Pad 8 and sharing the cold-boot logs.
+
+---
 
 ## v0.2.7
 

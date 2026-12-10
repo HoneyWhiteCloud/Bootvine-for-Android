@@ -710,6 +710,9 @@
   function markDirty(dirty) {
     state.isDirty = dirty;
     document.getElementById("saveBar").classList.toggle("visible", dirty);
+    if (document.body) {
+      document.body.classList.toggle("has-save-dock", dirty);
+    }
     if (sim && typeof sim.syncStickyColumns === "function") {
       sim.syncStickyColumns(false);
     }
@@ -902,7 +905,6 @@
     if (previewBtn) previewBtn.disabled = true;
 
     try {
-      if (state.isDirty && !(await saveConfig())) return;
       if (!state.isNativeBridge) {
         /* @DEMO_START */
         if (ENABLE_BROWSER_DEMO) {
@@ -911,6 +913,32 @@
         /* @DEMO_END */
         return;
       }
+
+      if (state.isDirty) {
+        const previewConfigPath = `${MODULE_DIR}/.preview-config.toml`;
+        const tomlText = serializeConfigToToml(state.config, state.uiPrefs.seedSource);
+        const b64 = utf8ToBase64(tomlText);
+        const writePreviewCmd =
+          `{ printf '%s' '${b64}' | /system/bin/base64 -d > "${previewConfigPath}.tmp" && ` +
+          `mv -f "${previewConfigPath}.tmp" "${previewConfigPath}" && ` +
+          `chmod 0644 "${previewConfigPath}"; } || { rc=$?; rm -f "${previewConfigPath}.tmp" 2>/dev/null; exit "$rc"; }`;
+        const writeRes = await execRootWithTimeout(writePreviewCmd, 4000);
+        if (writeRes.errno !== 0) {
+          showToast(t("toast_save_err", { err: writeRes.stderr || writeRes.errno }));
+          return;
+        }
+
+        showToast(t("toast_preview"));
+        await execRootWithTimeout(
+          `nohup /system/bin/sh -c 'p="$1"; trap "rm -f \\"\\$p\\" 2>/dev/null" EXIT; ` +
+            `if [ -f "$2/action.sh" ]; then /system/bin/sh "$2/action.sh" --config "$p"; ` +
+            `else "$3" --mode preview --module-dir "$2" --config "$p"; fi' _ ` +
+            `"${previewConfigPath}" "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 &`,
+          2500
+        );
+        return;
+      }
+
       showToast(t("toast_preview"));
       await execRootWithTimeout(
         `if [ -f "${MODULE_DIR}/action.sh" ]; then ` +
@@ -1105,9 +1133,17 @@
         } else {
           state.buildNoticeDismissed = true;
           const banner = document.getElementById("buildNoticeBanner");
-          if (banner) banner.classList.add("hidden");
-          if (sim && typeof sim.syncStickyColumns === "function") {
-            sim.syncStickyColumns(false);
+          if (banner && !banner.classList.contains("hidden") && !banner.classList.contains("is-closing")) {
+            const finishClose = () => {
+              banner.classList.remove("is-closing");
+              banner.classList.add("hidden");
+              if (sim && typeof sim.syncStickyColumns === "function") {
+                sim.syncStickyColumns(false);
+              }
+            };
+            banner.addEventListener("transitionend", finishClose, { once: true });
+            window.setTimeout(finishClose, 260);
+            banner.classList.add("is-closing");
           }
         }
       });

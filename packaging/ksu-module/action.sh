@@ -1,6 +1,26 @@
 #!/system/bin/sh
 MODDIR="${0%/*}"
 [ "$MODDIR" = "$0" ] && MODDIR="."
+PREVIEW_CONFIG=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config)
+      if [ "$#" -ge 2 ] && [ -n "$2" ]; then
+        PREVIEW_CONFIG="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --config=*)
+      PREVIEW_CONFIG="${1#--config=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
 echo "=========================================="
 echo " Bootvine for Android - Live Boot Preview"
 echo "=========================================="
@@ -102,7 +122,11 @@ fi
 echo "- Replaying recorded boot tree & timeline on SurfaceHost..."
 echo "- Tip: Open module WebUI to customize theme, font scale & speed."
 [ -x "$MODDIR/bin/bootvine-android" ] || chmod 0755 "$MODDIR/bin/bootvine-android" 2>/dev/null
-"$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR"
+if [ -n "$PREVIEW_CONFIG" ]; then
+  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR" --config "$PREVIEW_CONFIG"
+else
+  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR"
+fi
 status=$?
 if [ "$status" -eq 0 ]; then
   echo "- Preview finished cleanly."
