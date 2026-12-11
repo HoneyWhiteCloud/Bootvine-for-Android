@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v0.3.0-rc.1
+
+### 问题修复与稳定性增强 / Bug Fixes & Stability
+- **修复高通等设备开机时钟跳变导致 Stage 1 / `hero-summary` 秒数异常（17 亿秒 / Stage 2 0ms）**：针对开机早期 `vendor.time_daemon` 校正 `CLOCK_REALTIME` 后，`logcat -v monotonic` 沿用旧转换偏移导致行首时间戳整体跳变至 ~17.9 亿秒的问题（已在 OnePlus 13 / ColorOS 16 与 Xiaomi Pad 8 / Android 17 真机冷启动日志中复现定位），新增 `MonotonicLogcatRebaser` 与批次重建解析 `parse_monotonic_logcat_lines`，实时将偏移后的 `logcat` 时间戳平滑重校准回真实 `CLOCK_MONOTONIC`（并结合 `boot_progress_*` 毫秒埋点锁定时钟域、兼容负值向后跳变及过滤重启后多日运行期日志），完整保留全部 Stage 2 服务树与耗时排行。
+- **启动报告阶段耗时边界防御**：在 `AndroidBootSynthesizer::build_report` 新增 `resolve_stage_durations` 边界保护，确保 `stage1_ms <= total_ms` 且 `stage1_ms + stage2_ms == total_ms`，若遇异常越界 `switch_root` 时间戳自动回退至 Stage 1 有效区间并同步修正里程碑。
+- **Monotonic Logcat Clock-Jump Rebase & Report Bounds Defense (EN)**: Fixed an issue on Qualcomm devices (reproduced on OnePlus 13 / Android 16 and Xiaomi Pad 8 / Android 17) where `time_daemon` stepping `CLOCK_REALTIME` mid-boot caused `logcat -v monotonic` to emit ~56-year (~1.79B sec) header timestamps, poisoning `switch_root` / `stage1_ms` and clamping `stage2_ms` to `0ms` in the WebUI `hero-summary`. Added `MonotonicLogcatRebaser` for live streaming and `parse_monotonic_logcat_lines` for `--reconstruct` (supporting forward/backward shifts, AOSP `boot_progress_*` anchoring, and post-boot noise rejection) plus defensive `stage1_ms <= total_ms` clamping in `build_report`.
+
+---
+
 ## v0.2.9
 
 ### 新增特性与体验优化 / Highlights & UX Refinements

@@ -1,7 +1,7 @@
 id=bootvine
 name=Bootvine for Android
-version=v0.2.9
-versionCode=290
+version=v0.3.0-rc.1
+versionCode=297
 author=HoneyWhiteCloud
 description=Structured boot dependency tree, multi-vendor probes & WebUI configurator (mountless, pure-black SurfaceControl)
 updateJson=https://raw.githubusercontent.com/HoneyWhiteCloud/Bootvine-for-Android/main/update.json
