@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.2.9
+
+### 新增特性与体验优化 / Highlights & UX Refinements
+- **底部耗时条形图防压缩锁定（`[panels].pin-timeline`）**：在 `bootvine-screen` 新增 `PanelOptions.pin_timeline`（核心默认 `false` 保持上游兼容，Android 端默认开启），当上方服务等待树节点过多或异常面板占高时，自适应为底部 `Timeline` 保留所需行高（上限为可用非异常高度的一半且至少 6 行，同时为树状图保留至少 4 行并自动折叠溢出项），防止底部耗时条形图被压缩隐藏；WebUI「子面板裁剪与顶栏信息定制」同步新增三语开关与真机比例画布模拟器高度算法联动。
+- **WebUI 顶部横幅透明悬浮层与可关闭动效**：为 `buildNoticeBanner` 右侧新增单次会话关闭按钮（不写入持久化存储，每次重新打开 WebUI 仍会展示）及 220ms 柔和退场动效（遵循 `prefers-reduced-motion`）；将顶部提示横幅迁入 `<main>` 顶部全透明悬浮层（外围留白透明且滚动穿透，本体为毛玻璃胶囊），消除滚动时的生硬水平截断遮挡。
+- **宽屏双栏独立滚动与非侵入式实时预览**：在 `>=840px` 宽屏／横屏下将「显示与主题」页的左侧真机画布预览与右侧配置栏拆分为独立滚动容器，互不牵连；顶部「预览」按钮存在未保存修改时不再自动覆写 `config.toml`，改为通过临时 `.preview-config.toml` 与 `action.sh --config` 透传给后端预览（结束后自动清理），持续保留底部未保存浮动栏。
+- **后端模块化代码结构重构**：将 `bootvine-android` 中超长的 `compat_probe`、`synthesizer` 与 `main`/`runtime` 按职责拆分为清晰子模块（`compat_probe/tests`、`synthesizer/{native,vendor,framework,report,tests}`、`runtime/{surface_host,watchers,renderer,live_boot,replay,tests}`），100% 保持既有功能与公开 API 不变。
+- **Pinned Timeline Bar Chart, Floating Dismissible Banners, Non-Saving Live Preview & Backend Modularization (EN)**: Added `[panels].pin-timeline` (default `true` on Android, `false` in `bootvine-screen` for upstream parity) with adaptive height reservation and a WebUI toggle synced with the live TUI simulator; moved top notices into a transparent frosted floating overlay with a 220ms session-only dismiss animation on `buildNoticeBanner`; enabled independent dual-pane scrolling on wide viewports (`>=840px`) and switched unsaved Live Preview to a temporary `.preview-config.toml` passed via `action.sh --config` so the save dock stays intact; refactored `bootvine-android` (`compat_probe`, `synthesizer`, `runtime`) into focused submodules with zero behavioral changes.
+
+---
+
 ## v0.2.9-rc.2
 
 ### 界面与交互优化 / UI & UX Refinements
