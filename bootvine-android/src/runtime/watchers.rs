@@ -1,0 +1,398 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, ErrorKind},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio, id as current_pid},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use bootvine_android::{
+    android_config::{FullAndroidConfig, decode_utf8_lenient},
+    boot_events::{
+        AndroidEvent, parse_boot_kpi_line, parse_bootprof_line, parse_kmsg_or_dmesg_line,
+        parse_monotonic_logcat_line, parse_phoenix_line,
+    },
+};
+use rustix::{
+    fd::OwnedFd,
+    fs::{FlockOperation, Mode, OFlags, flock, open},
+    io::{Errno, read},
+};
+
+#[derive(Default)]
+pub(super) struct VendorProbeCursor {
+    pub(super) byte_offset: usize,
+    pub(super) missing: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ProbeCursors {
+    phoenix: VendorProbeCursor,
+    bootprof: VendorProbeCursor,
+    kpi: VendorProbeCursor,
+}
+
+pub(super) struct SingleInstanceGuard {
+    lock_fd: Option<OwnedFd>,
+    pid_path: PathBuf,
+    expected_pid: String,
+}
+
+impl SingleInstanceGuard {
+    pub(super) fn try_acquire(lock_path: &Path, pid_path: &Path) -> Option<Self> {
+        let lock_fd = match open(
+            lock_path,
+            OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(fd) => loop {
+                match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => break Some(fd),
+                    Err(Errno::INTR) => {}
+                    Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => return None,
+                    Err(_) => break None,
+                }
+            },
+            Err(_) => None,
+        };
+        Some(Self {
+            lock_fd,
+            pid_path: pid_path.to_path_buf(),
+            expected_pid: current_pid().to_string(),
+        })
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = fs::read_to_string(&self.pid_path)
+            && raw.trim() == self.expected_pid
+        {
+            let _ = fs::remove_file(&self.pid_path);
+        }
+        if let Some(fd) = &self.lock_fd {
+            let _ = flock(fd, FlockOperation::Unlock);
+        }
+    }
+}
+
+pub(super) fn discover_enabled_ksu_modules(modules_root: &Path) -> Vec<AndroidEvent> {
+    let Ok(entries) = fs::read_dir(modules_root) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(folder_name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if folder_name == "bootvine" || dir.join("disable").exists() || dir.join("remove").exists()
+        {
+            continue;
+        }
+        let has_scripts = dir.join("post-fs-data.sh").exists() || dir.join("service.sh").exists();
+        if !has_scripts {
+            continue;
+        }
+        let prop_text = fs::read_to_string(dir.join("module.prop")).unwrap_or_default();
+        let name = prop_text
+            .lines()
+            .find_map(|line| line.strip_prefix("name="))
+            .unwrap_or(folder_name)
+            .trim()
+            .to_owned();
+        events.push(AndroidEvent::ModuleDiscovered {
+            id: folder_name.to_owned(),
+            name,
+        });
+    }
+    events
+}
+
+pub(super) fn drain_dev_kmsg_backlog(events: &mut Vec<AndroidEvent>) -> Option<OwnedFd> {
+    let fd = open(
+        "/dev/kmsg",
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut buf = [0u8; 8192];
+    loop {
+        match read(&fd, &mut buf) {
+            Ok(0) | Err(Errno::AGAIN) => break,
+            Ok(len) => {
+                let line = decode_utf8_lenient(&buf[..len]);
+                if let Some(event) = parse_kmsg_or_dmesg_line(&line) {
+                    events.push(event);
+                }
+            }
+            Err(Errno::PIPE | Errno::INTR) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(fd)
+}
+
+fn spawn_live_kmsg_watcher(
+    fd: OwnedFd,
+    sender: Sender<AndroidEvent>,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while !stop.load(AtomicOrdering::Acquire) {
+            match read(&fd, &mut buf) {
+                Ok(0) => break,
+                Ok(len) => {
+                    let line = decode_utf8_lenient(&buf[..len]);
+                    if let Some(event) = parse_kmsg_or_dmesg_line(&line)
+                        && sender.send(event).is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(Errno::PIPE | Errno::INTR) => {}
+                Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(25)),
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+pub(super) fn read_logcat_stream<R: BufRead>(
+    reader: &mut R,
+    sender: &Sender<AndroidEvent>,
+    allow_vendor_probe: bool,
+    stop: &AtomicBool,
+) -> bool {
+    let mut raw_line = Vec::new();
+    while !stop.load(AtomicOrdering::Acquire) {
+        raw_line.clear();
+        match reader.read_until(b'\n', &mut raw_line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let decoded = decode_utf8_lenient(&raw_line);
+                let line = decoded.trim_end_matches(['\r', '\n']);
+                if let Some(event) = parse_monotonic_logcat_line(line) {
+                    if !allow_vendor_probe && matches!(event, AndroidEvent::VendorProbe { .. }) {
+                        continue;
+                    }
+                    if sender.send(event).is_err() {
+                        return false;
+                    }
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    !stop.load(AtomicOrdering::Acquire)
+}
+
+fn kill_and_reap_active_child(slot: &Mutex<Option<Child>>) {
+    let child = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(mut running) = child {
+        let _ = running.kill();
+        let _ = running.wait();
+    }
+}
+
+fn sleep_interruptible(total: Duration, stop: &AtomicBool) {
+    let deadline = Instant::now().checked_add(total);
+    while !stop.load(AtomicOrdering::Acquire) {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct LogcatWatcherHandle {
+    stop: Arc<AtomicBool>,
+    active_child: Arc<Mutex<Option<Child>>>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl LogcatWatcherHandle {
+    pub(super) fn stop(&mut self) {
+        self.stop.store(true, AtomicOrdering::Release);
+        kill_and_reap_active_child(&self.active_child);
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for LogcatWatcherHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_live_logcat_watcher(
+    sender: Sender<AndroidEvent>,
+    allow_vendor_probe: bool,
+    stop: Arc<AtomicBool>,
+) -> LogcatWatcherHandle {
+    let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let thread_stop = Arc::clone(&stop);
+    let thread_child = Arc::clone(&active_child);
+    let buffers = if allow_vendor_probe {
+        "main,system,events,crash"
+    } else {
+        "main,system,crash"
+    };
+
+    let join_handle = thread::spawn(move || {
+        while !thread_stop.load(AtomicOrdering::Acquire) {
+            let Ok(mut child) = Command::new("/system/bin/logcat")
+                .args(["-v", "monotonic", "-v", "uid", "-b", buffers])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                sleep_interruptible(Duration::from_millis(250), &thread_stop);
+                continue;
+            };
+            let stdout = child.stdout.take();
+            {
+                let mut guard = thread_child.lock().unwrap_or_else(PoisonError::into_inner);
+                *guard = Some(child);
+            }
+            if thread_stop.load(AtomicOrdering::Acquire) {
+                kill_and_reap_active_child(&thread_child);
+                break;
+            }
+            let keep_going = if let Some(out) = stdout {
+                let mut reader = BufReader::new(out);
+                read_logcat_stream(&mut reader, &sender, allow_vendor_probe, &thread_stop)
+            } else {
+                true
+            };
+            kill_and_reap_active_child(&thread_child);
+            if !keep_going {
+                break;
+            }
+            sleep_interruptible(Duration::from_millis(200), &thread_stop);
+        }
+    });
+
+    LogcatWatcherHandle {
+        stop,
+        active_child,
+        join_handle: Some(join_handle),
+    }
+}
+
+pub(super) struct LiveWatchers {
+    stop: Arc<AtomicBool>,
+    kmsg_handle: Option<JoinHandle<()>>,
+    logcat_handle: Option<LogcatWatcherHandle>,
+}
+
+impl LiveWatchers {
+    pub(super) fn stop(&mut self) {
+        self.stop.store(true, AtomicOrdering::Release);
+        if let Some(mut logcat) = self.logcat_handle.take() {
+            logcat.stop();
+        }
+        if let Some(kmsg) = self.kmsg_handle.take() {
+            let _ = kmsg.join();
+        }
+    }
+}
+
+impl Drop for LiveWatchers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub(super) fn poll_incremental_file(
+    path: &Path,
+    cursor: &mut VendorProbeCursor,
+    parser: fn(&str) -> Option<AndroidEvent>,
+) -> Vec<AndroidEvent> {
+    if cursor.missing {
+        return Vec::new();
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if err.kind() == ErrorKind::NotFound {
+                cursor.missing = true;
+            }
+            return Vec::new();
+        }
+    };
+    if bytes.len() <= cursor.byte_offset {
+        return Vec::new();
+    }
+    let delta = decode_utf8_lenient(&bytes[cursor.byte_offset..]);
+    cursor.byte_offset = bytes.len();
+    let mut events = Vec::new();
+    for line in delta.lines() {
+        if let Some(event) = parser(line) {
+            events.push(event);
+        }
+    }
+    events
+}
+
+pub(super) fn poll_new_vendor_probe_events(offsets: &mut ProbeCursors) -> Vec<AndroidEvent> {
+    let mut events = poll_incremental_file(
+        Path::new("/proc/phoenix"),
+        &mut offsets.phoenix,
+        parse_phoenix_line,
+    );
+    events.extend(poll_incremental_file(
+        Path::new("/proc/bootprof"),
+        &mut offsets.bootprof,
+        parse_bootprof_line,
+    ));
+    events.extend(poll_incremental_file(
+        Path::new("/sys/kernel/boot_kpi/kpi_values"),
+        &mut offsets.kpi,
+        parse_boot_kpi_line,
+    ));
+    events
+}
+
+pub(super) fn spawn_live_watchers(
+    cfg: &FullAndroidConfig,
+    kmsg_fd: Option<OwnedFd>,
+) -> (Receiver<AndroidEvent>, LiveWatchers) {
+    let sources = cfg.android.effective_sources();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx): (Sender<AndroidEvent>, Receiver<AndroidEvent>) = mpsc::channel();
+    let kmsg_handle = if sources.enable_kmsg {
+        kmsg_fd.map(|fd| spawn_live_kmsg_watcher(fd, tx.clone(), Arc::clone(&stop)))
+    } else {
+        None
+    };
+    let logcat_handle = if sources.enable_logcat {
+        Some(spawn_live_logcat_watcher(
+            tx,
+            sources.enable_vendor_probe,
+            Arc::clone(&stop),
+        ))
+    } else {
+        drop(tx);
+        None
+    };
+    let watchers = LiveWatchers {
+        stop,
+        kmsg_handle,
+        logcat_handle,
+    };
+    (rx, watchers)
+}

@@ -1,0 +1,863 @@
+use super::{
+    parse_grid_handshake, parse_init_environ_exports, parse_zygote_rc_setenv,
+    sanitize_preload_entries,
+};
+
+#[test]
+fn parses_valid_grid_handshake_and_rejects_broken_pipe_lines() {
+    assert_eq!(parse_grid_handshake("GRID 76 58 1\n"), Some((76, 58, true)));
+    assert_eq!(parse_grid_handshake("GRID 30 12 0"), Some((40, 20, false)));
+    assert_eq!(parse_grid_handshake(""), None);
+    assert_eq!(parse_grid_handshake("FATAL EXCEPTION"), None);
+}
+
+#[test]
+fn extracts_zygote_setenv_for_matching_architecture_only() {
+    let rc = "\
+service zygote /system/bin/app_process32 -Xzygote /system/bin --zygote --start-system-server
+    setenv LD_PRELOAD /system/lib/libandvm_graphics_libc++.so:/system/lib/libandvm_graphics_compat.so
+
+service zygote_secondary /system/bin/app_process64 -Xzygote /system/bin --zygote
+    # comment inside service block
+    setenv ANDROID_RUNTIME_ROOT /apex/com.android.runtime
+    setenv LD_PRELOAD /system/lib64/libandvm_graphics_libc++.so:/system/lib64/libandvm_graphics_compat.so
+
+on boot
+    setenv IGNORED_OUTSIDE_SERVICE 1
+";
+    let pairs_64 = parse_zygote_rc_setenv(rc, true);
+    assert_eq!(
+        pairs_64,
+        vec![
+            (
+                "ANDROID_RUNTIME_ROOT".to_owned(),
+                "/apex/com.android.runtime".to_owned()
+            ),
+            (
+                "LD_PRELOAD".to_owned(),
+                "/system/lib64/libandvm_graphics_libc++.so:/system/lib64/libandvm_graphics_compat.so"
+                    .to_owned()
+            ),
+        ]
+    );
+
+    let pairs_32 = parse_zygote_rc_setenv(rc, false);
+    assert_eq!(
+        pairs_32,
+        vec![(
+            "LD_PRELOAD".to_owned(),
+            "/system/lib/libandvm_graphics_libc++.so:/system/lib/libandvm_graphics_compat.so"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn sanitizes_preload_entries_filtering_missing_and_shell_hooks() {
+    let raw = "/debug_ramdisk/.andvm-manager-shell-123/allocator-startup.so:/system/lib64/liba.so:/system/lib64/missing.so:/system/lib64/liba.so:/system/lib64/libb.so";
+    let filtered = sanitize_preload_entries(raw, |p| p != "/system/lib64/missing.so");
+    assert_eq!(
+        filtered,
+        vec![
+            "/system/lib64/liba.so".to_owned(),
+            "/system/lib64/libb.so".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn parses_init_environ_exports() {
+    let rc = "\
+on early-init
+export ANDROID_BOOTLOGO 1
+export BOOTCLASSPATH /apex/com.android.runtime/javalib/core-oj.jar:/system/framework/framework.jar
+";
+    let exports = parse_init_environ_exports(rc);
+    assert_eq!(
+        exports,
+        vec![
+            ("ANDROID_BOOTLOGO".to_owned(), "1".to_owned()),
+            (
+                "BOOTCLASSPATH".to_owned(),
+                "/apex/com.android.runtime/javalib/core-oj.jar:/system/framework/framework.jar"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn console_and_kmscon_styles_render_distinct_headers_markers_and_footers() {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        android_config::{DisplayStyle, FullAndroidConfig},
+        android_vocabulary::android_vocabulary,
+        boot_events::AndroidEvent,
+        synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::{
+        BootState, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    };
+    use ratatui_core::style::Color;
+
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    for change in synth.ingest(AndroidEvent::NativeServiceStarting {
+        at: Duration::from_millis(500),
+        name: "ueventd".to_owned(),
+    }) {
+        state.apply(change);
+    }
+    let origin = BootOrigin {
+        host: "Phone".to_owned(),
+        system: OriginDetail::Known("Android 16".to_owned()),
+        generation: OriginDetail::Unknown,
+        kernel: "Linux 6.6".to_owned(),
+    };
+    let mut cfg = FullAndroidConfig::default();
+    let colors = cfg.resolved_colors();
+    let now = Duration::from_secs(2);
+
+    cfg.display.style = DisplayStyle::Console;
+    let console_glyphs = super::glyphs_for(cfg.display.style, true);
+    let console_buf = super::render_frame_buffer(
+        &state,
+        &origin,
+        &cfg,
+        colors,
+        &console_glyphs,
+        now,
+        (72, 24),
+    );
+    let console_lines: Vec<String> = (0..console_buf.area.height)
+        .map(|row| {
+            (0..console_buf.area.width)
+                .map(|col| console_buf[(col, row)].symbol().to_owned())
+                .collect::<String>()
+        })
+        .collect();
+    let console_text = console_lines.join("\n");
+    assert!(console_lines[0].contains("Phone │ Android 16 │ Linux 6.6"));
+    assert_eq!(console_buf[(0, 0)].bg, Color::Reset);
+    assert!(console_text.contains("[|]") || console_text.contains("[√]"));
+    assert!(!console_text.contains('∑'));
+
+    cfg.display.style = DisplayStyle::Kmscon;
+    let kmscon_glyphs = super::glyphs_for(cfg.display.style, true);
+    let kmscon_buf =
+        super::render_frame_buffer(&state, &origin, &cfg, colors, &kmscon_glyphs, now, (72, 24));
+    let kmscon_text: String = (0..kmscon_buf.area.height)
+        .map(|row| {
+            (0..kmscon_buf.area.width)
+                .map(|col| kmscon_buf[(col, row)].symbol().to_owned())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(kmscon_buf[(0, 0)].bg, Color::Reset);
+    assert!(!kmscon_text.contains("[|]"));
+    assert!(kmscon_text.contains('∑'));
+}
+
+#[test]
+fn matches_running_zygote_by_exe_and_dual_zygote_argv0() {
+    use std::path::Path;
+
+    use super::is_matching_running_zygote;
+
+    let exe64 = Path::new("/system/bin/app_process64");
+    let exe32 = Path::new("/system/bin/app_process32");
+    let exe64_del = Path::new("/system/bin/app_process64 (deleted)");
+
+    assert!(is_matching_running_zygote(Some(exe64), &["zygote64"], true));
+    assert!(!is_matching_running_zygote(
+        Some(exe64),
+        &["zygote64"],
+        false
+    ));
+    assert!(is_matching_running_zygote(Some(exe64), &["zygote"], true));
+    assert!(!is_matching_running_zygote(Some(exe64), &["zygote"], false));
+    assert!(is_matching_running_zygote(
+        Some(exe64_del),
+        &["zygote"],
+        true
+    ));
+
+    assert!(!is_matching_running_zygote(Some(exe32), &["zygote"], true));
+    assert!(is_matching_running_zygote(Some(exe32), &["zygote"], false));
+
+    // Fallback when /proc/<pid>/exe cannot be read:
+    // bare "zygote" must NOT match 64-bit, only 32-bit.
+    assert!(!is_matching_running_zygote(None, &["zygote"], true));
+    assert!(is_matching_running_zygote(None, &["zygote"], false));
+    assert!(is_matching_running_zygote(None, &["zygote64"], true));
+    assert!(!is_matching_running_zygote(None, &["zygote64"], false));
+    assert!(!is_matching_running_zygote(None, &["zygote32"], true));
+    assert!(is_matching_running_zygote(None, &["zygote32"], false));
+
+    // Non-zygote process must never match.
+    assert!(!is_matching_running_zygote(
+        Some(exe64),
+        &["com.android.systemui"],
+        true
+    ));
+}
+
+#[test]
+fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
+    use std::{
+        io::Cursor,
+        sync::{atomic::AtomicBool, mpsc},
+        time::Duration,
+    };
+
+    use bootvine_android::boot_events::AndroidEvent;
+
+    use super::read_logcat_stream;
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"12.000 1000 100 100 I VendorTag: garbage \xff\xfe\xfd bytes\n");
+    payload
+        .extend_from_slice(b"13.250 1000 1234 1234 I SystemServiceManager: Starting phase 500\n");
+
+    let (tx, rx) = mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let mut reader = Cursor::new(payload);
+    let keep_going = read_logcat_stream(&mut reader, &tx, true, &stop);
+    assert!(keep_going);
+
+    let events: Vec<AndroidEvent> = rx.try_iter().collect();
+    assert_eq!(
+        events,
+        vec![AndroidEvent::BootPhase {
+            at: Duration::from_millis(13_250),
+            phase: 500,
+        }]
+    );
+}
+
+#[test]
+fn persists_live_report_only_when_boot_completed() {
+    use bootvine_screen::boot_model::BootProgress;
+
+    use super::should_persist_live_report;
+
+    assert!(!should_persist_live_report(BootProgress::InProgress, false));
+    assert!(should_persist_live_report(BootProgress::InProgress, true));
+    assert!(should_persist_live_report(BootProgress::Finished, false));
+    assert!(should_persist_live_report(BootProgress::Finished, true));
+}
+
+#[test]
+fn surface_handshake_enforces_timeout_and_skips_noise_lines() {
+    use std::{
+        io::ErrorKind,
+        path::Path,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    use super::{SurfaceHostProcess, await_surface_handshake, spawn_surface_stdout_reader};
+
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+
+    // Silent child must time out and be killed/reaped.
+    let mut slow_child = Command::new("/bin/sh")
+        .args(["-c", "sleep 5"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn sleep");
+    let slow_stdout = slow_child.stdout.take().expect("stdout");
+    let slow_stdin = slow_child.stdin.take();
+    let mut slow_proc = SurfaceHostProcess {
+        child: slow_child,
+        stdin: slow_stdin,
+        fade_out_ms: 0,
+        exited: false,
+    };
+    let slow_rx = spawn_surface_stdout_reader(slow_stdout);
+    let err = await_surface_handshake(&mut slow_proc, &slow_rx, Duration::from_millis(80), false)
+        .expect_err("silent child should time out");
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert!(slow_proc.exited);
+
+    // Child emitting invalid UTF-8 noise before GRID handshake should succeed.
+    let mut noisy_child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf 'noise \\377\\376\\nGRID 72 44 1\\n'; cat >/dev/null",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn noisy handshake");
+    let noisy_stdout = noisy_child.stdout.take().expect("stdout");
+    let noisy_stdin = noisy_child.stdin.take();
+    let mut noisy_proc = SurfaceHostProcess {
+        child: noisy_child,
+        stdin: noisy_stdin,
+        fade_out_ms: 0,
+        exited: false,
+    };
+    let noisy_rx = spawn_surface_stdout_reader(noisy_stdout);
+    let grid = await_surface_handshake(&mut noisy_proc, &noisy_rx, Duration::from_secs(2), false)
+        .expect("handshake should succeed after non-UTF-8 noise");
+    assert_eq!(grid, (72, 44, true));
+    noisy_proc.close_gracefully();
+    assert!(noisy_proc.exited);
+}
+
+#[test]
+fn build_synth_options_allows_clearing_ignored_failures() {
+    use bootvine_android::android_config::FullAndroidConfig;
+
+    use super::build_synth_options;
+
+    let default_opts = build_synth_options(&FullAndroidConfig::default());
+    assert!(default_opts.ignored_failures.contains("wifisar"));
+    assert!(default_opts.ignored_failures.contains("catSuspendMode"));
+    assert!(default_opts.ignored_failures.contains("dump_mem_info"));
+
+    let cleared_cfg = FullAndroidConfig::parse_toml_str("[android]\nignored-failures = []\n");
+    let cleared_opts = build_synth_options(&cleared_cfg);
+    assert!(cleared_opts.ignored_failures.is_empty());
+}
+
+#[test]
+fn bulk_getprop_parsers_and_incremental_vendor_probe_cursor_work() {
+    use std::{env, fs, io::Write as _, process::id as current_pid};
+
+    use bootvine_android::boot_events::parse_phoenix_line;
+
+    use super::{
+        VendorProbeCursor, is_bootanim_started_or_finished_in_props,
+        is_sys_boot_completed_in_props, is_zygote_running_in_props, poll_incremental_file,
+    };
+
+    let props = "\
+[init.svc.zygote]: [running]
+[init.svc.bootanim]: [stopped]
+[dev.bootcomplete]: [1]
+[service.bootanim.exit]: [1]
+";
+    assert!(is_zygote_running_in_props(props));
+    assert!(is_bootanim_started_or_finished_in_props(props));
+    assert!(is_sys_boot_completed_in_props(props));
+    assert!(!is_sys_boot_completed_in_props(
+        "[sys.boot_completed]: [0]\n"
+    ));
+
+    let base = env::temp_dir().join(format!("bootvine-probe-cursor-{}", current_pid()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+
+    let mut missing_cursor = VendorProbeCursor::default();
+    assert!(
+        poll_incremental_file(
+            &base.join("nonexistent"),
+            &mut missing_cursor,
+            parse_phoenix_line
+        )
+        .is_empty()
+    );
+    assert!(missing_cursor.missing);
+
+    let probe_file = base.join("phoenix");
+    fs::write(
+        &probe_file,
+        b"bad \xff\xfe prefix\n1200.000000 : 1-init : STAGE_ANDROID_SYSTEMSERVER_INIT_START\n",
+    )
+    .expect("write initial phoenix");
+    let mut cursor = VendorProbeCursor::default();
+    let first = poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line);
+    assert_eq!(first.len(), 1);
+    assert!(cursor.byte_offset > 0);
+
+    // Unchanged file yields zero events without re-parsing.
+    assert!(poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line).is_empty());
+
+    // Appended line yields only the new event.
+    let mut handle = fs::OpenOptions::new()
+        .append(true)
+        .open(&probe_file)
+        .expect("open append");
+    handle
+        .write_all(b"2400.000000 : 1-init : STAGE_ANDROID_PMS_SCAN_START\n")
+        .expect("append second line");
+    let second = poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line);
+    assert_eq!(second.len(), 1);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn offline_root_prefix_preserves_slow_boot_lenient_logs_and_basic_stage_two() {
+    use std::{env, fs, process::id as current_pid, time::Duration};
+
+    use bootvine_android::android_config::FullAndroidConfig;
+
+    use super::{build_reconstructed_report_json, collect_recorded_boot_events};
+
+    let root = env::temp_dir().join(format!("bootvine-offline-root-{}", current_pid()));
+    let _ = fs::remove_dir_all(&root);
+    let ksu_log = root.join("data/adb/ksu/log");
+    fs::create_dir_all(&ksu_log).expect("create offline fixture dir");
+    fs::write(
+        ksu_log.join("dmesg.log"),
+        b"<6>[    1.000000] bad \xff\xfe bytes\n<6>[   55.000000] init: starting service 'surfaceflinger'...\n",
+    )
+    .expect("write lenient dmesg");
+
+    let cfg = FullAndroidConfig::parse_toml_str("[android]\nmax-live-seconds = 120\n");
+    let (origin, events, max_ts) = collect_recorded_boot_events(&root, &cfg);
+    // Must not leak host kernel release or host props when files are missing.
+    assert_eq!(origin.kernel, "Linux");
+    assert!(max_ts >= Duration::from_secs(55));
+    assert!(
+        events
+            .iter()
+            .any(|ev| ev.timestamp() == Some(Duration::from_secs(55)))
+    );
+
+    let basic_cfg = FullAndroidConfig::parse_toml_str("[android]\nedition-mode = \"basic\"\n");
+    let report_json = build_reconstructed_report_json(&root, &basic_cfg);
+    assert!(report_json.contains("\"boot_id\": \"unknown\""));
+    assert!(report_json.contains("basic-framework-services.service"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn skips_unchanged_diff_packets_until_keepalive_interval() {
+    use std::time::Duration;
+
+    use bootvine_android::frame_protocol::FRAME_MAGIC;
+
+    use super::should_send_frame_packet;
+
+    let mut unchanged_diff = Vec::with_capacity(13);
+    unchanged_diff.extend_from_slice(&FRAME_MAGIC);
+    unchanged_diff.extend_from_slice(&68u16.to_be_bytes());
+    unchanged_diff.extend_from_slice(&40u16.to_be_bytes());
+    unchanged_diff.push(0); // full_clear = false
+    unchanged_diff.extend_from_slice(&0u32.to_be_bytes()); // dirty_count = 0
+
+    assert!(should_send_frame_packet(
+        false,
+        &unchanged_diff,
+        Duration::from_millis(16),
+        None
+    ));
+    assert!(!should_send_frame_packet(
+        true,
+        &unchanged_diff,
+        Duration::from_millis(120),
+        Some(Duration::from_millis(100))
+    ));
+    assert!(should_send_frame_packet(
+        true,
+        &unchanged_diff,
+        Duration::from_millis(400),
+        Some(Duration::from_millis(100))
+    ));
+
+    let mut dirty_pkt = unchanged_diff.clone();
+    dirty_pkt.push(0); // > 13 bytes
+    assert!(should_send_frame_packet(
+        true,
+        &dirty_pkt,
+        Duration::from_millis(116),
+        Some(Duration::from_millis(100))
+    ));
+}
+
+#[test]
+fn wait_for_display_manager_holds_until_bootanim_exits_or_timeout() {
+    use std::time::Duration;
+
+    use super::{is_bootanim_exited_in_props, should_exit_after_boot_finished};
+
+    let keep_final = Duration::from_secs(2);
+    let wait_dm = Duration::from_secs(5);
+
+    // Must always hold at least keep_final_frame_for even if bootanim already exited.
+    assert!(!should_exit_after_boot_finished(
+        Duration::from_millis(1500),
+        keep_final,
+        wait_dm,
+        true
+    ));
+    // Once bootanim exited and keep_final_frame_for elapsed, exit immediately.
+    assert!(should_exit_after_boot_finished(
+        Duration::from_secs(2),
+        keep_final,
+        wait_dm,
+        true
+    ));
+    // If bootanim is still running, keep holding past keep_final_frame_for...
+    assert!(!should_exit_after_boot_finished(
+        Duration::from_secs(3),
+        keep_final,
+        wait_dm,
+        false
+    ));
+    // ...until wait_for_display_manager expires.
+    assert!(should_exit_after_boot_finished(
+        Duration::from_secs(5),
+        keep_final,
+        wait_dm,
+        false
+    ));
+
+    assert!(is_bootanim_exited_in_props(
+        "[init.svc.bootanim]: [stopped]\n"
+    ));
+    assert!(is_bootanim_exited_in_props(
+        "[service.bootanim.exit]: [1]\n"
+    ));
+    assert!(!is_bootanim_exited_in_props(
+        "[init.svc.bootanim]: [running]\n"
+    ));
+}
+
+#[test]
+fn deadline_frame_pacing_and_cached_render_buffers_work() {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        android_config::FullAndroidConfig, android_vocabulary::android_vocabulary,
+        frame_protocol::decode_frame_packet, synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::{
+        BootState, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    };
+
+    use super::{CachedRenderState, advance_frame_deadline};
+
+    let interval = Duration::from_millis(16);
+    let (sleep_on_time, next_on_time) = advance_frame_deadline(
+        Duration::from_millis(116),
+        Duration::from_millis(104),
+        interval,
+    );
+    assert_eq!(sleep_on_time, Duration::from_millis(12));
+    assert_eq!(next_on_time, Duration::from_millis(132));
+
+    let (sleep_overrun, next_overrun) = advance_frame_deadline(
+        Duration::from_millis(116),
+        Duration::from_millis(140),
+        interval,
+    );
+    assert_eq!(sleep_overrun, Duration::ZERO);
+    assert_eq!(next_overrun, Duration::from_millis(156));
+
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    let origin = BootOrigin {
+        host: "Phone (ModelX)".to_owned(),
+        system: OriginDetail::Known("Android 16".to_owned()),
+        generation: OriginDetail::Unknown,
+        kernel: "Linux 6.6".to_owned(),
+    };
+    let cfg = FullAndroidConfig::default();
+    let colors = cfg.resolved_colors();
+    let mut cache = CachedRenderState::new(&origin, cfg.display.style, 68, 24, true);
+
+    let first_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
+    let first_decoded = decode_frame_packet(&first_pkt).expect("valid first frame");
+    assert!(first_decoded.full_clear);
+    cache.commit_sent();
+
+    // Identical frame at same timestamp produces 0 dirty cells using swapped pre-allocated buffers.
+    let second_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
+    let second_decoded = decode_frame_packet(&second_pkt).expect("valid diff frame");
+    assert!(!second_decoded.full_clear);
+    assert!(second_decoded.cells.is_empty());
+
+    cache.reset_diff();
+    let third_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
+    assert!(
+        decode_frame_packet(&third_pkt)
+            .expect("valid reset frame")
+            .full_clear
+    );
+}
+
+#[test]
+fn build_surface_host_command_removes_ld_preload_when_sanitized_empty() {
+    use std::{ffi::OsStr, path::Path};
+
+    use bootvine_android::android_config::FullAndroidConfig;
+
+    use super::{ZygoteRuntimeEnv, build_surface_host_command};
+
+    let cfg = FullAndroidConfig::default();
+    let empty_env = ZygoteRuntimeEnv {
+        ld_preload: None,
+        ld_library_path: None,
+        fallback_vars: Vec::new(),
+    };
+    let cmd_cleared = build_surface_host_command(Path::new("/tmp/mod"), &cfg, &empty_env);
+    let cleared_preload = cmd_cleared
+        .get_envs()
+        .find(|(k, _)| *k == OsStr::new("LD_PRELOAD"));
+    assert_eq!(cleared_preload, Some((OsStr::new("LD_PRELOAD"), None)));
+
+    let set_env = ZygoteRuntimeEnv {
+        ld_preload: Some("/system/lib64/libtest.so".to_owned()),
+        ld_library_path: None,
+        fallback_vars: Vec::new(),
+    };
+    let cmd_set = build_surface_host_command(Path::new("/tmp/mod"), &cfg, &set_env);
+    let set_preload = cmd_set
+        .get_envs()
+        .find(|(k, _)| *k == OsStr::new("LD_PRELOAD"));
+    assert_eq!(
+        set_preload,
+        Some((
+            OsStr::new("LD_PRELOAD"),
+            Some(OsStr::new("/system/lib64/libtest.so"))
+        ))
+    );
+}
+
+#[test]
+fn append_recorded_logcat_filters_events_beyond_max_window() {
+    use std::{env, fs, process::id as current_pid, time::Duration};
+
+    use bootvine_android::android_config::FullAndroidConfig;
+
+    use super::collect_recorded_boot_events;
+
+    let root = env::temp_dir().join(format!("bootvine-logcat-window-{}", current_pid()));
+    let _ = fs::remove_dir_all(&root);
+    let ksu_log = root.join("data/adb/ksu/log");
+    fs::create_dir_all(&ksu_log).expect("create logcat fixture dir");
+    fs::write(
+        ksu_log.join("logcat.log"),
+        "\
+01-01 00:00:10.000  1000  1000 I boot_progress_start: 10000
+01-01 00:00:15.000  1000  1000 I boot_progress_system_run: 15000
+01-01 00:01:40.000  1000  1000 I boot_progress_ams_ready: 100000
+",
+    )
+    .expect("write logcat fixture");
+
+    let cfg = FullAndroidConfig::parse_toml_str("[android]\nmax-live-seconds = 30\n");
+    let (_origin, events, max_ts) = collect_recorded_boot_events(&root, &cfg);
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| ev.timestamp() == Some(Duration::from_secs(15))),
+        "in-window logcat events must be preserved"
+    );
+    assert!(
+        events.iter().all(|ev| ev
+            .timestamp()
+            .is_none_or(|ts| ts <= Duration::from_secs(30))),
+        "all logcat events must be bounded by max_live_seconds"
+    );
+    assert!(max_ts <= Duration::from_secs(30));
+}
+
+#[test]
+fn single_instance_guard_enforces_flock_and_cleans_only_own_pid() {
+    use std::{env, fs, process::id as current_pid};
+
+    use super::SingleInstanceGuard;
+
+    let dir = env::temp_dir().join(format!("bootvine-flock-test-{}", current_pid()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create lock dir");
+    let lock_path = dir.join(".bootvine.flock");
+    let pid_path = dir.join("bootvine.pid");
+
+    {
+        let guard = SingleInstanceGuard::try_acquire(&lock_path, &pid_path).expect("acquire lock");
+        assert!(
+            SingleInstanceGuard::try_acquire(&lock_path, &pid_path).is_none(),
+            "second non-blocking flock acquire must fail while held"
+        );
+        fs::write(&pid_path, format!("{}\n", current_pid())).expect("write own pid");
+        drop(guard);
+    }
+    assert!(
+        !pid_path.exists(),
+        "dropping guard must remove pid file matching own pid"
+    );
+
+    {
+        let guard =
+            SingleInstanceGuard::try_acquire(&lock_path, &pid_path).expect("reacquire lock");
+        fs::write(&pid_path, "999999\n").expect("write foreign pid");
+        drop(guard);
+    }
+    assert!(
+        pid_path.exists(),
+        "dropping guard must not remove pid file owned by another pid"
+    );
+
+    let missing_dir_lock = dir.join("missing-parent/.bootvine.flock");
+    let fallback_guard = SingleInstanceGuard::try_acquire(&missing_dir_lock, &pid_path)
+        .expect("unwritable lock directory should gracefully proceed without flock");
+    let second_fallback = SingleInstanceGuard::try_acquire(&missing_dir_lock, &pid_path)
+        .expect("unwritable lock directory does not contend on flock");
+    drop(second_fallback);
+    drop(fallback_guard);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_loop_renders_finished_frame_before_zero_hold_exit_and_caps_preview() {
+    use std::time::Duration;
+
+    use bootvine_android::android_config::FullAndroidConfig;
+    use bootvine_screen::boot_model::BootProgress;
+
+    use super::{preview_wall_clock_limit, should_exit_live_loop_after_render};
+
+    assert!(
+        !should_exit_live_loop_after_render(
+            BootProgress::Finished,
+            false,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            true,
+        ),
+        "must not exit before at least one Finished frame is rendered"
+    );
+    assert!(
+        should_exit_live_loop_after_render(
+            BootProgress::Finished,
+            true,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            true,
+        ),
+        "must exit immediately after rendering Finished frame when keep_final_frame_for is 0ms"
+    );
+
+    let max_cfg = FullAndroidConfig::parse_toml_str(
+        "[android]\nmax-live-seconds = 300\n[timing]\nkeep-final-frame-for = \"60s\"\n",
+    );
+    assert_eq!(preview_wall_clock_limit(&max_cfg), Duration::from_secs(180));
+
+    let short_cfg = FullAndroidConfig::parse_toml_str(
+        "[android]\nmax-live-seconds = 40\n[timing]\nkeep-final-frame-for = \"5s\"\n",
+    );
+    assert_eq!(
+        preview_wall_clock_limit(&short_cfg),
+        Duration::from_secs(75)
+    );
+}
+
+#[test]
+fn wait_for_surfaceflinger_distinguishes_ready_boot_completed_and_timeout() {
+    use std::{cell::Cell, time::Duration};
+
+    use super::{SurfaceWait, wait_for_surfaceflinger_ready_with};
+
+    let boot_done = wait_for_surfaceflinger_ready_with(
+        Duration::from_secs(10),
+        || Duration::from_secs(1),
+        || "[sys.boot_completed]: [1]\n".to_owned(),
+        || false,
+        || false,
+        |_| {},
+    );
+    assert_eq!(boot_done, SurfaceWait::BootCompleted);
+
+    let ready = wait_for_surfaceflinger_ready_with(
+        Duration::from_secs(10),
+        || Duration::from_secs(1),
+        || "[init.svc.surfaceflinger]: [running]\n[init.svc.bootanim]: [running]\n".to_owned(),
+        || true,
+        || true,
+        |_| {},
+    );
+    assert_eq!(ready, SurfaceWait::Ready);
+
+    let clock = Cell::new(Duration::from_secs(0));
+    let timed_out = wait_for_surfaceflinger_ready_with(
+        Duration::from_secs(2),
+        || clock.get(),
+        || "[sys.boot_completed]: [0]\n".to_owned(),
+        || false,
+        || false,
+        |d| clock.set(clock.get().checked_add(d).unwrap_or(Duration::MAX)),
+    );
+    assert_eq!(timed_out, SurfaceWait::TimedOut);
+}
+
+#[test]
+fn read_recorded_log_text_ignores_empty_files_only_on_live_root() {
+    use std::{env, fs, process::id as current_pid};
+
+    use super::read_recorded_log_text;
+
+    let path = env::temp_dir().join(format!("bootvine-empty-log-{}.log", current_pid()));
+    fs::write(&path, b"   \n").expect("write empty log");
+
+    assert_eq!(read_recorded_log_text(&path, true), None);
+    assert_eq!(
+        read_recorded_log_text(&path, false),
+        Some("   \n".to_owned())
+    );
+
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn surface_host_command_forwards_orientation_and_dump_text_adapts_landscape() {
+    use std::path::Path;
+
+    use bootvine_android::android_config::{DisplayOrientation, FullAndroidConfig};
+
+    use super::{ZygoteRuntimeEnv, build_surface_host_command, resolve_dump_text_dimensions};
+
+    let cfg =
+        FullAndroidConfig::parse_toml_str("[display]\norientation = \"landscape\"\ncolumns = 68\n");
+    assert_eq!(cfg.display.orientation, DisplayOrientation::Landscape);
+
+    let cmd = build_surface_host_command(
+        Path::new("/data/adb/modules/bootvine"),
+        &cfg,
+        &ZygoteRuntimeEnv::default(),
+    );
+    let args: Vec<&str> = cmd
+        .get_args()
+        .map(|a| a.to_str().expect("utf-8 arg"))
+        .collect();
+    let orient_pos = args
+        .iter()
+        .position(|&a| a == "--orientation")
+        .expect("--orientation flag must be passed to SurfaceHost");
+    assert_eq!(args.get(orient_pos + 1).copied(), Some("landscape"));
+
+    assert_eq!(resolve_dump_text_dimensions(&cfg.display), (106, 34));
+    let portrait_cfg =
+        FullAndroidConfig::parse_toml_str("[display]\norientation = \"portrait\"\ncolumns = 68\n");
+    assert_eq!(
+        resolve_dump_text_dimensions(&portrait_cfg.display),
+        (68, 40)
+    );
+}
