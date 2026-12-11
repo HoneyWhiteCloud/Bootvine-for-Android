@@ -15,9 +15,10 @@ use std::{
 use bootvine_android::{
     android_config::{FullAndroidConfig, decode_utf8_lenient},
     boot_events::{
-        AndroidEvent, parse_boot_kpi_line, parse_bootprof_line, parse_kmsg_or_dmesg_line,
-        parse_monotonic_logcat_line, parse_phoenix_line,
+        AndroidEvent, MonotonicLogcatRebaser, parse_boot_kpi_line, parse_bootprof_line,
+        parse_kmsg_or_dmesg_line, parse_phoenix_line,
     },
+    monotonic_clock::monotonic_now,
 };
 use rustix::{
     fd::OwnedFd,
@@ -168,13 +169,15 @@ fn spawn_live_kmsg_watcher(
     })
 }
 
-pub(super) fn read_logcat_stream<R: BufRead>(
+pub(super) fn read_logcat_stream_with_clock<R: BufRead>(
     reader: &mut R,
     sender: &Sender<AndroidEvent>,
     allow_vendor_probe: bool,
     stop: &AtomicBool,
+    mut now_fn: impl FnMut() -> Duration,
 ) -> bool {
     let mut raw_line = Vec::new();
+    let mut rebaser = MonotonicLogcatRebaser::new();
     while !stop.load(AtomicOrdering::Acquire) {
         raw_line.clear();
         match reader.read_until(b'\n', &mut raw_line) {
@@ -182,7 +185,7 @@ pub(super) fn read_logcat_stream<R: BufRead>(
             Ok(_) => {
                 let decoded = decode_utf8_lenient(&raw_line);
                 let line = decoded.trim_end_matches(['\r', '\n']);
-                if let Some(event) = parse_monotonic_logcat_line(line) {
+                if let Some(event) = rebaser.parse_live_line_with(line, &mut now_fn) {
                     if !allow_vendor_probe && matches!(event, AndroidEvent::VendorProbe { .. }) {
                         continue;
                     }
@@ -274,7 +277,13 @@ fn spawn_live_logcat_watcher(
             }
             let keep_going = if let Some(out) = stdout {
                 let mut reader = BufReader::new(out);
-                read_logcat_stream(&mut reader, &sender, allow_vendor_probe, &thread_stop)
+                read_logcat_stream_with_clock(
+                    &mut reader,
+                    &sender,
+                    allow_vendor_probe,
+                    &thread_stop,
+                    monotonic_now,
+                )
             } else {
                 true
             };

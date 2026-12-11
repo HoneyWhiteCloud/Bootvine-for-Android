@@ -219,7 +219,7 @@ fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
 
     use bootvine_android::boot_events::AndroidEvent;
 
-    use super::read_logcat_stream;
+    use super::read_logcat_stream_with_clock;
 
     let mut payload = Vec::new();
     payload.extend_from_slice(b"12.000 1000 100 100 I VendorTag: garbage \xff\xfe\xfd bytes\n");
@@ -229,7 +229,8 @@ fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
     let (tx, rx) = mpsc::channel();
     let stop = AtomicBool::new(false);
     let mut reader = Cursor::new(payload);
-    let keep_going = read_logcat_stream(&mut reader, &tx, true, &stop);
+    let keep_going =
+        read_logcat_stream_with_clock(&mut reader, &tx, true, &stop, || Duration::from_secs(20));
     assert!(keep_going);
 
     let events: Vec<AndroidEvent> = rx.try_iter().collect();
@@ -240,6 +241,85 @@ fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
             phase: 500,
         }]
     );
+}
+
+#[test]
+fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
+    use std::{
+        io::Cursor,
+        sync::{atomic::AtomicBool, mpsc},
+        time::Duration,
+    };
+
+    use bootvine_android::{boot_report::CaptureMode, synthesizer::AndroidBootSynthesizer};
+    use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
+
+    use super::read_logcat_stream_with_clock;
+
+    // Simulates OnePlus 13 (CPH2653) cold boot where time_daemon steps CLOCK_REALTIME
+    // mid-boot after logcat -v monotonic already cached its initial conversion offset.
+    let stream = "\
+     5.964  1000  1985  1985 I boot_progress_preload_start: 5964
+     6.873  1000  1985  1985 I boot_progress_preload_end: 6873
+1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices
+1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig
+1793960237.417  1000  3657  3657 D SystemServerTiming: StartPackageManagerService
+1793960237.536  1000  3657  3657 I boot_progress_pms_system_scan_start: 10036
+1793960238.704  1000  3657  3657 I boot_progress_pms_scan_end: 11204
+1793960238.975  1000  3657  3657 V SystemServerTiming: StartPackageManagerService took to complete: 1558ms
+1793960241.870  1000  3657  3657 I boot_progress_ams_ready: 14370
+1793960245.073  1000  3657  3657 I sf_stop_bootanim: 17573
+";
+    let mut clock_ticks = [
+        Duration::from_millis(9_440),
+        Duration::from_millis(9_444),
+        Duration::from_millis(9_919),
+        Duration::from_millis(11_477),
+    ]
+    .into_iter();
+    let (tx, rx) = mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let mut reader = Cursor::new(stream.as_bytes());
+    let keep_going = read_logcat_stream_with_clock(&mut reader, &tx, true, &stop, || {
+        clock_ticks.next().unwrap_or(Duration::from_secs(15))
+    });
+    assert!(keep_going);
+
+    let mut synth = AndroidBootSynthesizer::new();
+    let _ = synth.opening_changes();
+    for event in rx.try_iter() {
+        let _ = synth.ingest(event);
+    }
+
+    let origin = BootOrigin {
+        host: "OnePlus 13 (CPH2653)".to_owned(),
+        system: OriginDetail::Known("ColorOS 16".to_owned()),
+        generation: OriginDetail::Unknown,
+        kernel: "Linux 6.6".to_owned(),
+    };
+    let report = synth.build_report(
+        &origin,
+        CaptureMode::LiveTmpfs,
+        "boot-clock-jump".to_owned(),
+        Duration::from_millis(250),
+    );
+    assert_eq!(report.total_ms, 17_573);
+    assert_eq!(report.stage1_ms, 9_440);
+    assert_eq!(report.stage2_ms, 17_573 - 9_440);
+    let switch_root = report
+        .milestones
+        .iter()
+        .find(|ms| ms.id == "switch_root")
+        .expect("switch_root milestone present");
+    assert_eq!(switch_root.at_ms, 9_440);
+    let pms = report
+        .nodes
+        .iter()
+        .find(|node| node.unit == "timing-StartPackageManagerService.service")
+        .expect("rebased PMS timing node present");
+    assert_eq!(pms.started_ms, 9_919);
+    assert_eq!(pms.finished_ms, 11_477);
+    assert_eq!(pms.duration_ms, 1_558);
 }
 
 #[test]

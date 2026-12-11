@@ -65,6 +65,25 @@ impl AndroidBootSynthesizer {
         }
     }
 
+    fn resolve_stage_durations(&self, total_ms: u64, nodes: &[NodeEntry]) -> (u64, u64, bool) {
+        let raw_stage1_ms = self.stage_one_end.map_or(total_ms, duration_to_ms);
+        let (stage1_ms, clamped) = if raw_stage1_ms <= total_ms {
+            (raw_stage1_ms, false)
+        } else {
+            let fallback = nodes
+                .iter()
+                .filter(|node| node.stage == StageId::Stage1 && node.finished_ms <= total_ms)
+                .map(|node| node.finished_ms)
+                .max()
+                .unwrap_or(total_ms);
+            (fallback, true)
+        };
+        let stage2_ms = total_ms
+            .checked_sub(stage1_ms)
+            .expect("stage1_ms is bounded by total_ms");
+        (stage1_ms, stage2_ms, clamped)
+    }
+
     #[must_use]
     pub fn build_report(
         &self,
@@ -77,13 +96,6 @@ impl AndroidBootSynthesizer {
             .boot_end
             .unwrap_or_else(|| Duration::from_millis(self.fallback_total_ms()));
         let total_ms = duration_to_ms(total_dur);
-        let stage1_ms = self.stage_one_end.map_or(total_ms, duration_to_ms);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "stage2 duration clamps to zero if stage1 end exceeds total"
-        )]
-        let stage2_ms = total_ms.saturating_sub(stage1_ms);
-
         let mut nodes = self.telemetry_nodes.clone();
         self.push_open_report_nodes(total_ms, &mut nodes);
         nodes.sort_by(|left, right| {
@@ -93,7 +105,14 @@ impl AndroidBootSynthesizer {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
 
+        let (stage1_ms, stage2_ms, stage1_clamped) = self.resolve_stage_durations(total_ms, &nodes);
+
         let mut milestones = self.telemetry_milestones.clone();
+        if stage1_clamped
+            && let Some(switch_root) = milestones.iter_mut().find(|ms| ms.id == "switch_root")
+        {
+            switch_root.at_ms = stage1_ms;
+        }
         milestones.sort_by(|left, right| {
             left.at_ms
                 .cmp(&right.at_ms)

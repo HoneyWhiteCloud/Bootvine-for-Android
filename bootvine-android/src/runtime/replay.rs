@@ -13,7 +13,7 @@ use bootvine_android::{
     android_vocabulary::android_vocabulary,
     boot_events::{
         AndroidEvent, extract_boot_origin_with_options, parse_boot_kpi_line, parse_bootprof_line,
-        parse_boottime_properties, parse_kmsg_or_dmesg_line, parse_monotonic_logcat_line,
+        parse_boottime_properties, parse_kmsg_or_dmesg_line, parse_monotonic_logcat_lines,
         parse_phoenix_line, parse_wallclock_logcat_lines, supplement_props_from_partitions,
     },
     boot_report::{CaptureMode, TimeSource, format_snapshot_json},
@@ -112,13 +112,10 @@ fn append_recorded_logcat(
             "/system/bin/logcat",
             &["-d", "-v", "monotonic", "-v", "uid", "-b", buffers],
         );
-        for line in live_dump.lines() {
-            if let Some(ev) = parse_monotonic_logcat_line(line)
-                && ev.timestamp().is_some_and(|ts| ts <= max_window)
-            {
-                timed_events.push(ev);
-            }
-        }
+        let parsed = parse_monotonic_logcat_lines(&live_dump, system_server_anchor, max_window);
+        timed_events.extend(parsed.into_iter().filter(|ev| {
+            sources.enable_vendor_probe || !matches!(ev, AndroidEvent::VendorProbe { .. })
+        }));
     }
 }
 

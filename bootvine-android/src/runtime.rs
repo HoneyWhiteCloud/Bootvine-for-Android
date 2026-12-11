@@ -49,7 +49,10 @@ use self::{
         is_matching_running_zygote, parse_grid_handshake, parse_init_environ_exports,
         parse_zygote_rc_setenv, sanitize_preload_entries, spawn_surface_stdout_reader,
     },
-    watchers::{SingleInstanceGuard, VendorProbeCursor, poll_incremental_file, read_logcat_stream},
+    watchers::{
+        SingleInstanceGuard, VendorProbeCursor, poll_incremental_file,
+        read_logcat_stream_with_clock,
+    },
 };
 
 const LIVE_REPORT_PATH: &str = "/dev/bootvine-report.json";

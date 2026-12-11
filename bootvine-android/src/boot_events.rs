@@ -171,6 +171,36 @@ fn parse_decimal_seconds(raw: &str) -> Option<Duration> {
     Some(Duration::new(secs, nanos))
 }
 
+fn parse_signed_decimal_seconds_nanos(raw: &str) -> Option<i128> {
+    let trimmed = raw.trim();
+    let (negative, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    if unsigned.is_empty() || !unsigned.bytes().next()?.is_ascii_digit() {
+        return None;
+    }
+    let dur = parse_decimal_seconds(unsigned)?;
+    let nanos = i128::try_from(dur.as_nanos()).ok()?;
+    if negative {
+        nanos.checked_neg()
+    } else {
+        Some(nanos)
+    }
+}
+
+fn duration_from_signed_nanos(nanos: i128) -> Option<Duration> {
+    if nanos < 0 {
+        return None;
+    }
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let subsec_nanos = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some(Duration::new(secs, subsec_nanos))
+}
+
 fn parse_decimal_millis(raw: &str) -> Option<Duration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -479,8 +509,7 @@ fn is_relevant_logcat_tag(tag: &str) -> bool {
     ) || tag.starts_with("boot_progress_")
 }
 
-#[must_use]
-pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
+fn split_monotonic_logcat_line(line: &str) -> Option<(i128, u32, &str, &str, &str)> {
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with("---------") {
         return None;
@@ -495,9 +524,23 @@ pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
     let tid_str = tokens.next_back()?;
     let ts_str = tokens.next()?;
     let _pid = tokens.next()?;
-    let at = parse_decimal_seconds(ts_str)?;
+    let raw_ns = parse_signed_decimal_seconds_nanos(ts_str)?;
     let tid: u32 = tid_str.parse().unwrap_or(0);
-    let message = message_raw.trim();
+    Some((raw_ns, tid, level, tag, message_raw.trim()))
+}
+
+#[must_use]
+pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
+    let (raw_ns, tid, level, tag, message) = split_monotonic_logcat_line(line)?;
+    if is_aosp_boot_event_tag(tag)
+        && let Some(ev) = parse_aosp_event_uptime_tag(tag, message)
+    {
+        return Some(ev);
+    }
+    let at = duration_from_signed_nanos(raw_ns)?;
+    if at > Duration::from_millis(AOSP_UPTIME_MAX_MS) {
+        return None;
+    }
     parse_logcat_payload(at, tid, level, tag, message)
 }
 
@@ -506,6 +549,185 @@ const WALLCLOCK_MAX_DELTA_MS: u64 = 60_000;
 const WALLCLOCK_REANCHOR_DRIFT_MS: u64 = 2_000;
 const WALLCLOCK_MAX_BACKWARD_JITTER_MS: u64 = 2_000;
 const AOSP_UPTIME_MAX_MS: u64 = 300_000;
+const MONOTONIC_REANCHOR_DRIFT_NS: u128 = 2_000_000_000;
+const LIVE_FUTURE_DRIFT_NS: i128 = 5_000_000_000;
+const AOSP_UPTIME_MAX_NS: u128 = 300_000_000_000;
+const EPOCH_JUMP_MIN_NS: i128 = 365_i128 * 86_400 * 1_000_000_000;
+
+/// Tracks and rebases `logcat -v monotonic` header timestamps when `CLOCK_REALTIME`
+/// jumps mid-boot after `logcat` initialized `liblog`'s `convertMonotonic` table
+/// (common on Qualcomm platforms where `time_daemon` steps wall time from 1970 RTC).
+#[derive(Clone, Debug, Default)]
+pub struct MonotonicLogcatRebaser {
+    offset_ns: i128,
+    last_aosp_anchor_uptime: Option<Duration>,
+}
+
+impl MonotonicLogcatRebaser {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn parse_live_line(&mut self, line: &str, now: Duration) -> Option<AndroidEvent> {
+        self.parse_live_line_with(line, || now)
+    }
+
+    #[must_use]
+    pub fn parse_live_line_with(
+        &mut self,
+        line: &str,
+        now_fn: impl FnOnce() -> Duration,
+    ) -> Option<AndroidEvent> {
+        let (raw_ns, tid, level, tag, message) = split_monotonic_logcat_line(line)?;
+        if is_aosp_boot_event_tag(tag) {
+            let exact_uptime = parse_aosp_uptime_payload(message)?;
+            if self
+                .last_aosp_anchor_uptime
+                .is_none_or(|prev| exact_uptime >= prev)
+            {
+                self.last_aosp_anchor_uptime = Some(exact_uptime);
+                if let Ok(exact_ns) = i128::try_from(exact_uptime.as_nanos())
+                    && let Some(candidate_ns) = raw_ns.checked_sub(self.offset_ns)
+                    && candidate_ns.abs_diff(exact_ns) > MONOTONIC_REANCHOR_DRIFT_NS
+                    && let Some(new_offset) = raw_ns.checked_sub(exact_ns)
+                {
+                    self.offset_ns = new_offset;
+                }
+            }
+            return map_aosp_boot_event_tag(tag, exact_uptime);
+        }
+
+        let now = now_fn();
+        let now_ns = i128::try_from(now.as_nanos()).ok()?;
+        let max_live_ns = now_ns.checked_add(LIVE_FUTURE_DRIFT_NS)?;
+        let candidate_ns = raw_ns.checked_sub(self.offset_ns);
+        let effective_ns = match candidate_ns {
+            Some(cand) if cand >= 0 && cand <= max_live_ns => cand,
+            _ if self.offset_ns != 0 && raw_ns >= 0 && raw_ns <= max_live_ns => raw_ns,
+            _ => {
+                self.offset_ns = raw_ns.checked_sub(now_ns)?;
+                now_ns
+            }
+        };
+        let at = duration_from_signed_nanos(effective_ns)?;
+        parse_logcat_payload(at, tid, level, tag, message)
+    }
+}
+
+fn nearest_monotonic_anchor(anchors: &[(i128, i128)], raw_ns: i128) -> Option<(i128, i128)> {
+    let mut best: Option<(u128, i128, i128)> = None;
+    for &(anchor_raw_ns, anchor_mono_ns) in anchors {
+        let dist = raw_ns.abs_diff(anchor_raw_ns);
+        if dist > AOSP_UPTIME_MAX_NS {
+            continue;
+        }
+        if best.is_none_or(|(best_dist, _, _)| dist <= best_dist) {
+            best = Some((dist, anchor_raw_ns, anchor_mono_ns));
+        }
+    }
+    best.map(|(_, anchor_raw_ns, anchor_mono_ns)| (anchor_raw_ns, anchor_mono_ns))
+}
+
+#[must_use]
+pub fn parse_monotonic_logcat_lines(
+    text: &str,
+    system_server_anchor: Duration,
+    max_window: Duration,
+) -> Vec<AndroidEvent> {
+    let max_allowed = max_window.min(Duration::from_millis(AOSP_UPTIME_MAX_MS));
+    let Ok(max_allowed_ns) = i128::try_from(max_allowed.as_nanos()) else {
+        return Vec::new();
+    };
+    let Ok(anchor_fallback_ns) = i128::try_from(system_server_anchor.as_nanos()) else {
+        return Vec::new();
+    };
+
+    let mut anchors: Vec<(i128, i128)> = Vec::new();
+    for line in text.lines() {
+        if let Some((raw_ns, _tid, _level, tag, message)) = split_monotonic_logcat_line(line)
+            && is_aosp_boot_event_tag(tag)
+            && let Some(exact_uptime) = parse_aosp_uptime_payload(message)
+            && let Ok(exact_ns) = i128::try_from(exact_uptime.as_nanos())
+        {
+            anchors.push((raw_ns, exact_ns));
+        }
+    }
+    let has_shifted_aosp_anchor = anchors
+        .iter()
+        .any(|&(raw_ns, exact_ns)| raw_ns.abs_diff(exact_ns) > MONOTONIC_REANCHOR_DRIFT_NS);
+
+    let mut seen_unshifted_framework = false;
+    let mut fallback_offset_ns: Option<i128> = None;
+    let mut events = Vec::new();
+
+    for line in text.lines() {
+        let Some((raw_ns, tid, level, tag, message)) = split_monotonic_logcat_line(line) else {
+            continue;
+        };
+        if is_aosp_boot_event_tag(tag) {
+            if let Some(exact_uptime) = parse_aosp_uptime_payload(message)
+                && exact_uptime <= max_allowed
+                && let Some(ev) = map_aosp_boot_event_tag(tag, exact_uptime)
+            {
+                events.push(ev);
+            }
+            continue;
+        }
+
+        let effective_ns = if let Some((anchor_raw_ns, anchor_mono_ns)) =
+            nearest_monotonic_anchor(&anchors, raw_ns)
+        {
+            if anchor_raw_ns.abs_diff(anchor_mono_ns) <= MONOTONIC_REANCHOR_DRIFT_NS {
+                seen_unshifted_framework = true;
+                raw_ns
+            } else {
+                let Some(offset_ns) = anchor_raw_ns.checked_sub(anchor_mono_ns) else {
+                    continue;
+                };
+                let Some(rebased) = raw_ns.checked_sub(offset_ns) else {
+                    continue;
+                };
+                rebased
+            }
+        } else if raw_ns >= 0 && raw_ns <= max_allowed_ns {
+            seen_unshifted_framework = true;
+            raw_ns
+        } else if !has_shifted_aosp_anchor && !seen_unshifted_framework {
+            let offset = if let Some(existing) = fallback_offset_ns {
+                existing
+            } else if !(0..EPOCH_JUMP_MIN_NS).contains(&raw_ns)
+                && (tag == "SystemServerTiming" || tag == "SystemServiceManager")
+            {
+                let Some(new_offset) = raw_ns.checked_sub(anchor_fallback_ns) else {
+                    continue;
+                };
+                fallback_offset_ns = Some(new_offset);
+                new_offset
+            } else {
+                continue;
+            };
+            let Some(rebased) = raw_ns.checked_sub(offset) else {
+                continue;
+            };
+            rebased
+        } else {
+            continue;
+        };
+
+        if effective_ns < 0 || effective_ns > max_allowed_ns {
+            continue;
+        }
+        let Some(at) = duration_from_signed_nanos(effective_ns) else {
+            continue;
+        };
+        if let Some(ev) = parse_logcat_payload(at, tid, level, tag, message) {
+            events.push(ev);
+        }
+    }
+    events
+}
 
 fn wallclock_delta_ms(base_wall: u64, wall_ms: u64) -> Option<u64> {
     if let Some(delta) = wall_ms.checked_sub(base_wall) {
@@ -675,7 +897,7 @@ fn parse_uptime_millis_payload(message: &str, fallback_at: Duration) -> Duration
         .map_or(fallback_at, Duration::from_millis)
 }
 
-fn parse_aosp_event_uptime_tag(tag: &str, message: &str) -> Option<AndroidEvent> {
+fn parse_aosp_uptime_payload(message: &str) -> Option<Duration> {
     let exact_ms = message
         .trim()
         .trim_start_matches('[')
@@ -686,7 +908,11 @@ fn parse_aosp_event_uptime_tag(tag: &str, message: &str) -> Option<AndroidEvent>
     if exact_ms == 0 || exact_ms > AOSP_UPTIME_MAX_MS {
         return None;
     }
-    let at = Duration::from_millis(exact_ms);
+    Some(Duration::from_millis(exact_ms))
+}
+
+fn parse_aosp_event_uptime_tag(tag: &str, message: &str) -> Option<AndroidEvent> {
+    let at = parse_aosp_uptime_payload(message)?;
     map_aosp_boot_event_tag(tag, at)
 }
 
@@ -1721,6 +1947,199 @@ mod tests {
         assert_eq!(
             layered_origin.system,
             OriginDetail::Known("ODM_DISPLAY_1.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn monotonic_logcat_rebaser_recovers_from_qualcomm_clock_jump() {
+        let mut rebaser = MonotonicLogcatRebaser::new();
+
+        // Pre-jump normal event.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "     5.964  1000  1985  1985 I boot_progress_preload_start: 5964",
+                Duration::from_millis(5_970),
+            ),
+            Some(AndroidEvent::VendorProbe {
+                at: Duration::from_millis(5964),
+                milestone: VendorMilestone::ZygotePreloadStart,
+                source: ProbeSource::EventLog,
+            })
+        );
+
+        // Qualcomm time_daemon jumps CLOCK_REALTIME forward by ~56.85 years after logcat started.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices",
+                Duration::from_millis(9_440),
+            ),
+            Some(AndroidEvent::SystemTimingBegin {
+                at: Duration::from_millis(9_440),
+                tag: "InitBeforeStartServices".to_owned(),
+                tid: 3657,
+            })
+        );
+        // Subsequent lines preserve exact millisecond deltas relative to the rebased offset.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig",
+                Duration::from_millis(9_444),
+            ),
+            Some(AndroidEvent::SystemTimingBegin {
+                at: Duration::from_millis(9_444),
+                tag: "ReadingSystemConfig".to_owned(),
+                tid: 3657,
+            })
+        );
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960237.417  1000  3657  3657 D SystemServerTiming: StartPackageManagerService",
+                Duration::from_millis(9_919),
+            ),
+            Some(AndroidEvent::SystemTimingBegin {
+                at: Duration::from_millis(9_919),
+                tag: "StartPackageManagerService".to_owned(),
+                tid: 3657,
+            })
+        );
+        // AOSP boot_progress_* within 2s of current rebased offset keeps offset steady (zero jitter).
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960237.536  1000  3657  3657 I boot_progress_pms_system_scan_start: 10036",
+                Duration::from_millis(10_038),
+            ),
+            Some(AndroidEvent::VendorProbe {
+                at: Duration::from_millis(10_036),
+                milestone: VendorMilestone::PmsSystemScanStart,
+                source: ProbeSource::EventLog,
+            })
+        );
+        // A stale out-of-order pre-jump AOSP event must not clobber the active post-jump offset.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "     6.873  1000  1985  1985 I boot_progress_preload_end: 6873",
+                Duration::from_millis(10_050),
+            ),
+            Some(AndroidEvent::VendorProbe {
+                at: Duration::from_millis(6_873),
+                milestone: VendorMilestone::ZygotePreloadEnd,
+                source: ProbeSource::EventLog,
+            })
+        );
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960238.975  1000  3657  3657 V SystemServerTiming: StartPackageManagerService took to complete: 1558ms",
+                Duration::from_millis(11_477),
+            ),
+            Some(AndroidEvent::SystemTimingComplete {
+                at: Duration::from_millis(11_477),
+                tag: "StartPackageManagerService".to_owned(),
+                took: Duration::from_millis(1_558),
+                tid: 3657,
+            })
+        );
+    }
+
+    #[test]
+    fn monotonic_logcat_handles_backward_shift_and_uncalibrated_single_lines() {
+        // Stateless single-line parser rejects uncalibrated epoch-scale framework lines,
+        // while still extracting exact uptime payloads from AOSP boot_progress_* tags.
+        assert_eq!(
+            parse_monotonic_logcat_line(
+                "1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_monotonic_logcat_line(
+                "-1793960221.536  1000  1985  1985 I boot_progress_preload_start: 5964"
+            ),
+            Some(AndroidEvent::VendorProbe {
+                at: Duration::from_millis(5964),
+                milestone: VendorMilestone::ZygotePreloadStart,
+                source: ProbeSource::EventLog,
+            })
+        );
+
+        let mut rebaser = MonotonicLogcatRebaser::new();
+        // Backward clock jump yielding negative timestamps re-anchors cleanly.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "-3590.250  1000  3657  3657 I SystemServiceManager: Starting phase 500",
+                Duration::from_millis(12_500),
+            ),
+            Some(AndroidEvent::BootPhase {
+                at: Duration::from_millis(12_500),
+                phase: 500,
+            })
+        );
+        assert_eq!(
+            rebaser.parse_live_line(
+                "-3589.500  1000  3657  3657 I SystemServiceManager: Starting phase 600",
+                Duration::from_millis(13_250),
+            ),
+            Some(AndroidEvent::BootPhase {
+                at: Duration::from_millis(13_250),
+                phase: 600,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_monotonic_logcat_lines_rebases_batch_dump_and_drops_post_boot_noise() {
+        let shifted_dump = "\
+-1793960221.536  1000  1985  1985 I boot_progress_preload_start: 5964
+1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices
+1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig
+1793960237.536  1000  3657  3657 I boot_progress_pms_system_scan_start: 10036
+1793960242.703  1000  3657  3657 D SystemServerTiming: UpdateWatchdogTimeout
+1793967436.938  1000  3657  3657 D SystemServerTiming: LateRuntimeTaskTwoHoursLater
+";
+        let events = parse_monotonic_logcat_lines(
+            shifted_dump,
+            Duration::from_millis(9_400),
+            Duration::from_secs(90),
+        );
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0].timestamp(), Some(Duration::from_millis(5_964)));
+        assert_eq!(events[1].timestamp(), Some(Duration::from_millis(9_438)));
+        assert_eq!(events[2].timestamp(), Some(Duration::from_millis(9_442)));
+        assert_eq!(events[3].timestamp(), Some(Duration::from_millis(10_036)));
+        assert_eq!(events[4].timestamp(), Some(Duration::from_millis(15_203)));
+
+        // Without AOSP events buffer, epoch-scale framework lines fall back to system_server_anchor
+        // while post-boot lines hours later are still excluded by max_window.
+        let no_events_dump = "\
+1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices
+1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig
+1793967436.938  1000  3657  3657 D SystemServerTiming: LateRuntimeTaskTwoHoursLater
+";
+        let fallback_events = parse_monotonic_logcat_lines(
+            no_events_dump,
+            Duration::from_millis(9_400),
+            Duration::from_secs(90),
+        );
+        assert_eq!(fallback_events.len(), 2);
+        assert_eq!(
+            fallback_events[0].timestamp(),
+            Some(Duration::from_millis(9_400))
+        );
+        assert_eq!(
+            fallback_events[1].timestamp(),
+            Some(Duration::from_millis(9_404))
+        );
+
+        // Multi-day post-boot runtime logs (3 days uptime, no boot_progress_* anchors)
+        // must not be fabricated into Stage 2 boot events.
+        let day_three_dump =
+            "259200.000  1000  3657  3657 D SystemServerTiming: PostBootRuntimeTask\n";
+        assert!(
+            parse_monotonic_logcat_lines(
+                day_three_dump,
+                Duration::from_millis(9_400),
+                Duration::from_secs(90),
+            )
+            .is_empty()
         );
     }
 }

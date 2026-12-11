@@ -1099,3 +1099,44 @@ fn native_signal_crash_duplicate_system_failures_and_stage_one_report_accounting
         Some("second crash reason")
     );
 }
+
+#[test]
+fn build_report_clamps_anomalous_stage_one_end_exceeding_total_boot_time() {
+    let mut synth = AndroidBootSynthesizer::new();
+    let _ = synth.opening_changes();
+
+    for ev in [
+        AndroidEvent::BoottimeProperty {
+            service: "artd".to_owned(),
+            started_at: Duration::from_millis(7_022),
+        },
+        // Simulate an uncalibrated epoch-scale Stage 2 event injected directly into synthesizer.
+        AndroidEvent::SystemTimingBegin {
+            at: Duration::from_millis(1_793_960_236_938),
+            tag: "ReadingSystemConfig".to_owned(),
+            tid: 3657,
+        },
+        AndroidEvent::BootCompleted {
+            at: Duration::from_millis(17_573),
+            source: TimeSource::EventLog,
+        },
+    ] {
+        let _ = synth.ingest(ev);
+    }
+
+    let report = synth.build_report(
+        &test_origin(),
+        CaptureMode::LiveTmpfs,
+        "boot-clamped-stage1".to_owned(),
+        Duration::from_millis(250),
+    );
+    assert_eq!(report.total_ms, 17_573);
+    assert_eq!(report.stage1_ms, 7_342);
+    assert_eq!(report.stage2_ms, 17_573 - 7_342);
+    let switch_root = report
+        .milestones
+        .iter()
+        .find(|ms| ms.id == "switch_root")
+        .expect("switch_root milestone present");
+    assert_eq!(switch_root.at_ms, 7_342);
+}
