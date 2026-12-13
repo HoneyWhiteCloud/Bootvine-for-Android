@@ -10,7 +10,7 @@ Root 模組（特別是包含 `post-fs-data.sh` 開機早期掛鉤、`action.sh`
 
 - 惡意搬運者只需解壓縮官方 ZIP，於 `customize.sh`、`post-fs-data.sh`、前端 Root 呼叫腳本中附加幾行隱蔽指令，或替換遭竄改的二進位執行檔，再偽裝成「原版轉載 / 最佳化版」重新散佈，即可借用模組的 Root 權限在開機最早階段靜默執行任意惡意程式碼片段（例如竊取隱私資料、植入持久化後門或破壞磁碟區）。
 - 為防範此類第三方竄改，本模組在 `bootvine-android` 原生 Rust 執行檔（[`build_provenance.rs`](../../bootvine-android/src/build_provenance.rs)）與 WebUI 前端（[`build-verify.js`](../../packaging/ksu-module/webroot/js/build-verify.js)）中實作了**雙向互鎖的 RSA-2048 清單簽章與全檔案 SHA-256 完整性驗證**：
-  - 一旦模組內任何執行檔、DEX、啟動腳本或 WebUI 檔案遭修改、替換，或 `webroot/` 被注入額外未追蹤檔案，刷入主控台、WebUI 頂欄常駐橫幅及 `/dev/bootvine.log` 診斷日誌皆會立即提示 **「非官方建置簽章」**，警示使用者目前安裝包並非官方原版建置產物。
+  - 一旦模組內任何執行檔、DEX、啟動腳本或 WebUI 檔案遭修改、替換，或 `webroot/` 被注入額外未追蹤檔案，刷入主控台、WebUI 頂部懸浮橫幅（本次工作階段內可關閉）及 `/dev/bootvine.log` 診斷日誌皆會立即提示 **「非官方建置簽章」**，警示使用者目前安裝包並非官方原版建置產物。
   - **零功能限制承諾**：此機制僅用於建置來源辨識與防竄改告警，**絕不限制、鎖定或刪減任何模組功能**。
 
 ---

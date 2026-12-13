@@ -48,8 +48,8 @@
     const modal = document.getElementById("nodeDetailModal");
     if (!modal) return;
     const confMeta = formatConfidenceMeta(node.confidence);
-    document.getElementById("ndLabel").textContent = node.label;
-    document.getElementById("ndUnit").textContent = node.unit;
+    document.getElementById("ndLabel").textContent = node.label || node.unit || "--";
+    document.getElementById("ndUnit").textContent = node.unit || "--";
     document.getElementById("ndStage").textContent = node.stage === "stage1" ? "Stage 1" : "Stage 2";
     document.getElementById("ndParent").textContent = node.parent || "--";
     document.getElementById("ndWindow").textContent =
@@ -65,9 +65,9 @@
     document.getElementById("ndConfidenceDesc").textContent = confMeta.desc;
 
     const failWrap = document.getElementById("ndFailureWrap");
-    if (node.failed && node.failure_reason) {
+    if (node.failed) {
       failWrap.classList.remove("hidden");
-      document.getElementById("ndFailureReason").textContent = node.failure_reason;
+      document.getElementById("ndFailureReason").textContent = node.failure_reason || "--";
     } else {
       failWrap.classList.add("hidden");
     }
@@ -117,7 +117,7 @@
       top.className = "rep-node-top";
       const label = document.createElement("span");
       label.className = "rep-node-label";
-      label.textContent = node.label;
+      label.textContent = node.label || node.unit || "--";
       const dur = document.createElement("span");
       dur.className = "rep-node-dur tabular";
       dur.textContent = formatMsDuration(node.duration_ms);
@@ -164,7 +164,7 @@
     const s1Pct = hasDuration
       ? Math.max(0, Math.min(100, Math.round((s1Ms / rawTotalMs) * 100)))
       : 0;
-    const s2Pct = hasDuration ? Math.max(0, 100 - s1Pct) : 0;
+    const s2Pct = hasDuration && s2Ms > 0 ? Math.max(0, 100 - s1Pct) : 0;
 
     document.getElementById("repTotalTime").textContent = formatMsDuration(report.total_ms);
     document.getElementById("repCaptureBadge").textContent =
@@ -228,23 +228,25 @@
       empty.textContent = t("rep_slow_empty");
       slowList.replaceChildren(empty);
     } else {
-      const maxSlow = Math.max(1, slowTasks[0].duration_ms || 1);
+      const slowDurations = slowTasks.map((task) => Math.max(0, Number(task.duration_ms) || 0));
+      const maxSlow = Math.max(1, ...slowDurations);
       const frag = document.createDocumentFragment();
-      for (const task of slowTasks) {
+      for (const [idx, task] of slowTasks.entries()) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "rep-slow-btn";
         const confMeta = formatConfidenceMeta(task.confidence);
-        const pct = Math.max(6, Math.min(100, Math.round((task.duration_ms / maxSlow) * 100)));
+        const taskMs = slowDurations[idx];
+        const pct = Math.max(6, Math.min(100, Math.round((taskMs / maxSlow) * 100)));
 
         const top = document.createElement("div");
         top.className = "rep-slow-top";
         const label = document.createElement("span");
         label.className = "rep-slow-label";
-        label.textContent = task.label;
+        label.textContent = task.label || task.unit || "--";
         const dur = document.createElement("span");
         dur.className = "rep-slow-dur tabular";
-        dur.textContent = formatMsDuration(task.duration_ms);
+        dur.textContent = formatMsDuration(taskMs);
         top.append(label, dur);
 
         const barBg = document.createElement("div");
@@ -292,9 +294,10 @@
         if (ENABLE_BROWSER_DEMO && UI.demo) {
           if (seq !== reportLoadSeq) return false;
           renderBootReport(UI.demo.buildDemoBootReport(state.config));
+          return true;
         }
         /* @DEMO_END */
-        return true;
+        return false;
       }
       const flag = forceReconstruct ? " --reconstruct" : "";
       const res = await execRootWithTimeout(
@@ -321,16 +324,16 @@
       t("rep_copy_header"),
       `${r.host || "--"} · ${r.system || "--"} · ${r.kernel || "--"}`,
       `${t("rep_eyebrow")}: ${formatMsDuration(r.total_ms)} (Stage 1 ${formatMsDuration(r.stage1_ms)} / Stage 2 ${formatMsDuration(r.stage2_ms)})`,
-      `Mode: ${r.capture_mode} | Failures: ${r.failure_count}`,
+      `Mode: ${r.capture_mode || "--"} | Failures: ${r.failure_count ?? 0}`,
       "--- Slowest Reliable Tasks ---",
       ...(r.slow_tasks || []).map(
-        (n) => `- ${n.label}: ${formatMsDuration(n.duration_ms)} [${n.stage}, ${n.source}/${n.confidence}]`
+        (n) => `- ${n.label || n.unit || "--"}: ${formatMsDuration(n.duration_ms)} [${n.stage || "--"}, ${n.source || "--"}/${n.confidence || "--"}]`
       ),
     ];
     if (r.first_failure) {
       lines.push(
         "--- First Failure ---",
-        `${r.first_failure.label} @ ${formatMsDuration(r.first_failure.at_ms)}: ${r.first_failure.reason}`
+        `${r.first_failure.label || r.first_failure.unit || "--"} @ ${formatMsDuration(r.first_failure.at_ms)}: ${r.first_failure.reason || "--"}`
       );
     }
     const text = lines.join("\n");
@@ -348,7 +351,11 @@
     document.getElementById("btnInspectFirstFailure")?.addEventListener("click", () => {
       const ff = state.currentBootReport?.first_failure;
       if (!ff) return;
-      const matched = (state.currentBootReport?.nodes || []).find((n) => n.unit === ff.unit);
+      const failures = state.currentBootReport?.nodes || [];
+      const matched =
+        failures.find((n) => n.failed && n.unit === ff.unit && n.stage === ff.stage) ||
+        failures.find((n) => n.failed && n.unit === ff.unit) ||
+        failures.find((n) => n.unit === ff.unit);
       if (matched) {
         openNodeDetailModal(matched);
       } else {

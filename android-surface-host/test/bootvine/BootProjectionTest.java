@@ -66,6 +66,29 @@ public final class BootProjectionTest {
         check(sideways.canvasTurns(3, 1) == 1, "combine installation and logical rotation once");
         check(SurfaceHost.BootProjection.parse(List.of(header, portraitStack, landscapePanel), "7") == null,
                 "ignore other displays");
+        // A portrait-native panel counteracts nothing at rest and still reaches landscape content.
+        var portraitNative = new SurfaceHost.BootProjection(2136, 3200, 2136, 3200, 0);
+        check(portraitNative.canvasTurns(0, 0) == 1, "portrait-native panel without rotation");
+        check(portraitNative.canvasTurns(0, 1) == 1, "portrait-native panel with a landscape target");
+        check(SurfaceHost.BootProjection.parse(List.of(header, space("layerStackSpace", 2136, 3200, 90),
+                landscapePanel), "42") == null, "layer stack must be unrotated");
+        check(SurfaceHost.BootProjection.parse(List.of(header, space("layerStackSpace", 16385, 3200, 0),
+                space("displaySpace", 16385, 3200, 0)), "42") == null, "reject oversized stack");
+        check(SurfaceHost.BootProjection.parse(List.of(header, space("layerStackSpace", 16384, 3200, 0),
+                space("displaySpace", 16384, 3200, 0)), "42") != null, "accept the 16384 bound");
+        check(SurfaceHost.BootProjection.parse(List.of(header, space("layerStackSpace", 0, 3200, 0),
+                space("displaySpace", 0, 3200, 0)), "42") == null, "reject empty stack");
+        // BVF1 header validation must not be fooled by 32-bit overflow or empty grids.
+        check(SurfaceHost.isValidFrameHeader(68, 45, 0), "empty diff");
+        check(SurfaceHost.isValidFrameHeader(68, 45, 68 * 45), "full diff");
+        check(!SurfaceHost.isValidFrameHeader(68, 45, 68 * 45 + 1), "more cells than the grid");
+        check(!SurfaceHost.isValidFrameHeader(68, 45, -1), "negative dirty count");
+        check(!SurfaceHost.isValidFrameHeader(0, 45, 0), "zero columns");
+        check(!SurfaceHost.isValidFrameHeader(68, 0, 0), "zero rows");
+        check(!SurfaceHost.isValidFrameHeader(65535, 65535, 1), "u16 product overflows int");
+        check(!SurfaceHost.isValidFrameHeader(65535, 65535, 0), "oversized grid with no cells");
+        check(SurfaceHost.isValidFrameHeader(512, 256, 0), "largest accepted grid");
+        check(!SurfaceHost.isValidFrameHeader(513, 256, 0), "one past the largest grid");
         check(SurfaceHost.BootProjection.parse(List.of(header, portraitStack.replace("content=Rect(0",
                 "content=Rect(5"), landscapePanel), "42") == null, "reject offset projection");
         check(SurfaceHost.BootProjection.parse(List.of(header, portraitStack), "42") == null,

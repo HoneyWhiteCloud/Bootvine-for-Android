@@ -340,6 +340,22 @@
       return;
     }
 
+    // Manager WebViews (e.g. MMRL) may expose a native download bridge without ksu.exec;
+    // `<a download>` blob links frequently fail there, so prefer the bridge when present.
+    if (
+      typeof window.ksu_download !== "undefined" &&
+      typeof window.ksu_download.save === "function"
+    ) {
+      try {
+        const bridgeContent = await buildDiagnosticBundleText();
+        window.ksu_download.save(utf8ToBase64(bridgeContent), fileName);
+        showToast(t("toast_log_exported"));
+        return;
+      } catch (err) {
+        recordDiagEvent(`ksu_download.save fallback: ${err?.message || err}`);
+      }
+    }
+
     const isAndroidWebView = /\bwv\b/i.test(navigator.userAgent || "");
     if (!isAndroidWebView && typeof window.showSaveFilePicker === "function") {
       let pickerBlurred = false;

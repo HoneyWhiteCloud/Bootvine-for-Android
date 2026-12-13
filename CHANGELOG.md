@@ -1,5 +1,18 @@
 # Changelog / 更新日志
 
+## v0.3.0
+
+### 问题修复与稳定性增强 / Bug Fixes & Stability
+- **修复高通等设备开机时钟跳变导致 Stage 1 / `hero-summary` 秒数异常（17 亿秒 / Stage 2 0ms）**：开机早期 `vendor.time_daemon` 校正 `CLOCK_REALTIME` 后，`logcat -v monotonic` 行首时间戳会整体跳变至 ~17.9 亿秒（已在 OnePlus 13 / ColorOS 16 与 Xiaomi Pad 8 / Android 17 真机冷启动日志中复现）。`MonotonicLogcatRebaser`（实时流）与 `parse_monotonic_logcat_lines`（`--reconstruct` 批量重建）会借助 `boot_progress_*` 锚点把时间戳重校准回真实 `CLOCK_MONOTONIC`，并进一步加固：精确锚点出现后立即收紧由实时时钟估算的偏移、拒绝跳变后孤立的陈旧负值行、对明显的向后时钟回拨重新校准、仅按同向跳变判定偏移锚点，完整保留 Stage 2 服务树与耗时排行。
+- **启动报告边界防御**：`build_report` 保证 `stage1_ms <= total_ms` 且 `stage1_ms + stage2_ms == total_ms`；`fallback_total_ms` 在超时场景下忽略异常的纪元级时间戳，Stage 1 里程碑参与回退区间判定，并将越界的节点与里程碑时间收敛到 `total_ms` 以内。
+- **`SurfaceHost` 显示轮询零卡顿与早启动加固**：显示尺寸查询优先读取 `DisplayManager`，仅在允许慢速回退时才会派生 `dumpsys SurfaceFlinger`，不再在渲染线程上周期性阻塞；平板「跟随设备」方向在 `DisplayManager` 已就绪的早启动竖屏状态下也会执行投影探测；`BVF1` 帧头校验改用 64 位运算以杜绝整数溢出，并拒绝零尺寸帧；`ProjectionProbe` 放宽超时并在偶发超时时保留已验证的投影；`BLASTBufferQueue` / `SurfaceControl` 反射补充 `getDeclaredConstructor` 与 `setVisibility` 回退；网格重同步优先等待整帧清屏包并在快速回缩时安全兜底恢复。
+- **WebUI 实时预览不再丢失自定义配色**：存在未保存修改时，预览通过仅存于内存的 `/dev/bootvine-preview-*.toml` 透传给 `action.sh --config`（不写入 `config.toml`、不再在 `/data` 留下 `.preview-config.toml`），保留 `[colors]` 覆盖项，启动失败会提示并清理临时文件；覆盖安装的热更新自检会忽略历史遗留的预览临时文件。
+- **WebUI 体验修复**：TUI 模拟器在固定底部时间轴仅有 3–5 行时仍正确绘制；移动端浮动保存栏不再遮挡底部内容；`local` / `ci_unsigned` 警示横幅改为足够不透明的毛玻璃背景；启动时 `sha256sum` 偶发超时不再把已验证的官方构建永久降级为本地构建（可通过重新扫描重试）；启动报告对缺失或为 0 的阶段耗时字段更稳健。
+- **安装器与发布流水线加固**：热更新在写入 `module.prop` 失败时自动回滚 WebUI，清理临时目录前增加危险路径保护，并在 KernelSU 管理器可能仍提示重启时给出说明；CI 现在对**所有**受跟踪文本文件执行 LF 校验，`release.yml` 在发布前新增 64 位 `16KB`（`0x4000`）ELF 对齐与演示代码剔除校验；修复 Issue 模板中失效的救砖文档链接并同步三语文档。
+- **Clock-Jump Rebase Hardening, Report Bounds, SurfaceHost Zero-Stall Polling & RAM-Only Preview (EN)**: Hardened `MonotonicLogcatRebaser` and `parse_monotonic_logcat_lines` (tighten the live-clock estimate on the first exact `boot_progress_*` anchor, reject isolated stale negative lines after a jump, re-anchor on large backward steps, scope shifted-anchor checks by direction) and bounded `build_report` (`stage1_ms <= total_ms`, no epoch-scale `total_ms` on timeouts, node/milestone clamping). `SurfaceHost` now queries `DisplayManager` first and never spawns `dumpsys` from the render loop, probes projection for tablet `auto` orientation even when the display is already up in early-boot portrait, validates `BVF1` headers with 64-bit math, tolerates transient projection-probe timeouts, and adds reflection fallbacks for Android 14–17. The WebUI non-saving Live Preview now hands the draft to `action.sh --config` through a RAM-only `/dev/bootvine-preview-*.toml` (preserving `[colors]`, reporting launch failures, leaving nothing on `/data`); the TUI simulator keeps pinned timelines of 3–5 rows, mobile save-dock clearance and opaque warning banners were fixed, and a transient startup `sha256sum` timeout no longer downgrades a verified official build. The installer rolls back a failed hot-upgrade and guards its temp-dir cleanup; CI checks LF endings on every tracked text file and `release.yml` now verifies 16KB ELF alignment and demo-code stripping before publishing.
+
+---
+
 ## v0.3.0-rc.1
 
 ### 问题修复与稳定性增强 / Bug Fixes & Stability

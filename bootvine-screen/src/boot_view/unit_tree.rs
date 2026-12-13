@@ -308,6 +308,9 @@ impl UnitTree<'_> {
     }
 
     fn chained_label(&self, row: &TreeRow, room: usize) -> String {
+        if row.chain.is_empty() {
+            return fit_width(&row.label, room, self.glyphs.ellipsis);
+        }
         let link = format!(" {} ", self.glyphs.chain_link);
         let chained_labels: Vec<_> = once(row.label.as_str())
             .chain(row.chain.iter().map(String::as_str))

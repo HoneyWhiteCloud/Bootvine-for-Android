@@ -10,7 +10,7 @@ Root 模块（尤其是包含 `post-fs-data.sh` 开机早期钩子、`action.sh`
 
 - 恶意搬运者只需解压官方 ZIP，在 `customize.sh`、`post-fs-data.sh`、前端 Root 调用脚本中追加几行隐蔽命令，或替换篡改后的二进制文件，再伪装成“原版搬运 / 优化版”重新分发，即可借用模块的 Root 权限在开机最早阶段静默执行任意恶意代码段（如窃取隐私数据、植入持久化后门或破坏分区）。
 - 为防范此类第三方篡改，本模块在 `bootvine-android` 原生 Rust 二进制（[`build_provenance.rs`](../../bootvine-android/src/build_provenance.rs)）与 WebUI 前端（[`build-verify.js`](../../packaging/ksu-module/webroot/js/build-verify.js)）中实现了**双向互锁的 RSA-2048 清单签名与全文件 SHA-256 完整性校验**：
-  - 一旦模块内任何二进制、DEX、启动脚本或 WebUI 文件被修改、替换，或 `webroot/` 被注入额外未追踪文件，刷入控制台、WebUI 顶栏常驻横幅及 `/dev/bootvine.log` 诊断日志都会立即提示 **「非官方构建签名」**，警示用户当前安装包并非官方原版构建产物。
+  - 一旦模块内任何二进制、DEX、启动脚本或 WebUI 文件被修改、替换，或 `webroot/` 被注入额外未追踪文件，刷入控制台、WebUI 顶部悬浮横幅（本次会话内可关闭）及 `/dev/bootvine.log` 诊断日志都会立即提示 **「非官方构建签名」**，警示用户当前安装包并非官方原版构建产物。
   - **零功能限制承诺**：该机制仅用于构建来源识别与防篡改告警，**绝不限制、锁死或阉割任何模块功能**。
 
 ---

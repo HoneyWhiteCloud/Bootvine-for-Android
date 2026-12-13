@@ -17,6 +17,7 @@
     showToast,
     copyTextToClipboard,
     utf8ToBase64,
+    shQuote,
     clampInt,
     clampFloat,
     normalizeOrientation,
@@ -915,13 +916,15 @@
       }
 
       if (state.isDirty) {
-        const previewConfigPath = `${MODULE_DIR}/.preview-config.toml`;
-        const tomlText = serializeConfigToToml(state.config, state.uiPrefs.seedSource);
+        // RAM-only (tmpfs) unique temp config: never touches /data or the module dir, so
+        // WebUI hot-upgrade scans stay clean and concurrent previews cannot clobber each other.
+        const previewConfigPath = `/dev/bootvine-preview-${Date.now()}.toml`;
+        const tomlText = serializeConfigToToml(state.config, "", state.preservedColorsToml);
         const b64 = utf8ToBase64(tomlText);
         const writePreviewCmd =
           `{ printf '%s' '${b64}' | /system/bin/base64 -d > "${previewConfigPath}.tmp" && ` +
           `mv -f "${previewConfigPath}.tmp" "${previewConfigPath}" && ` +
-          `chmod 0644 "${previewConfigPath}"; } || { rc=$?; rm -f "${previewConfigPath}.tmp" 2>/dev/null; exit "$rc"; }`;
+          `chmod 0644 "${previewConfigPath}"; } || { rc=$?; rm -f "${previewConfigPath}.tmp" "${previewConfigPath}" 2>/dev/null; exit "$rc"; }`;
         const writeRes = await execRootWithTimeout(writePreviewCmd, 4000);
         if (writeRes.errno !== 0) {
           showToast(t("toast_save_err", { err: writeRes.stderr || writeRes.errno }));
@@ -929,13 +932,20 @@
         }
 
         showToast(t("toast_preview"));
-        await execRootWithTimeout(
-          `nohup /system/bin/sh -c 'p="$1"; trap "rm -f \\"\\$p\\" 2>/dev/null" EXIT; ` +
-            `if [ -f "$2/action.sh" ]; then /system/bin/sh "$2/action.sh" --config "$p"; ` +
-            `else "$3" --mode preview --module-dir "$2" --config "$p"; fi' _ ` +
+        const previewScript =
+          `p="$1"; cl() { rm -f "$p" 2>/dev/null; }; ` +
+          `trap cl EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; ` +
+          `if [ -f "$2/action.sh" ]; then /system/bin/sh "$2/action.sh" --config "$p"; ` +
+          `else "$3" --mode preview --module-dir "$2" --config "$p"; fi`;
+        const launchRes = await execRootWithTimeout(
+          `nohup /system/bin/sh -c ${shQuote(previewScript)} _ ` +
             `"${previewConfigPath}" "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 &`,
           2500
         );
+        if (launchRes.errno !== 0 && launchRes.errno !== 124) {
+          await execRootWithTimeout(`rm -f "${previewConfigPath}" 2>/dev/null`, 1500);
+          showToast(t("toast_save_err", { err: launchRes.stderr || launchRes.errno }));
+        }
         return;
       }
 
@@ -1153,6 +1163,7 @@
       if (activeProbeCount > 0) return;
       showToast(t("toast_rescan"));
       sim.probeLockscreenWallpaper();
+      if (UI.buildVerify) UI.buildVerify.verifyLiveAndRefresh();
       await loadProbeAndConfig(state.isDirty);
     });
     document.getElementById("btnCopyReport").addEventListener("click", copyFeedbackReport);
@@ -1220,11 +1231,14 @@
       }
       if (!state.isNativeBridge) {
         recordDiagEvent("native bridge not detected after max wait; stopping startup retries");
-        nav.revealStartupTimeoutPanel();
+        stallStartup(timeoutTimer);
         return;
       }
-      nav.setupEdgeToEdgeInsets();
     }
+
+    // The bridge may have been injected after DOMContentLoaded (during the short/long waits
+    // above), so always (re)apply the idempotent edge-to-edge setup once it is confirmed.
+    nav.setupEdgeToEdgeInsets();
 
     if (UI.buildVerify) {
       UI.buildVerify.evaluateInitialSync();
@@ -1257,8 +1271,17 @@
     }
     if (!state.startupDiag.ready) {
       recordDiagEvent(`startup probe stopped after ${MAX_STARTUP_PROBE_ATTEMPTS} attempts`);
-      nav.revealStartupTimeoutPanel();
+      stallStartup(timeoutTimer);
     }
+  }
+
+  // Retries are exhausted: stop the endless spinner, cancel the pending 5s timer and leave the
+  // rescue panel (export log / GitHub issue) as the only call to action.
+  function stallStartup(timeoutTimer) {
+    clearTimeout(timeoutTimer);
+    nav.revealStartupTimeoutPanel();
+    const overlay = document.getElementById("startupOverlay");
+    if (overlay) overlay.classList.add("stalled");
   }
 
   document.addEventListener("DOMContentLoaded", () => {

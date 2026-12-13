@@ -13,7 +13,7 @@ use std::{
 };
 
 use bootvine_android::{
-    android_config::{FullAndroidConfig, decode_utf8_lenient},
+    android_config::{FullAndroidConfig, decode_utf8_lenient_cow},
     boot_events::{
         AndroidEvent, MonotonicLogcatRebaser, parse_boot_kpi_line, parse_bootprof_line,
         parse_kmsg_or_dmesg_line, parse_phoenix_line,
@@ -30,6 +30,8 @@ use rustix::{
 pub(super) struct VendorProbeCursor {
     pub(super) byte_offset: usize,
     pub(super) missing: bool,
+    /// Length of an unterminated trailing line seen on the previous poll (0 if none).
+    pub(super) pending_tail_len: usize,
 }
 
 #[derive(Default)]
@@ -131,7 +133,7 @@ pub(super) fn drain_dev_kmsg_backlog(events: &mut Vec<AndroidEvent>) -> Option<O
         match read(&fd, &mut buf) {
             Ok(0) | Err(Errno::AGAIN) => break,
             Ok(len) => {
-                let line = decode_utf8_lenient(&buf[..len]);
+                let line = decode_utf8_lenient_cow(&buf[..len]);
                 if let Some(event) = parse_kmsg_or_dmesg_line(&line) {
                     events.push(event);
                 }
@@ -154,7 +156,7 @@ fn spawn_live_kmsg_watcher(
             match read(&fd, &mut buf) {
                 Ok(0) => break,
                 Ok(len) => {
-                    let line = decode_utf8_lenient(&buf[..len]);
+                    let line = decode_utf8_lenient_cow(&buf[..len]);
                     if let Some(event) = parse_kmsg_or_dmesg_line(&line)
                         && sender.send(event).is_err()
                     {
@@ -183,7 +185,7 @@ pub(super) fn read_logcat_stream_with_clock<R: BufRead>(
         match reader.read_until(b'\n', &mut raw_line) {
             Ok(0) => break,
             Ok(_) => {
-                let decoded = decode_utf8_lenient(&raw_line);
+                let decoded = decode_utf8_lenient_cow(&raw_line);
                 let line = decoded.trim_end_matches(['\r', '\n']);
                 if let Some(event) = rebaser.parse_live_line_with(line, &mut now_fn) {
                     if !allow_vendor_probe && matches!(event, AndroidEvent::VendorProbe { .. }) {
@@ -346,8 +348,27 @@ pub(super) fn poll_incremental_file(
     if bytes.len() <= cursor.byte_offset {
         return Vec::new();
     }
-    let delta = decode_utf8_lenient(&bytes[cursor.byte_offset..]);
-    cursor.byte_offset = bytes.len();
+    let unread = &bytes[cursor.byte_offset..];
+    // Hold back an unterminated trailing line for one poll so a line that is still
+    // being written is not parsed (and permanently skipped) half-way; if the tail is
+    // unchanged on the next poll the file simply has no trailing newline, so consume it.
+    let complete_len = unread
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |pos| pos + 1);
+    let tail_len = unread.len() - complete_len;
+    let take = if tail_len == 0 || tail_len == cursor.pending_tail_len {
+        cursor.pending_tail_len = 0;
+        unread.len()
+    } else {
+        cursor.pending_tail_len = tail_len;
+        complete_len
+    };
+    if take == 0 {
+        return Vec::new();
+    }
+    let delta = decode_utf8_lenient_cow(&unread[..take]);
+    cursor.byte_offset += take;
     let mut events = Vec::new();
     for line in delta.lines() {
         if let Some(event) = parser(line) {

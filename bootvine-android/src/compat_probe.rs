@@ -633,6 +633,7 @@ fn resolve_oriented_display_sizes(
     }
 }
 
+#[cfg(test)]
 fn collect_device_display_modes_with_orientation(
     wm_out: Option<&str>,
     drm_modes: &[String],
@@ -641,6 +642,14 @@ fn collect_device_display_modes_with_orientation(
 ) -> Vec<String> {
     let resolved =
         resolve_oriented_display_sizes(wm_out, drm_modes, dumpsys_display, installed_quarter_turn);
+    display_modes_from_resolved(resolved, drm_modes, dumpsys_display)
+}
+
+fn display_modes_from_resolved(
+    resolved: OrientedDisplaySizes,
+    drm_modes: &[String],
+    dumpsys_display: Option<&str>,
+) -> Vec<String> {
     let active = resolved.active;
     let drm_pairs: Vec<(u32, u32)> = drm_modes
         .iter()
@@ -694,6 +703,7 @@ fn collect_device_display_modes(
     collect_device_display_modes_with_orientation(wm_out, drm_modes, dumpsys_display, false)
 }
 
+#[cfg(test)]
 fn detect_display_resolution_with_orientation(
     lang: UiLang,
     wm_out: Option<&str>,
@@ -703,6 +713,14 @@ fn detect_display_resolution_with_orientation(
 ) -> String {
     let resolved =
         resolve_oriented_display_sizes(wm_out, drm_modes, dumpsys_display, installed_quarter_turn);
+    display_resolution_label(lang, resolved, drm_modes)
+}
+
+fn display_resolution_label(
+    lang: UiLang,
+    resolved: OrientedDisplaySizes,
+    drm_modes: &[String],
+) -> String {
     match (resolved.active, resolved.distinct_native) {
         (Some((aw, ah)), Some((pw, ph))) => {
             let tag = tr(lang, "原生", "原生", "native");
@@ -722,19 +740,16 @@ fn probe_display_metadata(lang: UiLang, props_text: &str) -> (String, Vec<String
     let wm_out = run_cmd("/system/bin/cmd", &["window", "size"]);
     let drm_modes = collect_drm_modes_lines();
     let dumpsys_display = run_cmd("/system/bin/dumpsys", &["display"]);
-    let display_resolution = detect_display_resolution_with_orientation(
-        lang,
+    // Parse the (large) `dumpsys display` output once and share the result.
+    let resolved = resolve_oriented_display_sizes(
         wm_out.as_deref(),
         &drm_modes,
         dumpsys_display.as_deref(),
         installed_quarter_turn,
     );
-    let display_modes = collect_device_display_modes_with_orientation(
-        wm_out.as_deref(),
-        &drm_modes,
-        dumpsys_display.as_deref(),
-        installed_quarter_turn,
-    );
+    let display_resolution = display_resolution_label(lang, resolved, &drm_modes);
+    let display_modes =
+        display_modes_from_resolved(resolved, &drm_modes, dumpsys_display.as_deref());
     (display_resolution, display_modes)
 }
 
@@ -1163,6 +1178,15 @@ fn probe_kernel_section(lang: UiLang) -> (bool, bool, String, Vec<FeatureCheck>)
     )
 }
 
+/// True when a `logcat -d` sample holds at least one real entry. An empty buffer still
+/// prints `--------- beginning of <buffer>` banners, which must not count as activity.
+fn has_logcat_entries(sample: &str) -> bool {
+    sample.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with("---------")
+    })
+}
+
 fn detect_vendor_probe_node(lang: UiLang) -> (bool, &'static str, String) {
     if Path::new("/proc/phoenix").exists() {
         (true, "phoenix", "OPlus Phoenix (/proc/phoenix)".to_owned())
@@ -1210,7 +1234,7 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
         &["-d", "-b", "events", "-v", "monotonic", "-t", "60"],
     )
     .unwrap_or_default();
-    let aosp_event_probe = !events_sample.trim().is_empty();
+    let aosp_event_probe = has_logcat_entries(&events_sample);
 
     let sys_log_sample = run_cmd(
         "/system/bin/logcat",
@@ -1218,7 +1242,7 @@ fn probe_device_section(lang: UiLang, module_dir: &Path, props_text: &str) -> De
     )
     .unwrap_or_default();
     let framework_logcat_ok =
-        !sys_log_sample.trim().is_empty() || Path::new("/data/adb/ksu/log/logcat.log").exists();
+        has_logcat_entries(&sys_log_sample) || Path::new("/data/adb/ksu/log/logcat.log").exists();
 
     let boottime_count = parse_boottime_properties(props_text, Duration::from_secs(120)).len();
     let font_ok = module_dir.join("fonts/bootvine-mono.ttf").is_file();

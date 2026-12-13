@@ -1140,3 +1140,106 @@ fn build_report_clamps_anomalous_stage_one_end_exceeding_total_boot_time() {
         .expect("switch_root milestone present");
     assert_eq!(switch_root.at_ms, 7_342);
 }
+
+#[test]
+fn build_report_without_boot_end_ignores_epoch_scale_timestamps_for_total_and_clamps_nodes() {
+    let mut synth = AndroidBootSynthesizer::new();
+    let _ = synth.opening_changes();
+
+    for ev in [
+        AndroidEvent::BoottimeProperty {
+            service: "artd".to_owned(),
+            started_at: Duration::from_millis(7_022),
+        },
+        // Uncalibrated epoch-scale Stage 2 event; the boot never completes (timeout).
+        AndroidEvent::SystemTimingBegin {
+            at: Duration::from_millis(1_793_960_236_938),
+            tag: "ReadingSystemConfig".to_owned(),
+            tid: 3657,
+        },
+    ] {
+        let _ = synth.ingest(ev);
+    }
+
+    let report = synth.build_report(
+        &test_origin(),
+        CaptureMode::LiveTmpfs,
+        "boot-timeout-epoch".to_owned(),
+        Duration::from_millis(250),
+    );
+    assert_eq!(report.total_ms, 7_342);
+    assert_eq!(report.stage1_ms, 7_342);
+    assert_eq!(report.stage2_ms, 0);
+    assert!(
+        report
+            .nodes
+            .iter()
+            .all(|node| node.started_ms <= report.total_ms && node.finished_ms <= report.total_ms),
+        "no node may extend past total_ms"
+    );
+    assert!(
+        report
+            .milestones
+            .iter()
+            .all(|ms| ms.at_ms <= report.total_ms)
+    );
+    let clamped = report
+        .nodes
+        .iter()
+        .find(|node| node.unit == "timing-ReadingSystemConfig.service")
+        .expect("open epoch-scale node still reported");
+    assert_eq!(clamped.duration_ms, 0);
+    assert_eq!(clamped.confidence, TimeConfidence::Synthetic);
+    assert!(
+        !report
+            .slow_tasks
+            .iter()
+            .any(|task| task.unit == "timing-ReadingSystemConfig.service")
+    );
+}
+
+#[test]
+fn build_report_clamped_stage_one_falls_back_to_stage_one_milestones_when_no_node_fits() {
+    let mut synth = AndroidBootSynthesizer::new();
+    let _ = synth.opening_changes();
+
+    for ev in [
+        AndroidEvent::InitAction {
+            at: Duration::from_millis(3_000),
+            action: "post-fs-data".to_owned(),
+        },
+        AndroidEvent::SystemTimingBegin {
+            at: Duration::from_millis(1_793_960_236_938),
+            tag: "ReadingSystemConfig".to_owned(),
+            tid: 3657,
+        },
+        AndroidEvent::BootCompleted {
+            at: Duration::from_secs(17),
+            source: TimeSource::EventLog,
+        },
+    ] {
+        let _ = synth.ingest(ev);
+    }
+
+    let report = synth.build_report(
+        &test_origin(),
+        CaptureMode::LiveTmpfs,
+        "boot-milestone-only".to_owned(),
+        Duration::from_millis(250),
+    );
+    assert_eq!(report.total_ms, 17_000);
+    assert_eq!(report.stage1_ms, 3_000);
+    assert_eq!(report.stage2_ms, 14_000);
+    let switch_root = report
+        .milestones
+        .iter()
+        .find(|ms| ms.id == "switch_root")
+        .expect("switch_root milestone present");
+    assert_eq!(switch_root.at_ms, 3_000);
+    assert!(
+        report
+            .milestones
+            .iter()
+            .all(|ms| ms.at_ms <= report.total_ms)
+    );
+}

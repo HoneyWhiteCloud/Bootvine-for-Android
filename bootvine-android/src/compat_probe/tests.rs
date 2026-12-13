@@ -363,3 +363,16 @@ fn empty_dmesg_log_falls_back_to_live_dmesg_command() {
         Some("v0.2.8".to_owned())
     );
 }
+
+#[test]
+fn logcat_banner_only_samples_are_not_treated_as_live_entries() {
+    assert!(!has_logcat_entries(""));
+    assert!(!has_logcat_entries("   \n"));
+    assert!(!has_logcat_entries("--------- beginning of events\n"));
+    assert!(!has_logcat_entries(
+        "--------- beginning of system\n--------- beginning of main\n"
+    ));
+    assert!(has_logcat_entries(
+        "--------- beginning of events\n    5.964  1000  1985  1985 I boot_progress_preload_start: 5964\n"
+    ));
+}

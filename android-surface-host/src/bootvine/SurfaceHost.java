@@ -66,6 +66,7 @@ public final class SurfaceHost {
 
     private static boolean displayReflectionReady = false;
     private static long lastDisplayReflectionAttemptNs = 0L;
+    private static int displayIdSubprocessAttempts = 0;
     private static boolean displayControlLibLoaded = false;
     private static boolean dynInfoErrorLogged = false;
     private static Long cachedPrimaryDisplayId = null;
@@ -340,7 +341,11 @@ public final class SurfaceHost {
                         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
                             try {
                                 invokeMethod(tx, "hide", new Class<?>[]{SurfaceControl.class}, new Object[]{surfaceControl});
-                            } catch (Throwable ignored) {
+                            } catch (Throwable hideUnavailable) {
+                                try {
+                                    tx.setVisibility(surfaceControl, false);
+                                } catch (Throwable ignored) {
+                                }
                             }
                             try {
                                 invokeMethod(tx, "remove", new Class<?>[]{SurfaceControl.class}, new Object[]{surfaceControl});
@@ -455,6 +460,19 @@ public final class SurfaceHost {
                 }
             }
             throw firstErr;
+        }
+    }
+
+    private static Constructor<?> findConstructor(Class<?> cls, Class<?>... paramTypes)
+            throws NoSuchMethodException {
+        try {
+            Constructor<?> c = cls.getConstructor(paramTypes);
+            c.setAccessible(true);
+            return c;
+        } catch (NoSuchMethodException publicMissing) {
+            Constructor<?> c = cls.getDeclaredConstructor(paramTypes);
+            c.setAccessible(true);
+            return c;
         }
     }
 
@@ -709,7 +727,8 @@ public final class SurfaceHost {
         return validSize(w, h);
     }
 
-    private static void initDisplayControlReflection() {
+    // allowSubprocess == false keeps the periodic render-loop poll from ever forking dumpsys.
+    private static void initDisplayControlReflection(boolean allowSubprocess) {
         if (displayReflectionReady) {
             return;
         }
@@ -786,7 +805,8 @@ public final class SurfaceHost {
             return;
         }
 
-        if (cachedPrimaryDisplayId == null) {
+        if (cachedPrimaryDisplayId == null && allowSubprocess && displayIdSubprocessAttempts < 2) {
+            displayIdSubprocessAttempts++;
             cachedPrimaryDisplayId = queryPrimaryDisplayIdFromSurfaceFlinger();
         }
         if (getPhysicalDisplayIdsMethod == null || getPhysicalDisplayTokenMethod == null) {
@@ -1231,15 +1251,15 @@ public final class SurfaceHost {
     }
 
     private static DisplayMetricsInfo queryActiveDisplaySize(boolean allowSlowFallbacks) {
-        if (!displayReflectionReady) {
-            initDisplayControlReflection();
-        }
         logicalRotation = -1;
         displaySource = "unavailable";
         DisplayMetricsInfo liveLogical = queryDisplayManagerLogicalSize();
         if (liveLogical != null) {
             displaySource = "display-manager";
             return liveLogical;
+        }
+        if (!displayReflectionReady) {
+            initDisplayControlReflection(allowSlowFallbacks);
         }
         boolean quarterTurn = isQuarterTurnRotation(queryInstallRotation());
         if (getDynamicDisplayInfoByIdMethod != null) {
@@ -1351,12 +1371,12 @@ public final class SurfaceHost {
                 bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
                 bbqCreateSurfaceMethod = findMethod(bbqClass, "createSurface");
                 try {
-                    bbqFiveArgCtor = bbqClass.getConstructor(
-                            String.class, SurfaceControl.class, int.class, int.class, int.class);
+                    bbqFiveArgCtor = findConstructor(
+                            bbqClass, String.class, SurfaceControl.class, int.class, int.class, int.class);
                 } catch (NoSuchMethodException missingCombinedConstructor) {
-                    bbqTwoArgCtor = bbqClass.getConstructor(String.class, boolean.class);
-                    bbqUpdateMethod = bbqClass.getMethod(
-                            "update", SurfaceControl.class, int.class, int.class, int.class);
+                    bbqTwoArgCtor = findConstructor(bbqClass, String.class, boolean.class);
+                    bbqUpdateMethod = findMethod(
+                            bbqClass, "update", SurfaceControl.class, int.class, int.class, int.class);
                 }
                 invokeMethod(builder, "setBLASTLayer", new Class<?>[]{}, new Object[]{});
                 useBlast = true;
@@ -1423,8 +1443,14 @@ public final class SurfaceHost {
             }
 
             try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                invokeMethod(tx, "setLayerStack", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, layerStack});
-                invokeMethod(tx, "setLayer", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, BOOTVINE_LAYER});
+                try {
+                    invokeMethod(tx, "setLayerStack", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, layerStack});
+                } catch (NoSuchMethodException missingSetLayerStack) {
+                    // Stack 0 is the default stack a new layer already joins.
+                    if (layerStack != 0) {
+                        throw missingSetLayerStack;
+                    }
+                }                invokeMethod(tx, "setLayer", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, BOOTVINE_LAYER});
                 invokeMethod(
                         tx,
                         "setPosition",
@@ -1434,8 +1460,11 @@ public final class SurfaceHost {
                     invokeMethod(tx, "setOpaque", new Class<?>[]{SurfaceControl.class, boolean.class}, new Object[]{sc, isOpaque});
                 } catch (Throwable ignored) {
                 }
-                invokeMethod(tx, "show", new Class<?>[]{SurfaceControl.class}, new Object[]{sc});
-                applyTransaction(tx, true);
+                try {
+                    invokeMethod(tx, "show", new Class<?>[]{SurfaceControl.class}, new Object[]{sc});
+                } catch (Throwable showUnavailable) {
+                    tx.setVisibility(sc, true);
+                }                applyTransaction(tx, true);
             }
 
             return new OverlayResources(sc, bbq, surface);
@@ -1818,6 +1847,7 @@ public final class SurfaceHost {
         volatile BootProjection latest;
         volatile boolean busy;
         volatile int consecutiveMisses;
+        private volatile boolean lastSampleTransient;
         long nextProbeNs;
         final ProjectionHandoff handoff = new ProjectionHandoff();
         boolean finishing;
@@ -1835,8 +1865,11 @@ public final class SurfaceHost {
         }
 
         private BootProjection sample() {
-            return BootProjection.parse(runCommandWithTimeout(350L,
-                    "/system/bin/dumpsys", "SurfaceFlinger", "--comp-displays"), id);
+            List<String> lines = runCommandWithTimeout(600L,
+                    "/system/bin/dumpsys", "SurfaceFlinger", "--comp-displays");
+            // A timed-out or failed dumpsys says nothing about the compositor projection.
+            lastSampleTransient = lines == null;
+            return BootProjection.parse(lines, id);
         }
 
         BootProjection poll(long now, DisplayMetricsInfo dm, int rotation, int install) {
@@ -1846,14 +1879,21 @@ public final class SurfaceHost {
             }
             BootProjection resolved = handoff.resolve(latest, dm, rotation, install, finishing);
             if (handoff.usingLogicalDisplay) return resolved;
-            if (now >= nextProbeNs && !busy && consecutiveMisses < 3) {
-                nextProbeNs = now + (latest == null ? 2_000_000_000L : 750_000_000L);
+            if (now >= nextProbeNs && !busy && (consecutiveMisses < 3 || latest != null)) {
+                nextProbeNs = now + (latest == null ? 2_000_000_000L
+                        : consecutiveMisses > 0 ? 1_500_000_000L : 750_000_000L);
                 busy = true;
                 Thread probe = new Thread(() -> {
                     try {
                         BootProjection result = sample();
-                        consecutiveMisses = result == null ? consecutiveMisses + 1 : 0;
-                        if (result != null || consecutiveMisses >= 2) latest = result;
+                        if (result != null) {
+                            consecutiveMisses = 0;
+                            latest = result;
+                        } else {
+                            consecutiveMisses++;
+                            // Keep the last verified projection across transient timeouts.
+                            if (!lastSampleTransient && consecutiveMisses >= 2) latest = null;
+                        }
                     } finally {
                         busy = false;
                     }
@@ -1863,6 +1903,15 @@ public final class SurfaceHost {
             }
             return resolved;
         }
+    }
+
+    static final int MAX_PACKET_CELLS = 131072;
+
+    // Wire-header sanity check; the 32-bit cols*rows product of two u16 values can overflow.
+    static boolean isValidFrameHeader(int pktCols, int pktRows, int dirtyCount) {
+        long cells = (long) pktCols * (long) pktRows;
+        return pktCols > 0 && pktRows > 0 && cells <= MAX_PACKET_CELLS
+                && dirtyCount >= 0 && dirtyCount <= cells;
     }
 
     static void setBlitValues(float[] m, int turns, float w, float h, int srcW, int srcH) {
@@ -1961,7 +2010,7 @@ public final class SurfaceHost {
 
             exemptHiddenApiPolicy();
             initSystemFontMap();
-            initDisplayControlReflection();
+            initDisplayControlReflection(true);
 
             DisplayMetricsInfo liveInitial = queryActiveDisplaySize(false);
             if (liveInitial != null) {
@@ -1977,9 +2026,9 @@ public final class SurfaceHost {
             ProjectionProbe probe = null;
             boolean lockedOrientation = opts.orientationMode != ORIENT_AUTO;
             boolean needProjection = lockedOrientation ? !"display-manager".equals(displaySource)
-                    : display.width > display.height;
+                    : display.width > display.height || queryInstallRotation() > 0;
             if (needProjection
-                    && cachedPrimaryDisplayId != null && android.os.Build.VERSION.SDK_INT >= 31
+                    && cachedPrimaryDisplayId != null && resolveEffectiveSdkInt() >= 31
                     && !"1".equals(readSystemProperty("sys.boot_completed"))
                     && !"stopped".equals(readSystemProperty("init.svc.bootanim"))) {
                 probe = new ProjectionProbe(cachedPrimaryDisplayId, logicalRotation);
@@ -2080,7 +2129,7 @@ public final class SurfaceHost {
             long windowStartNs = System.nanoTime(), maxRasterNs = 0L, maxPostNs = 0L;
             int postedInWindow = 0;
             boolean awaitingGridSync = false;
-
+            int staleGridSyncFrames = 0;
             Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
             bitmapPaint.setXfermode(new android.graphics.PorterDuffXfermode(PorterDuff.Mode.SRC));
 
@@ -2098,8 +2147,7 @@ public final class SurfaceHost {
                 int pktRows = in.readUnsignedShort();
                 int fullClear = in.readUnsignedByte();
                 int dirtyCount = in.readInt();
-                int pktTotalCells = pktCols * pktRows;
-                if (dirtyCount < 0 || dirtyCount > Math.max(totalCells, pktTotalCells) || pktTotalCells > 131072) {
+                if (!isValidFrameHeader(pktCols, pktRows, dirtyCount)) {
                     throw new IOException(
                             "Invalid dirtyCount=" + dirtyCount + " for pkt " + pktCols + "x" + pktRows
                                     + " (active grid " + layout.cols + "x" + layout.rows + ")");
@@ -2107,7 +2155,12 @@ public final class SurfaceHost {
 
                 boolean dimsMatch = (pktCols == layout.cols && pktRows == layout.rows);
                 if (dimsMatch && awaitingGridSync) {
-                    awaitingGridSync = false;
+                    // The host only knows a resize was requested; a full-clear frame proves the
+                    // parent rebuilt its buffer. Coalesced A->B->A grid changes never produce one,
+                    // so stop waiting after a few matching frames rather than freezing the screen.
+                    if (fullClear != 0 || ++staleGridSyncFrames >= 3) {
+                        awaitingGridSync = false;
+                    }
                 }
 
                 boolean needsFullBackdropClear = false;
@@ -2314,6 +2367,7 @@ public final class SurfaceHost {
                                         Arrays.fill(gridBg, 0xFF000000);
                                         anyDirty = false;
                                         awaitingGridSync = true;
+                                        staleGridSyncFrames = 0;
                                         System.out.println("GRID " + layout.cols + " " + layout.rows
                                                 + " " + (layout.nerdSupported ? "1" : "0"));
                                         System.out.flush();

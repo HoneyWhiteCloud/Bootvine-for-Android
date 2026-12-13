@@ -473,14 +473,26 @@
   }
 
   let liveVerifyDone = false;
+  let liveVerifyInFlight = false;
+  let liveVerifyTimeouts = 0;
+  const LIVE_VERIFY_MAX_TIMEOUT_RETRIES = 3;
+  const LIVE_VERIFY_RETRY_DELAY_MS = 4000;
 
   async function verifyLiveAndRefresh() {
-    if (!state.isNativeBridge || liveVerifyDone) return;
-    liveVerifyDone = true;
+    if (!state.isNativeBridge || liveVerifyDone || liveVerifyInFlight) return;
+    liveVerifyInFlight = true;
+    try {
+      await runLiveVerify();
+    } finally {
+      liveVerifyInFlight = false;
+    }
+  }
 
+  async function runLiveVerify() {
     const info = window.BootvineBuildInfo || null;
     const sigValid = verifyManifestSignature(info);
     if (!sigValid) {
+      liveVerifyDone = true;
       jsVerdict = classifyBuildStatus(info, false, false);
       syncCombinedVerdict();
       recordDiagEvent(`build provenance: unofficial/local (channel=${info?.channel || "none"})`);
@@ -491,10 +503,25 @@
     const quotedTargets = ["'bin/bootvine-android'", ...fileKeys.map((p) => `'${p}'`)].join(" ");
     const cmd =
       `cd "${MODULE_DIR}" 2>/dev/null || exit 2; ` +
-      `(command -v sha256sum >/dev/null 2>&1 && sha256sum ${quotedTargets}) || ` +
-      `(/system/bin/sha256sum ${quotedTargets})`;
+      `(command -v sha256sum >/dev/null 2>&1 && sha256sum -- ${quotedTargets}) || ` +
+      `(/system/bin/sha256sum -- ${quotedTargets})`;
 
     const res = await execRootWithTimeout(cmd, 3500);
+    if (res.errno === 124) {
+      // Transient startup contention (slow flash / busy root shell), not evidence of tampering:
+      // keep the signature-verified verdict and the native Rust verdict, and retry shortly
+      // instead of permanently downgrading an official build to "local".
+      liveVerifyTimeouts += 1;
+      recordDiagEvent(`build provenance: sha256sum timed out (attempt ${liveVerifyTimeouts})`);
+      if (liveVerifyTimeouts < LIVE_VERIFY_MAX_TIMEOUT_RETRIES) {
+        window.setTimeout(verifyLiveAndRefresh, LIVE_VERIFY_RETRY_DELAY_MS);
+      } else {
+        liveVerifyTimeouts = 0;
+      }
+      return;
+    }
+    liveVerifyDone = true;
+    liveVerifyTimeouts = 0;
     let liveOk = false;
     if (res.errno === 0 && res.stdout) {
       const observed = new Map();

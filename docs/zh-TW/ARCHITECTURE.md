@@ -54,9 +54,9 @@ flowchart LR
 
 | 目錄 / 檔案 | 職責邊界 |
 | :--- | :--- |
-| `bootvine-android/` | Android 核心守護行程與探針引擎（純安全 Rust）：多來源開機日誌剖析、多廠牌探針合成、開機報告與節點耗時溯源（`boot_report.rs`）、三段版本評估與解析度偵測（`compat_probe.rs`）、RSA-2048 建置簽章與完整性驗證（`build_provenance.rs`）、莫內種子色擷取及 `SurfaceHost` 排程 |
-| `android-surface-host/` | 獨立 `app_process` 畫布宿主（`bootvine.SurfaceHost`）：支援 Android 10–17 最頂層圖層建立（`BLASTBufferQueue` / Legacy `Surface`）、多來源原生解析度即時追蹤、CJK 雙寬字元跨格置中繪製、背景不透明度控制與餘弦平滑淡出 |
-| `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的純函式狀態機與 TUI 視圖繪製核心：維持跨平台無關性，支援 `kmscon` / `console` 雙套字形與色盤、`PanelOptions` 子面板顯隱控制及 `TreeColumnMode` 直立螢幕精簡雙欄適配 |
+| `bootvine-android/` | Android 核心守護行程與探針引擎（純安全 Rust）：多來源開機日誌剖析、多廠牌探針合成、開機報告與節點耗時溯源（`boot_report.rs`）、三段版本評估與解析度偵測（`compat_probe.rs`）、RSA-2048 建置簽章與完整性驗證（`build_provenance.rs`）、莫內種子色擷取、開機中途時鐘跳變重校準（`MonotonicLogcatRebaser`）及 `SurfaceHost` 排程；執行期依職責拆分為 `runtime/{surface_host,watchers,renderer,live_boot,replay}`，合成器拆分為 `synthesizer/{native,vendor,framework,report}` |
+| `android-surface-host/` | 獨立 `app_process` 畫布宿主（`bootvine.SurfaceHost`）：支援 Android 10–17 最頂層圖層建立（`BLASTBufferQueue` / Legacy `Surface`）、多來源原生解析度即時追蹤、CJK 雙寬字元跨格置中繪製、背景不透明度控制、開機方向（跟隨實機 / 鎖定橫直向，`[display] orientation`）與橫向髒列旋轉快取及餘弦平滑淡出 |
+| `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的純函式狀態機與 TUI 視圖繪製核心：維持跨平台無關性，支援 `kmscon` / `console` 雙套字形與色盤、`PanelOptions` 子面板顯隱控制及 `TreeColumnMode` 直立螢幕精簡雙欄適配，以及 `pin_timeline` 底部耗時條圖高度預留（核心預設 `false` 與上游一致，Android 端預設開啟） |
 | `packaging/ksu-module/` | 免掛載（`skip_mount`）通用模組包範本：含多語言窄螢幕預檢與免重開機熱更新 `customize.sh`、模組化 5 分頁 MD3 `webroot/`、`module.prop`、`config.toml`、`post-fs-data.sh` 與 `action.sh` |
 | `scripts/` | 自動化 `javac`/`d8` 編譯、多架構（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉編譯、RSA-2048 建置清單簽署（`generate-build-info.py`）、展示資料剝離（`strip-webui-demo.py`）與模組 ZIP 打包腳本 |
 
@@ -65,10 +65,10 @@ flowchart LR
 ## 四、核心元件機制說明
 
 ### 1. `bootvine-android`（守護行程與合成器）
-- **多來源剖析器（`boot_events.rs`）**：統一將核心 `kmsg`/`dmesg`、AOSP `monotonic logcat`、廠牌階段探針（`phoenix` / `bootprof` / `boot_kpi`）、`ro.boottime.*` 屬性以及多磁碟區 `build.prop` 正規化為帶單調時間戳記的 `AndroidEvent` 串流。
-- **雙階段狀態合成（`synthesizer.rs`）**：Stage 1 追蹤 `early-mount`、`post-fs-data`、Root 模組執行樹與 `Zygote` 預載；於 `SystemServer` 啟動時觸發 `SwitchRoot` 進入 Stage 2，依 `BootPhase 100..1000` 掛載框架服務並將 `APK & APEX Package Scan` 巢狀收斂於 `PackageManagerService` 之下。
+- **多來源剖析器（`boot_events.rs`）**：統一將核心 `kmsg`/`dmesg`、AOSP `monotonic logcat`、廠牌階段探針（`phoenix` / `bootprof` / `boot_kpi`）、`ro.boottime.*` 屬性以及多磁碟區 `build.prop` 正規化為帶單調時間戳記的 `AndroidEvent` 串流。針對高通等裝置開機中途 `time_daemon` 校正即時時鐘、導致 `logcat -v monotonic` 時間戳記整體跳變的問題，`MonotonicLogcatRebaser`（即時串流）與 `parse_monotonic_logcat_lines`（`--reconstruct`）會藉由 `boot_progress_*` 錨點把時間戳記重校準回真實單調時鐘。
+- **雙階段狀態合成（`synthesizer.rs` 與 `synthesizer/*` 子模組）**：Stage 1 追蹤 `early-mount`、`post-fs-data`、Root 模組執行樹與 `Zygote` 預載；於 `SystemServer` 啟動時觸發 `SwitchRoot` 進入 Stage 2，依 `BootPhase 100..1000` 掛載框架服務並將 `APK & APEX Package Scan` 巢狀收斂於 `PackageManagerService` 之下。
 - **二進位幀差分協定（`frame_protocol.rs`）**：比對前後兩幀 `ratatui_core::buffer::Buffer`，僅將變動的儲存格編碼為緊湊的 `BVF1` 二進位封包透過標準輸入管線推送給 `SurfaceHost`，大幅降低開機期 CPU 與 IPC 負擔。
-- **開機耗時報告與節點溯源（`boot_report.rs`）**：執行收尾時於記憶體寫入 `/dev/bootvine-report.json`，記錄全量服務節點的精確起訖區間、時間來源依據、信賴度等級及最慢任務排行，供 WebUI「啟動報告」與 `--mode report-json` 直接使用。
+- **開機耗時報告與節點溯源（`boot_report.rs`）**：執行收尾時於記憶體寫入 `/dev/bootvine-report.json`，記錄全量服務節點的精確起訖區間、時間來源依據、信賴度等級及最慢任務排行，供 WebUI「啟動報告」與 `--mode report-json` 直接使用；`build_report` 同時對階段耗時做邊界防禦，確保 `stage1_ms <= total_ms` 且 `stage1_ms + stage2_ms == total_ms`。
 
 ### 2. `android-surface-host`（原生畫布宿主）
 - 透過與目前 ABI 相符的 `app_process64` / `app_process32` 獨立執行 `bootvine.SurfaceHost`，自動從 `init.zygote*.rc` 與 `init.environ.rc` 補齊早期圖形 HAL 與 `APEX` 執行期環境變數。

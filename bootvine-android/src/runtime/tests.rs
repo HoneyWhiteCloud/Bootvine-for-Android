@@ -941,3 +941,132 @@ fn surface_host_command_forwards_orientation_and_dump_text_adapts_landscape() {
         (68, 40)
     );
 }
+
+#[test]
+fn preview_jumping_past_boot_end_keeps_basic_stage_two_handoff_and_reports_real_exit_status() {
+    use std::{
+        path::Path,
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    use bootvine_android::{
+        android_vocabulary::android_vocabulary,
+        boot_events::AndroidEvent,
+        boot_report::{CaptureMode, TimeSource},
+        synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::{
+        BootProgress, BootState, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    };
+
+    use super::{SurfaceHostProcess, pump_preview_events};
+
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    let end = Duration::from_secs(16);
+    let events = vec![AndroidEvent::BootCompleted {
+        at: end,
+        source: TimeSource::Fallback,
+    }];
+    let mut cursor = 0;
+    // A stalled frame jumps simulated time straight past the end of the recorded boot.
+    pump_preview_events(
+        &events,
+        &mut cursor,
+        Duration::from_secs(20),
+        end,
+        &mut synth,
+        &mut state,
+    );
+    assert_eq!(cursor, 1);
+    assert_eq!(state.progress(), BootProgress::Finished);
+    let origin = BootOrigin {
+        host: "TestDevice".to_owned(),
+        system: OriginDetail::Known("Android 16".to_owned()),
+        generation: OriginDetail::Unknown,
+        kernel: "Linux 6.6".to_owned(),
+    };
+    let report = synth.build_report(
+        &origin,
+        CaptureMode::Reconstructed,
+        "boot-preview-jump".to_owned(),
+        Duration::from_millis(250),
+    );
+    assert_eq!(report.total_ms, 16_000);
+    assert_eq!(report.stage1_ms, 8_000);
+    assert_eq!(report.stage2_ms, 8_000);
+
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 3"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn short-lived child");
+    let stdin = child.stdin.take();
+    thread::sleep(Duration::from_millis(300));
+    let mut proc = SurfaceHostProcess {
+        child,
+        stdin,
+        fade_out_ms: 0,
+        exited: false,
+    };
+    let note = proc.kill_and_reap();
+    assert!(proc.exited);
+    assert!(
+        note.contains('3'),
+        "already-dead child must report its real exit status, got {note:?}"
+    );
+}
+
+#[test]
+fn incremental_probe_poll_waits_for_split_lines_and_accepts_stable_unterminated_tail() {
+    use std::{env, fs, io::Write as _, process::id as current_pid};
+
+    use bootvine_android::boot_events::parse_phoenix_line;
+
+    use super::{VendorProbeCursor, poll_incremental_file};
+
+    let base = env::temp_dir().join(format!("bootvine-probe-split-{}", current_pid()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+    let probe_file = base.join("phoenix");
+
+    fs::write(
+        &probe_file,
+        b"1200.000000 : 1-init : STAGE_ANDROID_SYSTEMSERVER_INIT_START\n2400.000000 : 1-init : STAGE_ANDROID_PMS_SC",
+    )
+    .expect("write partial phoenix");
+    let mut cursor = VendorProbeCursor::default();
+    let first = poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line);
+    assert_eq!(first.len(), 1, "split trailing line must be held back");
+
+    // The writer finishes the line: it is parsed exactly once, in full.
+    let mut handle = fs::OpenOptions::new()
+        .append(true)
+        .open(&probe_file)
+        .expect("open append");
+    handle.write_all(b"AN_START\n").expect("finish line");
+    let second = poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line);
+    assert_eq!(second.len(), 1);
+    assert!(poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line).is_empty());
+
+    // A tail without any newline that stays unchanged is consumed on the next poll.
+    handle
+        .write_all(b"3600.000000 : 1-init : STAGE_ANDROID_AMS_READY")
+        .expect("append unterminated line");
+    assert!(poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line).is_empty());
+    let stable = poll_incremental_file(&probe_file, &mut cursor, parse_phoenix_line);
+    assert_eq!(stable.len(), 1);
+
+    let _ = fs::remove_dir_all(&base);
+}

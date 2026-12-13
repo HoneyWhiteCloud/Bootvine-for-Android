@@ -42,7 +42,7 @@ use self::{
     },
     replay::{
         build_reconstructed_report_json, collect_recorded_boot_events, preview_wall_clock_limit,
-        resolve_dump_text_dimensions,
+        pump_preview_events, resolve_dump_text_dimensions,
     },
     surface_host::{
         SurfaceHostProcess, ZygoteRuntimeEnv, await_surface_handshake, build_surface_host_command,

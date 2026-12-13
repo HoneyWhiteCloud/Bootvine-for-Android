@@ -119,6 +119,11 @@ if [ -d "$INSTALLED_MOD_DIR" ] && [ ! -f "$INSTALLED_MOD_DIR/remove" ]; then
   fi
 fi
 
+if [ "$IS_UPGRADE" -eq 1 ]; then
+  # Stale WebUI live-preview scratch files from older releases must never block a hot upgrade.
+  rm -f "$INSTALLED_MOD_DIR/.preview-config.toml" "$INSTALLED_MOD_DIR/.preview-config.toml.tmp" 2>/dev/null
+fi
+
 has_hardware_volume_keys() {
   [ -x /system/bin/getevent ] || return 1
   /system/bin/getevent -lp 2>/dev/null | {
@@ -345,6 +350,7 @@ is_non_backend_relpath() {
   case "$1" in
     webroot/*) return 0 ;;
     module.prop|config.toml|compat-report.json|compat-report.json.tmp) return 0 ;;
+    .preview-config.toml|.preview-config.toml.tmp) return 0 ;;
     customize.sh|META-INF/*|.ksu_hot_install) return 0 ;;
     *) return 1 ;;
   esac
@@ -548,9 +554,18 @@ sync_live_webui_inplace() {
     rm -rf "$new_web" "$prop_tmp" "$rep_tmp" 2>/dev/null
     return 1
   fi
+
+  # module.prop must stay in lockstep with webroot/js/build-info.js (RSA manifest); roll back on failure.
+  if ! mv -f "$prop_tmp" "$INSTALLED_MOD_DIR/module.prop" 2>/dev/null; then
+    rm -rf "$INSTALLED_MOD_DIR/webroot" 2>/dev/null
+    if [ -d "$old_web" ]; then
+      mv -f "$old_web" "$INSTALLED_MOD_DIR/webroot" 2>/dev/null
+    fi
+    rm -rf "$new_web" "$prop_tmp" "$rep_tmp" 2>/dev/null
+    return 1
+  fi
   rm -rf "$old_web" 2>/dev/null
 
-  mv -f "$prop_tmp" "$INSTALLED_MOD_DIR/module.prop" 2>/dev/null || rm -f "$prop_tmp" 2>/dev/null
   if [ -f "$rep_tmp" ]; then
     mv -f "$rep_tmp" "$INSTALLED_MOD_DIR/compat-report.json" 2>/dev/null || rm -f "$rep_tmp" 2>/dev/null
   fi
@@ -587,9 +602,10 @@ if [ "$CAN_HOT_UPDATE_WEBUI" -eq 1 ]; then
         rm -rf "$MODPATH" 2>/dev/null
         rmdir "${MODPATH%/*}" 2>/dev/null || true
         cd / 2>/dev/null || true
-        if [ -n "${TMPDIR:-}" ] && [ "$TMPDIR" != "/" ]; then
-          rm -rf "$TMPDIR" 2>/dev/null
-        fi
+        case "${TMPDIR:-}" in
+          ''|/|/tmp|/tmp/|/dev|/dev/|/data|/data/|/data/adb|/data/adb/|/data/local|/data/local/|/data/local/tmp|/data/local/tmp/) ;;
+          *) rm -rf "$TMPDIR" 2>/dev/null ;;
+        esac
         ui_print "- Done"
         exit 0
       fi
@@ -611,6 +627,9 @@ fi
 
 if [ "$NO_REBOOT_APPLIED" -eq 1 ]; then
   ui_print "$(msg '- 安装完成！本次更新无需重启设备，可直接打开 WebUI 使用' '- 安裝完成！本次更新無需重啟設備，可直接開啟 WebUI 使用' '- Installed! No device reboot required; open WebUI right away')"
+  if [ "${KSU:-}" = "true" ] && [ "${KSU_HAS_HOT_INSTALL:-}" != "true" ]; then
+    ui_print "$(msg '- 提示：管理器可能仍显示“待重启”，仅用于同步模块元数据，不影响当前使用' '- 提示：管理器可能仍顯示「待重啟」，僅用於同步模組中繼資料，不影響目前使用' '- Note: your manager may still show a pending reboot; it only syncs module metadata and does not affect current use')"
+  fi
 else
   ui_print "$(msg '- 安装完成！免挂载模式 (skip_mount)' '- 安裝完成！免掛載模式 (skip_mount)' '- Installed! Mode: Mountless (skip_mount)')"
   ui_print "$(msg '- 可在管理器打开 WebUI 调整参数或点击运行预览' '- 可在管理器開啟 WebUI 調整參數或點擊執行預覽' '- Open WebUI to configure or tap Action to preview')"

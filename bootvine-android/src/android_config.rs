@@ -1,9 +1,11 @@
 use std::{
+    borrow::Cow,
     fs,
-    io::Read,
+    io::{self, Read},
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{ChildStdout, Command, Output, Stdio},
     str::from_utf8,
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
@@ -383,6 +385,11 @@ pub fn extract_monet_rgb_from_bytes(bytes: &[u8]) -> Option<(u8, u8, u8)> {
 pub const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_millis(2000);
 
 #[must_use]
+pub fn decode_utf8_lenient_cow(bytes: &[u8]) -> Cow<'_, str> {
+    from_utf8(bytes).map_or_else(|_| Cow::Owned(decode_utf8_lenient(bytes)), Cow::Borrowed)
+}
+
+#[must_use]
 pub fn decode_utf8_lenient(bytes: &[u8]) -> String {
     if let Ok(valid) = from_utf8(bytes) {
         return valid.to_owned();
@@ -411,30 +418,39 @@ pub fn decode_utf8_lenient(bytes: &[u8]) -> String {
     out
 }
 
+/// Upper bound of stdout bytes retained from a helper command (e.g. `getprop`, `dumpsys`).
+const MAX_CMD_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+/// Bounded wait for the stdout reader thread once the child exited or was killed.
+const CMD_READER_GRACE: Duration = Duration::from_millis(250);
+
+fn spawn_capped_stdout_reader(mut stdout: ChildStdout) -> Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout)
+            .take(MAX_CMD_OUTPUT_BYTES)
+            .read_to_end(&mut buf);
+        // Keep draining so a chatty child never blocks on a full pipe.
+        let _ = io::copy(&mut stdout, &mut io::sink());
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Runs a helper command with a hard deadline, capturing at most `MAX_CMD_OUTPUT_BYTES`
+/// of stdout. Stderr is discarded (`Output::stderr` is always empty) so no extra reader
+/// thread is spawned per call.
 #[must_use]
 pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .ok()?;
 
-    let stdout_handle = child.stdout.take().map(|mut out| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut err| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = err.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let stdout_rx = child.stdout.take().map(spawn_capped_stdout_reader);
 
     let deadline = Instant::now().checked_add(timeout);
     let status = loop {
@@ -456,18 +472,14 @@ pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration)
         }
     };
 
+    // Bounded wait: a grandchild inheriting the pipe must not wedge the caller.
+    let stdout = stdout_rx.and_then(|rx| rx.recv_timeout(CMD_READER_GRACE).ok());
     let exit_status = status?;
-    let stdout = stdout_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
 
     Some(Output {
         status: exit_status,
-        stdout,
-        stderr,
+        stdout: stdout.unwrap_or_default(),
+        stderr: Vec::new(),
     })
 }
 
@@ -1570,6 +1582,17 @@ enable-vendor-probe = true
     }
 
     #[test]
+    fn decode_utf8_lenient_cow_borrows_valid_input_and_repairs_invalid_input() {
+        assert!(matches!(
+            decode_utf8_lenient_cow(b"valid line"),
+            Cow::Borrowed("valid line")
+        ));
+        let repaired = decode_utf8_lenient_cow(b"bad \xff byte");
+        assert!(matches!(repaired, Cow::Owned(_)));
+        assert_eq!(repaired, "bad \u{FFFD} byte");
+    }
+
+    #[test]
     fn run_command_with_timeout_returns_output_and_enforces_deadline() {
         if Path::new("/bin/sh").exists() {
             let ok = run_command_with_timeout(
@@ -1584,6 +1607,21 @@ enable-vendor-probe = true
             let timed_out =
                 run_command_with_timeout("/bin/sh", &["-c", "sleep 2"], Duration::from_millis(60));
             assert!(timed_out.is_none());
+        }
+    }
+
+    #[test]
+    fn run_command_with_timeout_caps_stdout_and_discards_stderr() {
+        if Path::new("/bin/sh").exists() {
+            let out = run_command_with_timeout(
+                "/bin/sh",
+                &["-c", "head -c 5000000 /dev/zero; echo err >&2"],
+                Duration::from_secs(10),
+            )
+            .expect("bounded command should finish before timeout");
+            assert!(out.status.success());
+            assert_eq!(out.stdout.len(), 4 * 1024 * 1024);
+            assert!(out.stderr.is_empty());
         }
     }
 

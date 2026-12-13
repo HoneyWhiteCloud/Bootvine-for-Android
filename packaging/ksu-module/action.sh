@@ -54,6 +54,15 @@ cleanup() {
     rm -f "$PIDFILE"
     PIDFILE_OWNED=0
   fi
+  # WebUI dirty-preview scratch config lives in RAM only; delete just that exact shape of path.
+  case "$PREVIEW_CONFIG" in
+    /dev/bootvine-preview-*.toml)
+      case "$PREVIEW_CONFIG" in
+        */../*|*/./*|*' '*) ;;
+        *) rm -f "$PREVIEW_CONFIG" 2>/dev/null ;;
+      esac
+      ;;
+  esac
   release_lock
 }
 

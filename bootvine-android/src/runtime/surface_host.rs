@@ -101,10 +101,16 @@ impl SurfaceHostProcess {
         self.exited = true;
     }
 
-    fn kill_and_reap(&mut self) -> String {
+    pub(super) fn kill_and_reap(&mut self) -> String {
         drop(self.stdin.take());
         if self.exited {
             return "already exited".to_owned();
+        }
+        // Report the real exit status when the child already died on its own, instead of
+        // racing it with a kill that would surface as SIGKILL.
+        if let Ok(Some(status)) = self.child.try_wait() {
+            self.exited = true;
+            return format!("{status}");
         }
         let _ = self.child.kill();
         let note = match self.child.wait() {

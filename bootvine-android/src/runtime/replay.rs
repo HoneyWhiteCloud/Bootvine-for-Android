@@ -221,7 +221,7 @@ pub(super) fn collect_recorded_boot_events(
     (origin, modules, max_ts)
 }
 
-fn pump_preview_events(
+pub(super) fn pump_preview_events(
     events: &[AndroidEvent],
     cursor: &mut usize,
     simulated_now: Duration,
@@ -234,14 +234,22 @@ fn pump_preview_events(
         if ev_ts > simulated_now {
             break;
         }
+        // Same Stage 1 -> Stage 2 handoff as `replay_recorded_events_to_completion`, so a
+        // frame stall / high preview speed that jumps straight past the end of the boot
+        // cannot collapse Stage 2 to zero length.
+        if matches!(events[*cursor], AndroidEvent::BootCompleted { .. }) && synth.is_stage_one() {
+            for change in synth.advance_basic_stage_two(end_boot_ts / 2) {
+                state.apply(change);
+            }
+        }
         for change in synth.ingest(events[*cursor].clone()) {
             state.apply(change);
         }
         *cursor += 1;
     }
 
-    if synth.is_stage_one() && simulated_now >= end_boot_ts / 2 && simulated_now < end_boot_ts {
-        for change in synth.advance_basic_stage_two(simulated_now) {
+    if synth.is_stage_one() && simulated_now >= end_boot_ts / 2 {
+        for change in synth.advance_basic_stage_two(simulated_now.min(end_boot_ts)) {
             state.apply(change);
         }
     }

@@ -32,19 +32,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Verify LF line endings on shell & module scripts
+      - name: Verify LF line endings on all tracked text files
         run: |
-          echo "Checking shell scripts and module metadata for CRLF (\r)..."
-          if grep -rn $'\r' \
-            module.yaml \
-            docs/STORE.md \
-            scripts/*.sh \
-            packaging/ksu-module/*.sh \
-            packaging/ksu-module/module.prop \
-            packaging/ksu-module/config.toml \
-            packaging/ksu-module/META-INF/com/google/android/update-binary \
-            packaging/ksu-module/META-INF/com/google/android/updater-script; then
-            echo "::error::CRLF line endings detected in Android/Linux scripts or metadata! Please convert to LF."
+          echo "Checking every tracked non-.ps1 text file for CRLF (\r)..."
+          bad=0
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              *.ps1|*.png|*.ttf|*.otf|*.jar|*.zip) continue ;;
+            esac
+            [ -f "$f" ] || continue
+            if grep -Iq . "$f" && grep -Iq $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings detected (AGENTS.md Rule 4 requires LF); please convert to LF."
+              bad=1
+            fi
+          done < <(git ls-files -z)
+          if [ "$bad" -ne 0 ]; then
             exit 1
           fi
 

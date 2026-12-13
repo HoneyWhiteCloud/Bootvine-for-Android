@@ -10,7 +10,7 @@ Android Root modules—especially those running `post-fs-data.sh` early-boot hoo
 
 - A malicious redistributor can unpack an official ZIP, append a few hidden commands to `customize.sh`, `post-fs-data.sh`, or WebUI root shell calls—or swap in a trojanized binary—and re-upload the archive as an "optimized mirror", silently executing arbitrary malicious payloads as `root` during early boot (stealing private data, planting persistent backdoors, or corrupting partitions).
 - To defend users against third-party tampering, both the native Rust daemon ([`build_provenance.rs`](../../bootvine-android/src/build_provenance.rs)) and the WebUI frontend ([`build-verify.js`](../../packaging/ksu-module/webroot/js/build-verify.js)) perform **mutually interlocked offline RSA-2048 manifest signature verification and full-file SHA-256 integrity checks**:
-  - If any binary, DEX archive, boot script, or WebUI file is altered or replaced—or if untracked files are injected into `webroot/`—the flash console, the persistent WebUI top notice bar, and `/dev/bootvine.log` immediately flag **"Unofficial build signature"** to warn you that the package is not an authentic unmodified release.
+  - If any binary, DEX archive, boot script, or WebUI file is altered or replaced—or if untracked files are injected into `webroot/`—the flash console, the floating WebUI notice banner (dismissible for the current session), and `/dev/bootvine.log` immediately flag **"Unofficial build signature"** to warn you that the package is not an authentic unmodified release.
   - **Zero Feature Restrictions**: Provenance verification is strictly for tamper alerting and channel transparency; it **never disables, locks, or degrades any module feature**.
 
 ---
@@ -31,7 +31,7 @@ An official signature proves a ZIP was not tampered with by third parties, while
 
 Once `gh attestation verify` confirms the binary matches the public source tree, auditing the security boundary takes only minutes:
 
-- **Zero Networking Crates & Zero Outbound Capability**: Inspect [`Cargo.toml`](../../Cargo.toml) and [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml)—dependencies consist solely of `clap`, `ratatui-core`, `rustix` (`fs`/`time`/`process`), `serde`, and `toml`, with zero HTTP, socket, or networking libraries, zero network calls, and zero telemetry.
+- **Zero Networking Crates & Zero Outbound Capability**: Inspect [`Cargo.toml`](../../Cargo.toml) and [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml)—dependencies consist solely of `clap`, `ratatui-core`, `rustix` (`fs`/`time`), `serde`, and `toml`, with zero HTTP, socket, or networking libraries, zero network calls, and zero telemetry.
 - **Workspace-Wide `#![forbid(unsafe_code)]`**: Eliminates raw pointer tricks and memory-corruption payloads across all Rust crates (verifiable via `grep -rn "unsafe" bootvine-android/ bootvine-screen/`).
 - **Mountless (`skip_mount`) & Transparent Scripts**: Contains only 3 short, readable shell scripts (`customize.sh`, `post-fs-data.sh`, `action.sh`) and a single-file [`SurfaceHost.java`](../../android-surface-host/src/bootvine/SurfaceHost.java); modifies zero system partitions and writes runtime logs exclusively to RAM (`/dev/bootvine*`).
 

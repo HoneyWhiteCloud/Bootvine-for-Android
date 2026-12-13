@@ -785,6 +785,15 @@ fn check_no_untracked_webroot_files(
     true
 }
 
+/// True when both paths resolve to the same on-disk file, so the (already verified)
+/// module binary does not need to be read and hashed a second time.
+fn is_same_file(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(lhs), Ok(rhs)) => lhs == rhs,
+        _ => false,
+    }
+}
+
 fn verify_live_files_on_disk(
     module_dir: &Path,
     info: &ParsedBuildInfo,
@@ -798,7 +807,9 @@ fn verify_live_files_on_disk(
         return false;
     }
 
-    if let Some(exe_path) = running_exe {
+    if let Some(exe_path) = running_exe
+        && !is_same_file(&bin_path, exe_path)
+    {
         let Ok(exe_sha) = sha256_regular_file_hex(exe_path) else {
             return false;
         };
@@ -926,6 +937,26 @@ mod tests {
         assert!(!prov.official_signature_valid);
         assert!(!prov.live_integrity_ok);
         assert_eq!(prov.status, BuildStatus::Local);
+    }
+
+    #[test]
+    fn same_file_detection_dedups_module_binary_and_running_exe_hashing() {
+        use std::process::id as current_pid;
+
+        let tmp = env::temp_dir().join(format!("bootvine-prov-samefile-{}", current_pid()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("bin")).expect("create bin dir");
+        let bin = tmp.join("bin/bootvine-android");
+        let other = tmp.join("bin/other");
+        fs::write(&bin, b"payload").expect("write bin");
+        fs::write(&other, b"payload").expect("write other");
+        let dotted = tmp.join("bin/../bin/bootvine-android");
+
+        assert!(is_same_file(&bin, &bin));
+        assert!(is_same_file(&bin, &dotted));
+        assert!(!is_same_file(&bin, &other));
+        assert!(!is_same_file(&bin, &tmp.join("bin/missing")));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

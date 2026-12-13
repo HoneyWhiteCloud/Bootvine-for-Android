@@ -7,14 +7,14 @@ body:
     attributes:
       value: |
         感谢反馈问题！为快速定位底层兼容性差异，请尽量完整填写下方环境信息。
-        > 💡 **快捷提示**：如果设备能正常开机，可直接打开模块 **WebUI -> 兼容性检测 -> 一键复制反馈报告** 粘贴到下方；若遇到卡开机问题，请先参考 [README 救砖与恢复指南](https://github.com/HoneyWhiteCloud/Bootvine-for-Android#卡开机救砖与卸载恢复指南) 禁用模块后再提取日志。
+        > 💡 **快捷提示**：如果设备能正常开机，可直接打开模块 **WebUI -> 兼容性检测 -> 一键复制反馈报告** 粘贴到下方；若遇到卡开机问题，请先参考 [救砖与恢复指南 (docs/zh-CN/USAGE.md)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/blob/main/docs/zh-CN/USAGE.md#四卡开机救砖与无损卸载指南) 禁用模块后再提取日志。
 
   - type: input
     id: module_version
     attributes:
       label: 模块版本与刷入包类型 / Module Version & Package
       description: 请填写刷入的版本号及包名后缀（例如 universal 或 arm64-v8a）
-      placeholder: "v0.2.4 (bootvine-android-v0.2.4-universal.zip)"
+      placeholder: "v0.3.0 (bootvine-300-v0.3.0.zip)"
     validations:
       required: true
 

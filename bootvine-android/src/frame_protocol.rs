@@ -112,12 +112,18 @@ fn collect_dirty_mask(previous: Option<&Buffer>, current: &Buffer, full_clear: b
         return vec![true; total];
     };
     let mut base_dirty = vec![false; total];
+    let mut any_dirty = false;
     for (index, cell) in current.content.iter().enumerate() {
         let unchanged = prev
             .content
             .get(index)
             .is_some_and(|prev_cell| cell_visually_equal(prev_cell, cell));
         base_dirty[index] = !unchanged;
+        any_dirty |= !unchanged;
+    }
+    if !any_dirty {
+        // Idle frame: nothing to expand for wide/skip neighbours.
+        return base_dirty;
     }
     let mut expanded = base_dirty.clone();
     let width = usize::from(current.area.width);
@@ -435,6 +441,17 @@ mod tests {
         assert!(!decoded.cells[7].wide_lead);
         assert!(!decoded.cells[7].bold);
         assert!(decoded.cells[7].symbol.is_empty());
+    }
+
+    #[test]
+    fn identical_frames_encode_header_only_diff() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 2));
+        buf.set_string(0, 0, "中a", Style::new().fg(Color::Green));
+        let packet = encode_frame_diff(Some(&buf), &buf.clone());
+        assert_eq!(packet.len(), 13);
+        let decoded = decode_frame_packet(&packet).expect("valid idle diff");
+        assert!(!decoded.full_clear);
+        assert!(decoded.cells.is_empty());
     }
 
     #[test]

@@ -231,6 +231,12 @@ fn pump_live_boot_events(
         }
     }
 
+    // Boot already reported finished and the boot animation is gone: nothing left to
+    // learn from `getprop` / vendor probes, so stop forking `getprop` every 160ms.
+    if state.progress() == BootProgress::Finished && poll_state.bootanim_exited {
+        return;
+    }
+
     if now
         .checked_sub(poll_state.last_prop_poll)
         .unwrap_or(Duration::ZERO)
@@ -477,6 +483,33 @@ pub(super) const fn should_persist_live_report(
     matches!(progress, BootProgress::Finished) || sys_boot_completed
 }
 
+/// Drains watcher events after the watchers stopped. `leftover_offsets` is `Some` only when
+/// no render loop ran (boot completed before `SurfaceFlinger` was ready): the vendor probes
+/// were then never polled after startup, so take one last snapshot to keep Phoenix /
+/// Bootprof / KPI milestones in the persisted report.
+fn drain_final_live_events(
+    rx: &Receiver<AndroidEvent>,
+    synth: &mut AndroidBootSynthesizer,
+    state: &mut BootState,
+    leftover_offsets: Option<ProbeCursors>,
+    cfg: &FullAndroidConfig,
+) {
+    while let Ok(event) = rx.try_recv() {
+        for change in synth.ingest(event) {
+            state.apply(change);
+        }
+    }
+    if let Some(mut final_offsets) = leftover_offsets
+        && cfg.android.effective_sources().enable_vendor_probe
+    {
+        for probe_event in poll_new_vendor_probe_events(&mut final_offsets) {
+            for change in synth.ingest(probe_event) {
+                state.apply(change);
+            }
+        }
+    }
+}
+
 pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
     let Some(_instance_guard) = SingleInstanceGuard::try_acquire(
         Path::new(INSTANCE_LOCK_PATH),
@@ -518,6 +551,7 @@ pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
         .checked_add(Duration::from_secs(cfg.android.sf_wait_seconds))
         .map_or(hard_deadline, |deadline| deadline.min(hard_deadline));
     let mut boot_completed_before_sf = false;
+    let mut leftover_offsets: Option<ProbeCursors> = None;
     match wait_for_surfaceflinger_ready(sf_wait_deadline) {
         SurfaceWait::Ready => {
             log_live_milestone("SurfaceFlinger ready; entering render loop");
@@ -538,6 +572,7 @@ pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
                 "sys.boot_completed=1 before SurfaceFlinger ready; skipping overlay",
             );
             boot_completed_before_sf = true;
+            leftover_offsets = Some(offsets);
         }
         SurfaceWait::TimedOut => {
             log_live_milestone("timed out waiting for SurfaceFlinger; exiting");
@@ -547,11 +582,7 @@ pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
     }
 
     watchers.stop();
-    while let Ok(event) = rx.try_recv() {
-        for change in synth.ingest(event) {
-            state.apply(change);
-        }
-    }
+    drain_final_live_events(&rx, &mut synth, &mut state, leftover_offsets, cfg);
 
     let sys_completed = boot_completed_before_sf || is_sys_boot_completed();
     if should_persist_live_report(state.progress(), sys_completed) {

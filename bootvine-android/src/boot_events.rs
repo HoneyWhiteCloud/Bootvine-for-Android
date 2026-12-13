@@ -532,10 +532,8 @@ fn split_monotonic_logcat_line(line: &str) -> Option<(i128, u32, &str, &str, &st
 #[must_use]
 pub fn parse_monotonic_logcat_line(line: &str) -> Option<AndroidEvent> {
     let (raw_ns, tid, level, tag, message) = split_monotonic_logcat_line(line)?;
-    if is_aosp_boot_event_tag(tag)
-        && let Some(ev) = parse_aosp_event_uptime_tag(tag, message)
-    {
-        return Some(ev);
+    if is_aosp_boot_event_tag(tag) {
+        return parse_aosp_event_uptime_tag(tag, message);
     }
     let at = duration_from_signed_nanos(raw_ns)?;
     if at > Duration::from_millis(AOSP_UPTIME_MAX_MS) {
@@ -550,6 +548,9 @@ const WALLCLOCK_REANCHOR_DRIFT_MS: u64 = 2_000;
 const WALLCLOCK_MAX_BACKWARD_JITTER_MS: u64 = 2_000;
 const AOSP_UPTIME_MAX_MS: u64 = 300_000;
 const MONOTONIC_REANCHOR_DRIFT_NS: u128 = 2_000_000_000;
+const MONOTONIC_TIGHTEN_DRIFT_NS: u128 = 20_000_000;
+const MONOTONIC_BACKWARD_RECALIBRATE_NS: i128 = 2_000_000_000;
+const MAX_STALE_NEGATIVE_REJECTS: u8 = 8;
 const LIVE_FUTURE_DRIFT_NS: i128 = 5_000_000_000;
 const AOSP_UPTIME_MAX_NS: u128 = 300_000_000_000;
 const EPOCH_JUMP_MIN_NS: i128 = 365_i128 * 86_400 * 1_000_000_000;
@@ -560,7 +561,23 @@ const EPOCH_JUMP_MIN_NS: i128 = 365_i128 * 86_400 * 1_000_000_000;
 #[derive(Clone, Debug, Default)]
 pub struct MonotonicLogcatRebaser {
     offset_ns: i128,
+    offset_source: OffsetSource,
     last_aosp_anchor_uptime: Option<Duration>,
+    seen_unshifted_live: bool,
+    high_water_ns: Option<i128>,
+    stale_negative_rejects: u8,
+}
+
+/// How the current rebase offset was obtained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OffsetSource {
+    /// No rebase applied yet (offset is zero).
+    #[default]
+    None,
+    /// Estimated from the live reader clock (includes pipe / scheduling latency).
+    LiveClockApprox,
+    /// Pinned by an exact AOSP `boot_progress_*` uptime payload.
+    AospAnchorExact,
 }
 
 impl MonotonicLogcatRebaser {
@@ -588,13 +605,7 @@ impl MonotonicLogcatRebaser {
                 .is_none_or(|prev| exact_uptime >= prev)
             {
                 self.last_aosp_anchor_uptime = Some(exact_uptime);
-                if let Ok(exact_ns) = i128::try_from(exact_uptime.as_nanos())
-                    && let Some(candidate_ns) = raw_ns.checked_sub(self.offset_ns)
-                    && candidate_ns.abs_diff(exact_ns) > MONOTONIC_REANCHOR_DRIFT_NS
-                    && let Some(new_offset) = raw_ns.checked_sub(exact_ns)
-                {
-                    self.offset_ns = new_offset;
-                }
+                self.apply_aosp_anchor(raw_ns, exact_uptime);
             }
             return map_aosp_boot_event_tag(tag, exact_uptime);
         }
@@ -603,16 +614,81 @@ impl MonotonicLogcatRebaser {
         let now_ns = i128::try_from(now.as_nanos()).ok()?;
         let max_live_ns = now_ns.checked_add(LIVE_FUTURE_DRIFT_NS)?;
         let candidate_ns = raw_ns.checked_sub(self.offset_ns);
-        let effective_ns = match candidate_ns {
-            Some(cand) if cand >= 0 && cand <= max_live_ns => cand,
-            _ if self.offset_ns != 0 && raw_ns >= 0 && raw_ns <= max_live_ns => raw_ns,
-            _ => {
-                self.offset_ns = raw_ns.checked_sub(now_ns)?;
-                now_ns
+        let candidate_in_range = candidate_ns.filter(|cand| (0..=max_live_ns).contains(cand));
+        let accepted_candidate = candidate_in_range.filter(|cand| !self.is_backward_jump(*cand));
+
+        let effective_ns = if let Some(cand) = accepted_candidate {
+            if self.offset_ns == 0 {
+                self.seen_unshifted_live = true;
             }
+            self.stale_negative_rejects = 0;
+            self.note_live_high_water(cand);
+            cand
+        } else if self.offset_ns != 0
+            && candidate_in_range.is_none()
+            && (0..=max_live_ns).contains(&raw_ns)
+        {
+            // Stale pre-jump line that still carries a plain small monotonic stamp.
+            raw_ns
+        } else if self.is_isolated_stale_negative(raw_ns) {
+            self.stale_negative_rejects += 1;
+            return None;
+        } else {
+            self.stale_negative_rejects = 0;
+            self.offset_ns = raw_ns.checked_sub(now_ns)?;
+            self.offset_source = OffsetSource::LiveClockApprox;
+            self.high_water_ns = Some(self.high_water_ns.map_or(now_ns, |hw| hw.max(now_ns)));
+            now_ns
         };
         let at = duration_from_signed_nanos(effective_ns)?;
         parse_logcat_payload(at, tid, level, tag, message)
+    }
+
+    fn apply_aosp_anchor(&mut self, raw_ns: i128, exact_uptime: Duration) {
+        let Ok(exact_ns) = i128::try_from(exact_uptime.as_nanos()) else {
+            return;
+        };
+        let Some(candidate_ns) = raw_ns.checked_sub(self.offset_ns) else {
+            return;
+        };
+        // An offset estimated from the live reader clock carries read latency, so the
+        // first exact anchor tightens it aggressively; otherwise only re-anchor on a
+        // large drift to avoid jitter.
+        let threshold = if self.offset_source == OffsetSource::LiveClockApprox {
+            MONOTONIC_TIGHTEN_DRIFT_NS
+        } else {
+            MONOTONIC_REANCHOR_DRIFT_NS
+        };
+        if candidate_ns.abs_diff(exact_ns) > threshold
+            && let Some(new_offset) = raw_ns.checked_sub(exact_ns)
+        {
+            self.offset_ns = new_offset;
+            self.offset_source = OffsetSource::AospAnchorExact;
+            self.high_water_ns = Some(exact_ns);
+        } else if self.offset_source == OffsetSource::LiveClockApprox {
+            self.offset_source = OffsetSource::AospAnchorExact;
+        }
+    }
+
+    fn note_live_high_water(&mut self, effective_ns: i128) {
+        self.high_water_ns = Some(
+            self.high_water_ns
+                .map_or(effective_ns, |hw| hw.max(effective_ns)),
+        );
+    }
+
+    fn is_backward_jump(&self, candidate_ns: i128) -> bool {
+        self.high_water_ns.is_some_and(|hw| {
+            hw.checked_sub(candidate_ns)
+                .is_some_and(|behind| behind > MONOTONIC_BACKWARD_RECALIBRATE_NS)
+        })
+    }
+
+    fn is_isolated_stale_negative(&self, raw_ns: i128) -> bool {
+        self.seen_unshifted_live
+            && self.offset_ns == 0
+            && raw_ns < -EPOCH_JUMP_MIN_NS
+            && self.stale_negative_rejects < MAX_STALE_NEGATIVE_REJECTS
     }
 }
 
@@ -654,9 +730,20 @@ pub fn parse_monotonic_logcat_lines(
             anchors.push((raw_ns, exact_ns));
         }
     }
-    let has_shifted_aosp_anchor = anchors
-        .iter()
-        .any(|&(raw_ns, exact_ns)| raw_ns.abs_diff(exact_ns) > MONOTONIC_REANCHOR_DRIFT_NS);
+    // Direction of the clock shift (sign of raw - exact uptime) for every shifted AOSP
+    // anchor, so a lone pre-jump negative anchor cannot suppress fallback rebasing of
+    // post-jump positive epoch-shifted framework lines (and vice versa).
+    let mut has_shifted_negative_anchor = false;
+    let mut has_shifted_positive_anchor = false;
+    for &(raw_ns, exact_ns) in &anchors {
+        if raw_ns.abs_diff(exact_ns) > MONOTONIC_REANCHOR_DRIFT_NS {
+            if raw_ns < exact_ns {
+                has_shifted_negative_anchor = true;
+            } else {
+                has_shifted_positive_anchor = true;
+            }
+        }
+    }
 
     let mut seen_unshifted_framework = false;
     let mut fallback_offset_ns: Option<i128> = None;
@@ -676,6 +763,11 @@ pub fn parse_monotonic_logcat_lines(
             continue;
         }
 
+        let shifted_same_direction = if raw_ns < 0 {
+            has_shifted_negative_anchor
+        } else {
+            has_shifted_positive_anchor
+        };
         let effective_ns = if let Some((anchor_raw_ns, anchor_mono_ns)) =
             nearest_monotonic_anchor(&anchors, raw_ns)
         {
@@ -694,7 +786,7 @@ pub fn parse_monotonic_logcat_lines(
         } else if raw_ns >= 0 && raw_ns <= max_allowed_ns {
             seen_unshifted_framework = true;
             raw_ns
-        } else if !has_shifted_aosp_anchor && !seen_unshifted_framework {
+        } else if !shifted_same_direction && !seen_unshifted_framework {
             let offset = if let Some(existing) = fallback_offset_ns {
                 existing
             } else if !(0..EPOCH_JUMP_MIN_NS).contains(&raw_ns)
@@ -883,20 +975,6 @@ fn parse_hms_millis(hms: &str) -> Option<u64> {
     total_secs.checked_mul(1000)?.checked_add(millis)
 }
 
-fn parse_uptime_millis_payload(message: &str, fallback_at: Duration) -> Duration {
-    let token = message
-        .trim()
-        .trim_start_matches('[')
-        .split([',', ']', ' '])
-        .next()
-        .unwrap_or("");
-    token
-        .parse::<u64>()
-        .ok()
-        .filter(|ms| *ms > 0 && *ms <= AOSP_UPTIME_MAX_MS)
-        .map_or(fallback_at, Duration::from_millis)
-}
-
 fn parse_aosp_uptime_payload(message: &str) -> Option<Duration> {
     let exact_ms = message
         .trim()
@@ -949,15 +1027,6 @@ fn parse_logcat_payload(
     tag: &str,
     message: &str,
 ) -> Option<AndroidEvent> {
-    if tag.starts_with("boot_progress_")
-        || tag == "wm_boot_animation_done"
-        || tag == "sf_stop_bootanim"
-    {
-        let resolved_at = parse_uptime_millis_payload(message, at);
-        if let Some(ev) = map_aosp_boot_event_tag(tag, resolved_at) {
-            return Some(ev);
-        }
-    }
     if tag == "SystemServiceManager" {
         if let Some(rest) = message.strip_prefix("Starting phase ") {
             let phase_token = rest.split_whitespace().next()?;
@@ -2140,6 +2209,154 @@ mod tests {
                 Duration::from_secs(90),
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn rebaser_tightens_latency_skewed_offset_on_first_exact_aosp_anchor() {
+        let mut rebaser = MonotonicLogcatRebaser::new();
+        // First post-jump framework line is read 160ms late, so the live-clock offset
+        // overestimates the true uptime (9440ms) by 160ms.
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices",
+                    Duration::from_millis(9_600),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_millis(9_600))
+        );
+        // Exact anchor says this moment (raw +160ms) is 9600ms uptime: drift is 160ms > 20ms.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "1793960237.098  1000  3657  3657 I boot_progress_pms_start: 9600",
+                Duration::from_millis(9_760),
+            ),
+            Some(AndroidEvent::VendorProbe {
+                at: Duration::from_millis(9_600),
+                milestone: VendorMilestone::PmsStart,
+                source: ProbeSource::EventLog,
+            })
+        );
+        // Subsequent framework lines now use the tightened offset (not read-latency skewed).
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "1793960237.198  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig",
+                    Duration::from_millis(9_800),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_millis(9_700))
+        );
+    }
+
+    #[test]
+    fn rebaser_rejects_isolated_stale_negative_epoch_line_after_unshifted_lines() {
+        let mut rebaser = MonotonicLogcatRebaser::new();
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    10.000  1000  3744  3744 I SystemServiceManager: Starting phase 200",
+                    Duration::from_millis(10_010),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_millis(10_000))
+        );
+        // Stale pre-jump line from another ring buffer must neither be stamped at `now`
+        // nor clobber the (zero) offset.
+        assert_eq!(
+            rebaser.parse_live_line(
+                "-1793960221.536  1000  3744  3744 I SystemServiceManager: Starting phase 100",
+                Duration::from_millis(10_500),
+            ),
+            None
+        );
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    11.000  1000  3744  3744 I SystemServiceManager: Starting phase 500",
+                    Duration::from_millis(11_010),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_secs(11))
+        );
+    }
+
+    #[test]
+    fn rebaser_recalibrates_on_backward_clock_jump_below_live_high_water() {
+        let mut rebaser = MonotonicLogcatRebaser::new();
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    20.000  1000  3744  3744 I SystemServiceManager: Starting phase 200",
+                    Duration::from_millis(20_010),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_secs(20))
+        );
+        // Wall clock stepped back ~10s: this plausible-looking small stamp must not rewind
+        // Stage 2 timestamps; it is re-anchored to the live clock instead.
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    10.000  1000  3744  3744 I SystemServiceManager: Starting phase 500",
+                    Duration::from_secs(21),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_secs(21))
+        );
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    10.500  1000  3744  3744 I SystemServiceManager: Starting phase 600",
+                    Duration::from_millis(21_500),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_millis(21_500))
+        );
+        // Small (<= 2s) out-of-order jitter does not trigger recalibration.
+        assert_eq!(
+            rebaser
+                .parse_live_line(
+                    "    10.000  1000  3744  3744 D SystemServerTiming: LateStep",
+                    Duration::from_millis(21_600),
+                )
+                .and_then(|ev| ev.timestamp()),
+            Some(Duration::from_secs(21))
+        );
+    }
+
+    #[test]
+    fn monotonic_single_line_rejects_out_of_range_aosp_payloads_like_other_parsers() {
+        for line in [
+            "    10.200  1000  1200  1200 I sf_stop_bootanim: 0",
+            "    10.200  1000  3000  3000 I boot_progress_enable_screen: 999999",
+            "    10.200  1000  3000  3000 I wm_boot_animation_done: not-a-number",
+        ] {
+            assert_eq!(parse_monotonic_logcat_line(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn batch_rebase_falls_back_for_post_jump_lines_when_only_pre_jump_negative_anchor_exists() {
+        let dump = "\
+-1793960221.536  1000  1985  1985 I boot_progress_preload_start: 5964
+1793960236.938  1000  3657  3657 D SystemServerTiming: InitBeforeStartServices
+1793960236.942  1000  3657  3657 D SystemServerTiming: ReadingSystemConfig
+";
+        let events = parse_monotonic_logcat_lines(
+            dump,
+            Duration::from_millis(9_400),
+            Duration::from_secs(90),
+        );
+        let stamps: Vec<Option<Duration>> = events.iter().map(AndroidEvent::timestamp).collect();
+        assert_eq!(
+            stamps,
+            vec![
+                Some(Duration::from_millis(5_964)),
+                Some(Duration::from_millis(9_400)),
+                Some(Duration::from_millis(9_404)),
+            ]
         );
     }
 }

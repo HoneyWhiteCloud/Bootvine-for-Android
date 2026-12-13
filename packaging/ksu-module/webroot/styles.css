@@ -162,6 +162,11 @@ p {
   pointer-events: none;
 }
 
+.md-startup-overlay.stalled .md3-circular-progress,
+.md-startup-overlay.stalled .md3-progress-arc {
+  animation-play-state: paused;
+}
+
 .startup-content {
   width: min(100%, 348px);
   display: flex;
@@ -633,8 +638,14 @@ p {
 
 .build-notice-banner[data-kind="local"],
 .build-notice-banner[data-kind="ci_unsigned"] {
-  background-color: var(--md-status-warn-bg);
-  background-color: color-mix(in srgb, var(--md-status-warn-bg) 92%, transparent);
+  /* The warn token is already translucent; tint an opaque surface with it instead so
+     scrolling card text cannot bleed through the floating banner. */
+  background-color: var(--md-sys-color-surface-container-high);
+  background-color: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--md-status-warn-fg) 18%, var(--md-sys-color-surface-container-high)) 94%,
+    transparent
+  );
   color: var(--md-status-warn-fg);
   border-color: color-mix(in srgb, var(--md-status-warn-fg) 68%, transparent);
 }
@@ -732,6 +743,12 @@ p {
   opacity: 1;
   pointer-events: auto;
   z-index: 2;
+}
+
+/* Keep the last controls/cards reachable above the floating save dock (dock top edge sits
+   at ~144-160px from the bottom on phones, which exceeds the default 100px tab padding). */
+body.has-save-dock .tab-view {
+  padding-bottom: calc(168px + var(--inset-bottom));
 }
 
 .tab-view.leaving {
@@ -2334,6 +2351,10 @@ p {
     left: calc(var(--rail-clearance) + 12px);
     right: 24px;
     bottom: calc(20px + var(--inset-bottom));
+  }
+
+  body.has-save-dock .tab-view {
+    padding-bottom: calc(96px + var(--inset-bottom));
   }
 
   .md-save-dock-inner {

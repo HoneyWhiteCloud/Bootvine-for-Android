@@ -900,7 +900,7 @@
   }
 
   function renderTimeline(ctx, layout, pal, scene, startRow, panelHeight) {
-    if (panelHeight < MIN_TIMELINE_HEIGHT) return;
+    if (panelHeight < PINNED_TIMELINE_MIN_HEIGHT) return;
     const { originX, cols, cellW, cellH, textSize } = layout;
 
     drawSectionRule(ctx, layout, pal, startRow, "Timeline", pal.primary, scene.ruleCorner);
