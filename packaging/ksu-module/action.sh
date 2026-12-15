@@ -29,6 +29,7 @@ PIDFILE="/dev/bootvine.pid"
 LOCKDIR="/dev/.bootvine.lock"
 LOCK_HELD=0
 PIDFILE_OWNED=0
+CHILD_PID=""
 
 is_bootvine_pid() {
   case "$1" in
@@ -66,10 +67,18 @@ cleanup() {
   release_lock
 }
 
+stop_child() {
+  if [ -n "$CHILD_PID" ]; then
+    kill -TERM "$CHILD_PID" 2>/dev/null
+    wait "$CHILD_PID" 2>/dev/null
+    CHILD_PID=""
+  fi
+}
+
 trap 'cleanup' EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
-trap 'cleanup; exit 129' HUP
+trap 'stop_child; cleanup; exit 130' INT
+trap 'stop_child; cleanup; exit 143' TERM
+trap 'stop_child; cleanup; exit 129' HUP
 
 if mkdir "$LOCKDIR" 2>/dev/null; then
   LOCK_HELD=1
@@ -132,11 +141,14 @@ echo "- Replaying recorded boot tree & timeline on SurfaceHost..."
 echo "- Tip: Open module WebUI to customize theme, font scale & speed."
 [ -x "$MODDIR/bin/bootvine-android" ] || chmod 0755 "$MODDIR/bin/bootvine-android" 2>/dev/null
 if [ -n "$PREVIEW_CONFIG" ]; then
-  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR" --config "$PREVIEW_CONFIG"
+  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR" --config "$PREVIEW_CONFIG" &
 else
-  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR"
+  "$MODDIR/bin/bootvine-android" --mode preview --module-dir "$MODDIR" &
 fi
+CHILD_PID=$!
+wait "$CHILD_PID"
 status=$?
+CHILD_PID=""
 if [ "$status" -eq 0 ]; then
   echo "- Preview finished cleanly."
 else

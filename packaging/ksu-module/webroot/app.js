@@ -116,6 +116,73 @@
 
   UI.compat = { localizeCheckItem, buildLocalizedSummaries };
 
+  const TIER_RANK = { unsupported: 0, basic: 1, advanced: 2, full: 3 };
+  const RANK_TO_TIER = ["unsupported", "basic", "advanced", "full"];
+
+  function computeEffectiveTierForConfig(hwTier, cfg) {
+    const hwRank = TIER_RANK[hwTier] ?? TIER_RANK.full;
+    if (hwRank === 0) return "unsupported";
+    const mode = cfg?.edition_mode || "auto";
+    let capRank = hwRank;
+    if (mode === "basic") capRank = Math.min(capRank, TIER_RANK.basic);
+    else if (mode === "advanced") capRank = Math.min(capRank, TIER_RANK.advanced);
+    else if (mode === "full") capRank = Math.min(capRank, TIER_RANK.full);
+
+    if (capRank >= TIER_RANK.full && !cfg?.enable_vendor_probe) {
+      capRank = TIER_RANK.advanced;
+    }
+    if (capRank >= TIER_RANK.advanced && !cfg?.enable_kmsg && !cfg?.enable_logcat) {
+      capRank = TIER_RANK.basic;
+    }
+    return RANK_TO_TIER[capRank] || "basic";
+  }
+
+  function syncTierStepperClasses(effectiveTier) {
+    const cfgEdition = state.config?.edition_mode || "auto";
+    document.querySelectorAll(".tier-stepper .tier-item[data-edition]").forEach((item) => {
+      const ed = item.dataset.edition;
+      item.classList.toggle("active", effectiveTier === ed);
+      item.classList.toggle("is-configured", cfgEdition === ed);
+      item.setAttribute("aria-pressed", String(cfgEdition === ed));
+    });
+  }
+
+  function syncVerdictCardForConfiguredEdition() {
+    if (!state.currentReport) return;
+    const hwTier = state.currentReport.hardware_tier || "full";
+    const nextEffective = state.isDirty
+      ? computeEffectiveTierForConfig(hwTier, state.config)
+      : state.currentReport.effective_tier || "full";
+    const viewReport = state.isDirty
+      ? {
+          ...state.currentReport,
+          effective_tier: nextEffective,
+          config: { ...state.config },
+        }
+      : state.currentReport;
+    const { hwName, effName, effSum } = buildLocalizedSummaries(viewReport);
+    const verdictCard = document.getElementById("verdictCard");
+    if (verdictCard) verdictCard.dataset.tier = nextEffective;
+    const effLabel = document.getElementById("effectiveTierLabel");
+    if (effLabel) effLabel.textContent = effName;
+    const hwChip = document.getElementById("hardwareTierChip");
+    if (hwChip) hwChip.textContent = `${t("hw_cap_prefix")}: ${hwName}`;
+    const effSummary = document.getElementById("effectiveSummaryText");
+    if (effSummary) effSummary.textContent = effSum;
+    syncTierStepperClasses(nextEffective);
+    const meta = state.currentReport.meta || {};
+    const subEl = document.getElementById("headerDeviceSub");
+    if (subEl) {
+      subEl.textContent = `${meta.host_label || "Android"} · ${subtitleTierLabel(nextEffective)}`;
+    }
+  }
+
+  function checkSortRank(item) {
+    if (!item.supported && item.required) return 0;
+    if (!item.supported) return 1;
+    return 2;
+  }
+
   function renderCheckCategory(containerId, countId, checks, meta, category) {
     const container = document.getElementById(containerId);
     const countEl = document.getElementById(countId);
@@ -123,11 +190,16 @@
     const supportedCount = filtered.filter((item) => item.supported).length;
     countEl.textContent = t("ready_ratio", { ok: supportedCount, total: filtered.length });
 
+    const sorted = filtered
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => checkSortRank(a.item) - checkSortRank(b.item) || a.idx - b.idx)
+      .map((entry) => entry.item);
+
     container.replaceChildren();
-    for (const item of filtered) {
+    for (const item of sorted) {
       const loc = localizeCheckItem(item, meta);
       const row = document.createElement("div");
-      row.className = "check-row";
+      row.className = item.supported ? "check-row" : "check-row is-unmet";
 
       const main = document.createElement("div");
       main.className = "check-main";
@@ -166,6 +238,43 @@
       row.appendChild(badge);
       container.appendChild(row);
     }
+
+    const card = container.closest(".check-cat-card");
+    const header = card ? card.querySelector(".card-header") : null;
+    if (card && header) {
+      const allSupported = filtered.length > 0 && supportedCount === filtered.length;
+      if (allSupported) {
+        card.classList.add("is-collapsible");
+        header.setAttribute("role", "button");
+        header.setAttribute("tabindex", "0");
+        header.setAttribute("aria-controls", containerId);
+        if (header.dataset.collapseBound !== "1") {
+          header.dataset.collapseBound = "1";
+          const toggleCollapse = () => {
+            if (!card.classList.contains("is-collapsible")) return;
+            const nextCollapsed = card.classList.toggle("is-collapsed");
+            card.dataset.userCollapse = nextCollapsed ? "1" : "0";
+            header.setAttribute("aria-expanded", String(!nextCollapsed));
+          };
+          header.addEventListener("click", toggleCollapse);
+          header.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleCollapse();
+            }
+          });
+        }
+        const shouldCollapse =
+          card.dataset.userCollapse !== undefined ? card.dataset.userCollapse === "1" : true;
+        card.classList.toggle("is-collapsed", shouldCollapse);
+        header.setAttribute("aria-expanded", String(!shouldCollapse));
+      } else {
+        card.classList.remove("is-collapsible", "is-collapsed");
+        header.removeAttribute("role");
+        header.removeAttribute("tabindex");
+        header.setAttribute("aria-expanded", "true");
+      }
+    }
   }
 
   function renderCompatReport(report) {
@@ -179,6 +288,7 @@
       }
     }
     if (state.config.theme === "monet") {
+      syncCanvasMonetPanel();
       refreshTomlPreview();
     } else {
       theme.syncMonetCanvasSwatch();
@@ -224,19 +334,8 @@
         }
       }
     }
-    const { hwName, effName, effSum } = buildLocalizedSummaries(report);
+    syncVerdictCardForConfiguredEdition();
 
-    document.getElementById("verdictCard").dataset.tier = report.effective_tier || "full";
-    document.getElementById("effectiveTierLabel").textContent = effName;
-    document.getElementById("hardwareTierChip").textContent = `${t("hw_cap_prefix")}: ${hwName}`;
-    document.getElementById("effectiveSummaryText").textContent = effSum;
-
-    document.getElementById("stepBasic").classList.toggle("active", report.effective_tier === "basic");
-    document.getElementById("stepAdvanced").classList.toggle("active", report.effective_tier === "advanced");
-    document.getElementById("stepFull").classList.toggle("active", report.effective_tier === "full");
-
-    const subEffName = subtitleTierLabel(report.effective_tier || "full");
-    document.getElementById("headerDeviceSub").textContent = `${meta.host_label || "Android"} · ${subEffName}`;
     document.getElementById("metaHost").textContent = meta.host_label || "--";
     document.getElementById("metaRom").textContent =
       `${meta.rom_label || "--"} (Android ${meta.android_release || "?"}, SDK ${meta.sdk_int || "?"})`;
@@ -324,9 +423,34 @@
     const preferred =
       (state.uiPrefs.seedSource && state.uiPrefs.seedSource !== "monet"
         ? theme.normalizeHexColor(state.uiPrefs.seedSource)
-        : "") || theme.normalizeHexColor(state.config?.monet_seed);
+        : "") || theme.normalizeHexColor(state.wallpaperSeedHex);
     if (preferred) {
       picker.value = preferred;
+    }
+  }
+
+  function syncCanvasMonetPanel() {
+    const panel = document.getElementById("canvasMonetPanel");
+    if (!panel) return;
+    const isMonet = state.config.theme === "monet";
+    panel.classList.toggle("hidden", !isMonet);
+    const seedHex = theme.normalizeHexColor(state.config.monet_seed);
+    const badge = document.getElementById("canvasMonetHexBadge");
+    if (badge) {
+      badge.textContent = seedHex ? seedHex.toUpperCase() : "AUTO";
+    }
+    const autoBtn = document.getElementById("btnCanvasMonetAuto");
+    if (autoBtn) {
+      autoBtn.classList.toggle("active", !seedHex);
+    }
+    document.querySelectorAll("#canvasMonetControls .canvas-seed-dot").forEach((dot) => {
+      const dotHex = theme.normalizeHexColor(dot.dataset.canvasSeed);
+      dot.classList.toggle("active", Boolean(seedHex && dotHex === seedHex));
+    });
+    const picker = document.getElementById("cfgCanvasMonetPicker");
+    if (picker) {
+      const resolved = seedHex || theme.resolveCanvasMonetSeedHex();
+      if (resolved) picker.value = resolved;
     }
   }
 
@@ -392,6 +516,8 @@
 
     refreshDynamicValueLabels();
     syncCustomSeedPicker();
+    syncCanvasMonetPanel();
+    syncChipInputs();
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
     if (nav && typeof nav.syncMd3Sliders === "function") nav.syncMd3Sliders();
     sim.sync();
@@ -477,29 +603,203 @@
     clearActiveEditSession();
     const snap = state.undoStack.pop() || {
       config: state.savedConfig,
-      seedSource: state.savedSeedSource,
     };
-    if (snap.seedSource && snap.seedSource !== state.uiPrefs.seedSource) {
-      state.uiPrefs.seedSource = snap.seedSource;
-      saveUiPrefs();
-    }
     populateControlsFromConfig(snap.config);
-    syncCustomSeedPicker();
-    theme.applyMd3DynamicTheme();
     const stillDirty = !configsEqual(state.config, state.savedConfig);
     if (!stillDirty) {
       state.undoStack = [];
     }
     markDirty(stillDirty);
+    if (state.currentReport) syncVerdictCardForConfiguredEdition();
     showToast(t("toast_undone"));
   }
 
   function parseCommaList(raw) {
-    return String(raw ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    if (typeof bridge.parseCommaList === "function") {
+      return bridge.parseCommaList(raw);
+    }
+    const seen = new Set();
+    const out = [];
+    for (const part of String(raw ?? "").split(/[,，;\n]+/)) {
+      const trimmed = part.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+    return out;
   }
+
+  const chipInputRecords = [];
+
+  function renderChipInput(rec) {
+    const tokens = parseCommaList(rec.rawInput.value);
+    const hasItems = tokens.length > 0;
+    const frag = document.createDocumentFragment();
+    for (const item of tokens) {
+      const chip = document.createElement("span");
+      chip.className = "md-input-chip";
+
+      const label = document.createElement("span");
+      label.className = "md-input-chip-text";
+      label.textContent = item;
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "md-input-chip-remove";
+      rmBtn.textContent = "×";
+      rmBtn.setAttribute("aria-label", t("chip_remove_aria", { item }));
+      rmBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = parseCommaList(rec.rawInput.value).filter((tok) => tok !== item);
+        rec.rawInput.value = next.join(", ");
+        renderChipInput(rec);
+        rec.rawInput.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+      chip.appendChild(label);
+      chip.appendChild(rmBtn);
+      frag.appendChild(chip);
+    }
+    rec.itemsEl.replaceChildren(frag);
+    rec.box.classList.toggle("has-chips", hasItems);
+    rec.entryEl.placeholder = hasItems ? "" : t("chip_input_add_ph");
+  }
+
+  function syncChipInputs() {
+    for (const rec of chipInputRecords) {
+      renderChipInput(rec);
+    }
+  }
+
+  function bindChipInputs() {
+    const chipIds = ["cfgExtraDaemons", "cfgIgnoredFailures"];
+    for (const id of chipIds) {
+      const rawInput = document.getElementById(id);
+      if (!rawInput || rawInput.dataset.chipBound === "1") continue;
+      rawInput.dataset.chipBound = "1";
+      rawInput.classList.add("hidden");
+
+      const box = document.createElement("div");
+      box.className = "md-chip-box";
+
+      const itemsEl = document.createElement("div");
+      itemsEl.className = "md-chip-items";
+
+      const entryEl = document.createElement("input");
+      entryEl.type = "text";
+      entryEl.className = "md-chip-entry";
+      entryEl.size = 1;
+      entryEl.autocomplete = "off";
+      entryEl.spellcheck = false;
+
+      box.appendChild(itemsEl);
+      box.appendChild(entryEl);
+      rawInput.insertAdjacentElement("afterend", box);
+
+      const rec = { id, rawInput, box, itemsEl, entryEl };
+      chipInputRecords.push(rec);
+
+      const fieldLabel = rawInput.closest(".md-field")?.querySelector(`label[for="${id}"]`);
+      if (fieldLabel) {
+        fieldLabel.addEventListener("click", (e) => {
+          e.preventDefault();
+          entryEl.focus();
+        });
+      }
+
+      box.addEventListener("click", (e) => {
+        if (e.target instanceof Element && e.target.closest(".md-input-chip-remove")) return;
+        entryEl.focus();
+      });
+
+      const commitEntryTokens = (rawText) => {
+        const added = parseCommaList(rawText);
+        entryEl.value = "";
+        if (added.length === 0) return;
+        const current = parseCommaList(rawInput.value);
+        const seen = new Set(current);
+        let changed = false;
+        for (const tok of added) {
+          if (!seen.has(tok)) {
+            seen.add(tok);
+            current.push(tok);
+            changed = true;
+          }
+        }
+        if (!changed) return;
+        rawInput.value = current.join(", ");
+        renderChipInput(rec);
+        rawInput.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+
+      entryEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === "," || e.key === "，" || e.key === ";") {
+          e.preventDefault();
+          commitEntryTokens(entryEl.value);
+        } else if (e.key === "Backspace" && entryEl.value === "") {
+          const current = parseCommaList(rawInput.value);
+          if (current.length > 0) {
+            e.preventDefault();
+            current.pop();
+            rawInput.value = current.join(", ");
+            renderChipInput(rec);
+            rawInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      });
+
+      entryEl.addEventListener("input", () => {
+        if (/[,，;\n]/.test(entryEl.value)) {
+          commitEntryTokens(entryEl.value);
+        }
+      });
+
+      entryEl.addEventListener("paste", (e) => {
+        const pasted = e.clipboardData?.getData("text") || "";
+        if (/[,，;\n]/.test(pasted)) {
+          e.preventDefault();
+          commitEntryTokens(`${entryEl.value},${pasted}`);
+        }
+      });
+
+      entryEl.addEventListener("blur", () => {
+        if (entryEl.value.trim()) {
+          commitEntryTokens(entryEl.value);
+        }
+      });
+
+      renderChipInput(rec);
+    }
+  }
+
+  function applyBoundedNumberInput(c, key, el, min, max, fallback, isCommit) {
+    const raw = String(el.value ?? "").trim();
+    if (!isCommit) {
+      if (raw === "") return;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return;
+      const rounded = Math.round(n);
+      if (rounded < min && raw.length < String(max).length) return;
+      if (rounded >= min && rounded <= max) {
+        c[key] = rounded;
+        return;
+      }
+      c[key] = clampInt(raw, min, max, fallback);
+      return;
+    }
+    const v = clampInt(raw, min, max, fallback);
+    c[key] = v;
+    el.value = String(v);
+  }
+
+  const DEBOUNCED_NUMBER_IDS = new Set([
+    "cfgPadTop",
+    "cfgPadBottom",
+    "cfgPadX",
+    "cfgSfWait",
+    "cfgMaxLive",
+  ]);
 
   const CONTROL_UPDATERS = {
     cfgOrientation: (c, el) => {
@@ -528,17 +828,14 @@
     cfgFadeMs: (c, el) => {
       c.fade_out_ms = clampInt(el.value, 0, 2500, DEFAULT_CONFIG.fade_out_ms);
     },
-    cfgPadTop: (c, el, isChange) => {
-      c.pad_top = clampInt(el.value, 0, 400, DEFAULT_CONFIG.pad_top);
-      if (isChange) el.value = c.pad_top;
+    cfgPadTop: (c, el, isCommit) => {
+      applyBoundedNumberInput(c, "pad_top", el, 0, 400, DEFAULT_CONFIG.pad_top, isCommit);
     },
-    cfgPadBottom: (c, el, isChange) => {
-      c.pad_bottom = clampInt(el.value, 0, 400, DEFAULT_CONFIG.pad_bottom);
-      if (isChange) el.value = c.pad_bottom;
+    cfgPadBottom: (c, el, isCommit) => {
+      applyBoundedNumberInput(c, "pad_bottom", el, 0, 400, DEFAULT_CONFIG.pad_bottom, isCommit);
     },
-    cfgPadX: (c, el, isChange) => {
-      c.pad_x = clampInt(el.value, 0, 240, DEFAULT_CONFIG.pad_x);
-      if (isChange) el.value = c.pad_x;
+    cfgPadX: (c, el, isCommit) => {
+      applyBoundedNumberInput(c, "pad_x", el, 0, 240, DEFAULT_CONFIG.pad_x, isCommit);
     },
     cfgEnabledOnBoot: (c, el) => {
       c.enabled_on_boot = Boolean(el.checked);
@@ -570,13 +867,11 @@
     cfgKeepFinal: (c, el) => {
       c.keep_final_ms = clampInt(el.value, 0, 60000, DEFAULT_CONFIG.keep_final_ms);
     },
-    cfgSfWait: (c, el, isChange) => {
-      c.sf_wait_seconds = clampInt(el.value, 10, 90, DEFAULT_CONFIG.sf_wait_seconds);
-      if (isChange) el.value = c.sf_wait_seconds;
+    cfgSfWait: (c, el, isCommit) => {
+      applyBoundedNumberInput(c, "sf_wait_seconds", el, 10, 90, DEFAULT_CONFIG.sf_wait_seconds, isCommit);
     },
-    cfgMaxLive: (c, el, isChange) => {
-      c.max_live_seconds = clampInt(el.value, 20, 300, DEFAULT_CONFIG.max_live_seconds);
-      if (isChange) el.value = c.max_live_seconds;
+    cfgMaxLive: (c, el, isCommit) => {
+      applyBoundedNumberInput(c, "max_live_seconds", el, 20, 300, DEFAULT_CONFIG.max_live_seconds, isCommit);
     },
     cfgShowTimeline: (c, el) => {
       c.show_timeline = Boolean(el.checked);
@@ -611,13 +906,20 @@
     },
   };
 
+  const VERDICT_AFFECTING_CONTROL_IDS = new Set([
+    "cfgEnabledOnBoot",
+    "cfgEditionMode",
+    "cfgEnableKmsg",
+    "cfgEnableLogcat",
+    "cfgEnableVendorProbe",
+  ]);
+
   function collectConfigFromControls(event) {
     const prevSnapshot = {
       config: cloneConfig(state.config),
-      seedSource: state.uiPrefs.seedSource,
     };
     const c = state.config;
-    const isChange = event?.type === "change";
+    const isCommit = event?.type === "change" || event?.type === "blur";
     const eventTargetId = event?.target?.id;
     const singleUpdater =
       eventTargetId && Object.prototype.hasOwnProperty.call(CONTROL_UPDATERS, eventTargetId)
@@ -625,17 +927,17 @@
         : null;
 
     if (singleUpdater) {
-      singleUpdater(c, event.target, isChange);
+      singleUpdater(c, event.target, isCommit);
     } else {
       for (const [id, updater] of Object.entries(CONTROL_UPDATERS)) {
         const el = document.getElementById(id);
-        if (el) updater(c, el, isChange);
+        if (el) updater(c, el, isCommit);
       }
     }
 
     const dragCancelled = event?.target?.dataset?.dragCancelled === "1";
     const unchanged = configsEqual(prevSnapshot.config, state.config);
-    if (unchanged && isChange && !dragCancelled) {
+    if (unchanged && isCommit && !dragCancelled) {
       clearActiveEditSession();
       return;
     }
@@ -665,14 +967,29 @@
       return;
     }
     syncDirtyAndUndo(prevSnapshot, `ctrl:${targetId}`, event?.type === "input");
+    if (state.currentReport && (!eventTargetId || VERDICT_AFFECTING_CONTROL_IDS.has(eventTargetId))) {
+      syncVerdictCardForConfiguredEdition();
+    }
   }
 
   function refreshTomlPreview() {
-    document.getElementById("tomlPreviewBox").textContent = serializeConfigToToml(
-      state.config,
-      "",
-      state.preservedColorsToml
+    const tomlBox = document.getElementById("tomlPreviewBox");
+    if (tomlBox) {
+      tomlBox.textContent = serializeConfigToToml(
+        state.config,
+        "",
+        state.preservedColorsToml
+      );
+    }
+    const hasPreservedColors = Boolean(
+      state.preservedColorsToml && state.preservedColorsToml.trim()
     );
+    document
+      .getElementById("tomlColorsPreservedBadge")
+      ?.classList.toggle("hidden", !hasPreservedColors);
+    document
+      .getElementById("displayColorsPreservedBadge")
+      ?.classList.toggle("hidden", !hasPreservedColors);
   }
 
   UI.setOrientation = (nextOrient) => {
@@ -680,7 +997,6 @@
     if (normalizeOrientation(state.config.orientation) === normalized) return;
     const prevSnapshot = {
       config: cloneConfig(state.config),
-      seedSource: state.uiPrefs.seedSource,
     };
     state.config.orientation = normalized;
     const orientEl = document.getElementById("cfgOrientation");
@@ -689,6 +1005,32 @@
     sim.sync(true);
     refreshTomlPreview();
     syncDirtyAndUndo(prevSnapshot, "orientation", false);
+  };
+
+  UI.addIgnoredFailure = (rawToken) => {
+    const token = String(rawToken ?? "").trim();
+    if (!token) return false;
+    const current = Array.isArray(state.config.ignored_failures)
+      ? state.config.ignored_failures
+      : [];
+    if (current.includes(token)) return false;
+    const prevSnapshot = {
+      config: cloneConfig(state.config),
+    };
+    state.config.ignored_failures = [...current, token];
+    const ignoredEl = document.getElementById("cfgIgnoredFailures");
+    if (ignoredEl) ignoredEl.value = state.config.ignored_failures.join(", ");
+    syncChipInputs();
+    sim.sync();
+    refreshTomlPreview();
+    syncDirtyAndUndo(prevSnapshot, "ignore-failure", false);
+    showToast(t("toast_failure_ignored", { unit: token }));
+    /* @DEMO_START */
+    if (!state.isNativeBridge && ENABLE_BROWSER_DEMO && UI.demo) {
+      bootReport.renderBootReport(UI.demo.buildDemoBootReport(state.config));
+    }
+    /* @DEMO_END */
+    return true;
   };
 
   async function loadPreservedColorsToml(timeoutMs = 2000) {
@@ -708,19 +1050,118 @@
     return false;
   }
 
+  function syncSaveBarLabel() {
+    const labelEl = document.getElementById("saveBarLabel");
+    if (!labelEl) return;
+    if (state.isDirty) {
+      const count =
+        typeof bridge.countChangedConfigFields === "function"
+          ? bridge.countChangedConfigFields(state.config, state.savedConfig)
+          : 1;
+      const n = Math.max(1, count);
+      labelEl.textContent = t("save_prompt_count", { n });
+    } else {
+      labelEl.textContent = t("save_prompt");
+    }
+  }
+
   function markDirty(dirty) {
     state.isDirty = dirty;
-    document.getElementById("saveBar").classList.toggle("visible", dirty);
+    document.getElementById("saveBar")?.classList.toggle("visible", dirty);
     if (document.body) {
       document.body.classList.toggle("has-save-dock", dirty);
     }
-    if (sim && typeof sim.syncStickyColumns === "function") {
-      sim.syncStickyColumns(false);
+    document.getElementById("unsavedTopBadge")?.classList.toggle("hidden", !dirty);
+    if (nav && typeof nav.syncDirtyHistoryGuard === "function") {
+      nav.syncDirtyHistoryGuard(dirty);
     }
+    syncSaveBarLabel();
   }
 
   let probeSeq = 0;
   let activeProbeCount = 0;
+
+  function extractCompoundSection(raw, startMarker, endMarker) {
+    const text = String(raw ?? "");
+    const startIdx = text.indexOf(startMarker);
+    if (startIdx < 0) return null;
+    const bodyStart = startIdx + startMarker.length;
+    const endIdx = text.indexOf(endMarker, bodyStart);
+    if (endIdx < 0) return null;
+    return text.slice(bodyStart, endIdx).replace(/^\r?\n/, "");
+  }
+
+  function sectionHasError(section) {
+    return section === null || /(?:^|\r?\n)__BV_ERR__:\d+\s*$/.test(section);
+  }
+
+  async function loadCompoundStartupBundle() {
+    if (!state.isNativeBridge) return { ok: false };
+    const seq = (probeSeq += 1);
+    const startRev = configRevision;
+    const rescanBtn = document.getElementById("btnRescanCompat");
+    activeProbeCount += 1;
+    if (rescanBtn) rescanBtn.disabled = true;
+
+    try {
+      state.startupDiag.attempts += 1;
+      recordDiagEvent(`compound startup bundle attempt #${state.startupDiag.attempts}`);
+      const compoundCmd =
+        `chmod 0755 "${BIN_PATH}" 2>/dev/null; ` +
+        `printf '<<<BV_SEC_PROBE>>>\\n'; ` +
+        `"${BIN_PATH}" --mode probe-json --module-dir "${MODULE_DIR}" || echo "__BV_ERR__:$?"; ` +
+        `printf '\\n<<<BV_SEC_CONFIG>>>\\n'; ` +
+        `if [ -f "${CONFIG_PATH}" ]; then cat "${CONFIG_PATH}" || echo "__BV_ERR__:$?"; fi; ` +
+        `printf '\\n<<<BV_SEC_REPORT>>>\\n'; ` +
+        `"${BIN_PATH}" --mode report-json --module-dir "${MODULE_DIR}" || echo "__BV_ERR__:$?"; ` +
+        `printf '\\n<<<BV_SEC_LOG>>>\\n'; ` +
+        `if [ -f "${LOG_PATH}" ]; then tail -n 120 "${LOG_PATH}" || echo "__BV_ERR__:$?"; fi; ` +
+        `printf '\\n<<<BV_SEC_END>>>\\n'`;
+
+      const res = await execRootWithTimeout(compoundCmd, 6500);
+      if (seq !== probeSeq) return { ok: false };
+
+      state.startupDiag.lastProbeErrno = res.errno;
+      state.startupDiag.lastProbeStderr = (res.stderr || "").trim().slice(0, 300);
+      state.startupDiag.lastProbeStdoutHead = (res.stdout || "").trim().slice(0, 300);
+
+      const probeSec = extractCompoundSection(res.stdout, "<<<BV_SEC_PROBE>>>", "<<<BV_SEC_CONFIG>>>");
+      const configSec = extractCompoundSection(res.stdout, "<<<BV_SEC_CONFIG>>>", "<<<BV_SEC_REPORT>>>");
+      const reportSec = extractCompoundSection(res.stdout, "<<<BV_SEC_REPORT>>>", "<<<BV_SEC_LOG>>>");
+      const logSec = extractCompoundSection(res.stdout, "<<<BV_SEC_LOG>>>", "<<<BV_SEC_END>>>");
+
+      const parsedProbe = !sectionHasError(probeSec) ? parseJsonFromStdout(probeSec) : null;
+      if (!parsedProbe) {
+        const detail = (res.stderr || probeSec || `errno=${res.errno}`).trim().slice(0, 120);
+        recordDiagEvent(`compound startup probe failed: ${detail}`);
+        return { ok: false };
+      }
+
+      recordDiagEvent("compound startup bundle parsed successfully");
+      if (!sectionHasError(configSec)) {
+        state.preservedColorsToml = extractColorsTomlSections(configSec);
+        state.preservedColorsLoaded = true;
+      } else {
+        await loadPreservedColorsToml();
+        if (seq !== probeSeq) return { ok: false };
+      }
+
+      state.currentReport = parsedProbe;
+      if (!state.isDirty && startRev === configRevision && parsedProbe.config) {
+        populateControlsFromConfig(parsedProbe.config);
+        commitSavedBaseline();
+      } else {
+        refreshTomlPreview();
+      }
+
+      const parsedReport = !sectionHasError(reportSec) ? parseJsonFromStdout(reportSec) : null;
+      const logText = !sectionHasError(logSec) ? logSec : null;
+      return { ok: true, parsedProbe, parsedReport, logText };
+    } finally {
+      activeProbeCount = Math.max(0, activeProbeCount - 1);
+      if (rescanBtn) rescanBtn.disabled = activeProbeCount > 0;
+    }
+  }
 
   async function loadProbeAndConfig(preserveUnsaved, opts = {}) {
     const seq = (probeSeq += 1);
@@ -746,12 +1187,18 @@
           }
           renderCompatReport(mock);
           await bootReport.loadBootReport();
-          document.getElementById("bootLogBox").textContent =
+          const demoLogText =
             "[bootvine 4.532s] live mode starting (edition_mode=auto, fps=60)\n" +
             "[bootvine 6.184s] SurfaceFlinger ready; entering render loop\n" +
             "[bootvine 6.312s] SurfaceHost connected (68x52, compact_cols=true)\n" +
             "[bootvine 17.948s] detected sys.boot_completed=1\n" +
             "[bootvine 19.952s] live mode finished cleanly";
+          if (logs && typeof logs.renderBootLogText === "function") {
+            logs.renderBootLogText(demoLogText);
+          } else {
+            const box = document.getElementById("bootLogBox");
+            if (box) box.textContent = demoLogText;
+          }
           return true;
         }
         /* @DEMO_END */
@@ -788,7 +1235,9 @@
         } else {
           renderCompatReport(parsed);
         }
-        Promise.allSettled([logs.loadBootLog(), bootReport.loadBootReport()]);
+        if (!opts.deferSecondary) {
+          Promise.allSettled([logs.loadBootLog(), bootReport.loadBootReport()]);
+        }
         return true;
       }
 
@@ -898,12 +1347,54 @@
   }
 
   let previewInProgress = false;
+  let previewAbortInFlight = false;
+  let previewAbortResetTimer = null;
+  let lastShieldTapAt = 0;
+  let lastShieldTapX = 0;
+  let lastShieldTapY = 0;
+
+  async function abortLivePreview() {
+    if (!previewInProgress || previewAbortInFlight || !state.isNativeBridge) return;
+    previewAbortInFlight = true;
+    showToast(t("toast_preview_stopping"));
+    const abortCmd =
+      `if [ -f /dev/bootvine.pid ]; then ` +
+      `pid="$(tr -d ' \\t\\r\\n' < /dev/bootvine.pid 2>/dev/null)"; ` +
+      `case "$pid" in ''|*[!0-9]*) exit 0 ;; esac; ` +
+      `if [ -r "/proc/$pid/cmdline" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\\.sh'; then ` +
+      `for sf in /proc/[0-9]*/stat; do ` +
+      `[ -r "$sf" ] || continue; ` +
+      `cpid="\${sf#/proc/}"; cpid="\${cpid%/stat}"; ` +
+      `IFS= read -r st < "$sf" 2>/dev/null || continue; ` +
+      `rest="\${st##*) }"; set -- $rest; ` +
+      `if [ "$2" = "$pid" ] && [ -r "/proc/$cpid/cmdline" ]; then ` +
+      `ccmd="$(tr '\\0' ' ' < "/proc/$cpid/cmdline" 2>/dev/null)"; ` +
+      `case "$ccmd" in *app_process*|*SurfaceHost*) ;; *bootvine-android*) kill -TERM "$cpid" 2>/dev/null ;; esac; ` +
+      `fi; ` +
+      `done; ` +
+      `kill -TERM "$pid" 2>/dev/null; ` +
+      `fi; ` +
+      `fi`;
+    try {
+      await execRootWithTimeout(abortCmd, 2500);
+    } finally {
+      if (previewAbortResetTimer) clearTimeout(previewAbortResetTimer);
+      previewAbortResetTimer = setTimeout(() => {
+        previewAbortInFlight = false;
+        previewAbortResetTimer = null;
+      }, 1000);
+    }
+  }
 
   async function triggerLivePreview() {
     if (previewInProgress) return;
     previewInProgress = true;
+    previewAbortInFlight = false;
     const previewBtn = document.getElementById("btnTopPreview");
+    const previewLabel = document.getElementById("btnTopPreviewLabel");
+    const shield = document.getElementById("livePreviewShield");
     if (previewBtn) previewBtn.disabled = true;
+    let launchedNative = false;
 
     try {
       if (!state.isNativeBridge) {
@@ -933,10 +1424,16 @@
 
         showToast(t("toast_preview"));
         const previewScript =
-          `p="$1"; cl() { rm -f "$p" 2>/dev/null; }; ` +
-          `trap cl EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; ` +
-          `if [ -f "$2/action.sh" ]; then /system/bin/sh "$2/action.sh" --config "$p"; ` +
-          `else "$3" --mode preview --module-dir "$2" --config "$p"; fi`;
+          `p="$1"; cpid=""; pid_owned=0; ` +
+          `cl() { [ "$pid_owned" -eq 1 ] && rm -f /dev/bootvine.pid 2>/dev/null; rm -f "$p" 2>/dev/null; }; ` +
+          `st() { if [ -n "$cpid" ]; then kill -TERM "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; cpid=""; fi; }; ` +
+          `trap cl EXIT; trap 'st; cl; exit 130' INT; trap 'st; cl; exit 143' TERM; trap 'st; cl; exit 129' HUP; ` +
+          `if [ -f "$2/action.sh" ] && grep -q -- '--config' "$2/action.sh" 2>/dev/null; then ` +
+          `/system/bin/sh "$2/action.sh" --config "$p" & cpid=$!; wait "$cpid"; rc=$?; cpid=""; exit "$rc"; ` +
+          `else ` +
+          `printf '%s\\n' "$$" > /dev/bootvine.pid; pid_owned=1; ` +
+          `"$3" --mode preview --module-dir "$2" --config "$p" & cpid=$!; wait "$cpid"; rc=$?; cpid=""; exit "$rc"; ` +
+          `fi`;
         const launchRes = await execRootWithTimeout(
           `nohup /system/bin/sh -c ${shQuote(previewScript)} _ ` +
             `"${previewConfigPath}" "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 &`,
@@ -945,22 +1442,92 @@
         if (launchRes.errno !== 0 && launchRes.errno !== 124) {
           await execRootWithTimeout(`rm -f "${previewConfigPath}" 2>/dev/null`, 1500);
           showToast(t("toast_save_err", { err: launchRes.stderr || launchRes.errno }));
+          return;
         }
-        return;
+        launchedNative = true;
+      } else {
+        showToast(t("toast_preview"));
+        const fallbackPreviewScript =
+          `cpid=""; ` +
+          `cl() { rm -f /dev/bootvine.pid 2>/dev/null; }; ` +
+          `st() { if [ -n "$cpid" ]; then kill -TERM "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; cpid=""; fi; }; ` +
+          `trap cl EXIT; trap 'st; cl; exit 130' INT; trap 'st; cl; exit 143' TERM; trap 'st; cl; exit 129' HUP; ` +
+          `printf '%s\\n' "$$" > /dev/bootvine.pid; ` +
+          `"$2" --mode preview --module-dir "$1" & cpid=$!; wait "$cpid"; rc=$?; cpid=""; exit "$rc"`;
+        const launchRes = await execRootWithTimeout(
+          `if [ -f "${MODULE_DIR}/action.sh" ]; then ` +
+            `nohup /system/bin/sh "${MODULE_DIR}/action.sh" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
+            `else ` +
+            `nohup /system/bin/sh -c ${shQuote(fallbackPreviewScript)} _ "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
+            `fi`,
+          2500
+        );
+        if (launchRes.errno !== 0 && launchRes.errno !== 124) {
+          showToast(t("toast_save_err", { err: launchRes.stderr || launchRes.errno }));
+          return;
+        }
+        launchedNative = true;
       }
 
-      showToast(t("toast_preview"));
-      await execRootWithTimeout(
-        `if [ -f "${MODULE_DIR}/action.sh" ]; then ` +
-          `nohup /system/bin/sh "${MODULE_DIR}/action.sh" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
-          `else ` +
-          `nohup "${BIN_PATH}" --mode preview --module-dir "${MODULE_DIR}" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
-          `fi`,
-        2500
-      );
+      if (previewBtn) previewBtn.classList.add("is-running");
+      if (previewLabel) previewLabel.textContent = t("btn_preview_running");
+      lastShieldTapAt = 0;
+      if (shield) {
+        shield.classList.remove("hidden");
+        shield.focus({ preventScroll: true });
+      }
+
+      const pollCmd =
+        `alive=0; ` +
+        `if [ -f /dev/bootvine.pid ]; then ` +
+        `pid="$(tr -d ' \\t\\r\\n' < /dev/bootvine.pid 2>/dev/null)"; ` +
+        `case "$pid" in ''|*[!0-9]*) ;; *) ` +
+        `if kill -0 "$pid" 2>/dev/null && [ -r "/proc/$pid/cmdline" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\\.sh'; then alive=1; fi ;; esac; ` +
+        `fi; ` +
+        `if [ "$alive" -eq 1 ]; then echo "ALIVE"; ` +
+        `elif [ -d /dev/.bootvine.lock ]; then echo "LOCK"; ` +
+        `else echo "GONE"; fi`;
+
+      const MAX_POLLS = 480;
+      const GRACE_POLLS = 4;
+      let seenAlive = false;
+      for (let i = 0; i < MAX_POLLS; i += 1) {
+        await sleepMs(400);
+        const pollRes = await execRootWithTimeout(pollCmd, 2000);
+        const status = (pollRes.stdout || "").trim();
+        if (status === "ALIVE") {
+          seenAlive = true;
+          continue;
+        }
+        if (status === "LOCK" && !seenAlive && i < GRACE_POLLS) {
+          continue;
+        }
+        if (seenAlive || i >= GRACE_POLLS) {
+          break;
+        }
+      }
     } finally {
+      if (previewAbortResetTimer) {
+        clearTimeout(previewAbortResetTimer);
+        previewAbortResetTimer = null;
+      }
+      lastShieldTapAt = 0;
+      if (shield) shield.classList.add("hidden");
+      if (previewBtn) {
+        previewBtn.disabled = false;
+        previewBtn.classList.remove("is-running");
+      }
+      if (previewLabel) previewLabel.textContent = t("btn_preview");
       previewInProgress = false;
-      if (previewBtn) previewBtn.disabled = false;
+      previewAbortInFlight = false;
+      if (launchedNative) {
+        logs.loadBootLog();
+        if (state.isNativeBridge && state.config.fade_out_ms > 0) {
+          setTimeout(() => {
+            logs.loadBootLog();
+          }, 550);
+        }
+      }
     }
   }
 
@@ -996,26 +1563,104 @@
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
       el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
     });
+    if (previewInProgress) {
+      const previewLabel = document.getElementById("btnTopPreviewLabel");
+      if (previewLabel) previewLabel.textContent = t("btn_preview_running");
+    }
+    const resetBtn = document.getElementById("btnResetDefaults");
+    if (resetBtn && resetBtn.dataset.confirming === "1") {
+      resetBtn.textContent = t("btn_reset_confirm");
+    }
     if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+    if (nav && typeof nav.syncMd3Sliders === "function") nav.syncMd3Sliders();
     if (UI.buildVerify) UI.buildVerify.renderBanner();
     refreshDynamicValueLabels();
+    syncSaveBarLabel();
+    syncChipInputs();
     sim.sync();
     if (state.currentReport) renderCompatReport(state.currentReport);
     if (state.currentBootReport) bootReport.renderBootReport(state.currentBootReport);
   }
 
+  const DISPLAY_SECTION_FIELDS = [
+    "theme",
+    "monet_seed",
+    "style",
+    "nerd_icons",
+    "orientation",
+    "column_layout",
+    "columns",
+    "line_height_percent",
+    "bg_opacity",
+    "fade_out_ms",
+    "pad_top",
+    "pad_bottom",
+    "pad_x",
+    "show_timeline",
+    "pin_timeline",
+    "max_timeline_runs",
+    "show_failures",
+    "show_root_modules",
+    "hide_kernel_suffix",
+    "custom_host",
+    "custom_system",
+  ];
+
+  const RUNTIME_SECTION_FIELDS = [
+    "enabled_on_boot",
+    "edition_mode",
+    "enable_kmsg",
+    "enable_logcat",
+    "enable_vendor_probe",
+    "fps",
+    "preview_speed",
+    "keep_finished_ms",
+    "hide_shorter_ms",
+    "keep_final_ms",
+    "sf_wait_seconds",
+    "max_live_seconds",
+    "extra_daemons",
+    "ignored_failures",
+  ];
+
+  function resetConfigSection(fields, sessionKey) {
+    const prevSnapshot = { config: cloneConfig(state.config) };
+    const nextCfg = cloneConfig(state.config);
+    for (const key of fields) {
+      const defVal = DEFAULT_CONFIG[key];
+      nextCfg[key] = Array.isArray(defVal) ? [...defVal] : defVal;
+    }
+    populateControlsFromConfig(nextCfg);
+    syncDirtyAndUndo(prevSnapshot, sessionKey, false);
+    if (state.currentReport) syncVerdictCardForConfiguredEdition();
+    showToast(t("toast_reset_section_undo"));
+  }
+
   function bindUi() {
     const btnSheet = document.getElementById("btnToggleAppearance");
     const sheet = document.getElementById("appearanceSheet");
-    const closeAppearanceSheet = () => {
-      if (!sheet.classList.contains("hidden")) {
-        sheet.classList.add("hidden");
-        btnSheet.setAttribute("aria-expanded", "false");
+    const openAppearanceSheet = () => {
+      if (!sheet.classList.contains("hidden")) return;
+      sheet.classList.remove("hidden");
+      btnSheet.setAttribute("aria-expanded", "true");
+      if (nav && typeof nav.pushOverlay === "function") {
+        nav.pushOverlay("appearanceSheet", (o) => closeAppearanceSheet(o), btnSheet);
       }
     };
+    const closeAppearanceSheet = (opts = {}) => {
+      if (sheet.classList.contains("hidden")) return;
+      if (!opts.fromOverlayStack && nav && typeof nav.popOverlay === "function") {
+        if (nav.popOverlay("appearanceSheet")) return;
+      }
+      sheet.classList.add("hidden");
+      btnSheet.setAttribute("aria-expanded", "false");
+    };
     btnSheet.addEventListener("click", () => {
-      const open = sheet.classList.toggle("hidden") === false;
-      btnSheet.setAttribute("aria-expanded", String(open));
+      if (sheet.classList.contains("hidden")) {
+        openAppearanceSheet();
+      } else {
+        closeAppearanceSheet();
+      }
     });
     document.addEventListener(
       "pointerdown",
@@ -1046,50 +1691,24 @@
       });
     });
 
-    const desiredMonetSeedForConfig = () => {
-      if (state.uiPrefs.seedSource && state.uiPrefs.seedSource !== "monet") {
-        return theme.normalizeHexColor(state.uiPrefs.seedSource) || "";
-      }
-      return "";
-    };
-
-    document.querySelectorAll(".seed-dot").forEach((dot) => {
+    document.querySelectorAll("#appearanceSheet .seed-dot").forEach((dot) => {
       dot.addEventListener("click", () => {
-        const prevSnapshot = {
-          config: cloneConfig(state.config),
-          seedSource: state.uiPrefs.seedSource,
-        };
         state.uiPrefs.seedSource = dot.dataset.seed;
         saveUiPrefs();
-        if (state.config.theme === "monet") {
-          state.config.monet_seed = desiredMonetSeedForConfig();
-        }
+        syncCustomSeedPicker();
         theme.applyMd3DynamicTheme();
-        if (state.config.theme === "monet") {
-          refreshTomlPreview();
-          syncDirtyAndUndo(prevSnapshot, "seed:monet", false);
-        }
       });
     });
 
     const picker = document.getElementById("customSeedPicker");
     syncCustomSeedPicker();
-    picker.addEventListener("input", () => {
-      const prevSnapshot = {
-        config: cloneConfig(state.config),
-        seedSource: state.uiPrefs.seedSource,
-      };
-      state.uiPrefs.seedSource = picker.value;
-      saveUiPrefs();
-      if (state.config.theme === "monet") {
-        state.config.monet_seed = desiredMonetSeedForConfig();
-      }
-      theme.applyMd3DynamicTheme();
-      if (state.config.theme === "monet") {
-        refreshTomlPreview();
-        syncDirtyAndUndo(prevSnapshot, "seed:monet", true);
-      }
-    });
+    if (picker) {
+      picker.addEventListener("input", () => {
+        state.uiPrefs.seedSource = picker.value;
+        saveUiPrefs();
+        theme.applyMd3DynamicTheme();
+      });
+    }
 
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -1104,16 +1723,81 @@
 
     document.querySelectorAll(".md-filter-chip[data-theme]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const prevSnapshot = {
-          config: cloneConfig(state.config),
-          seedSource: state.uiPrefs.seedSource,
-        };
+        const prevSnapshot = { config: cloneConfig(state.config) };
         state.config.theme = btn.dataset.theme;
-        state.config.monet_seed =
-          state.config.theme === "monet" ? desiredMonetSeedForConfig() : "";
+        syncCanvasMonetPanel();
         sim.sync();
         refreshTomlPreview();
         syncDirtyAndUndo(prevSnapshot, "theme", false);
+      });
+    });
+
+    const btnCanvasAuto = document.getElementById("btnCanvasMonetAuto");
+    if (btnCanvasAuto) {
+      btnCanvasAuto.addEventListener("click", () => {
+        const prevSnapshot = { config: cloneConfig(state.config) };
+        state.config.monet_seed = "";
+        syncCanvasMonetPanel();
+        theme.syncMonetCanvasSwatch();
+        sim.sync();
+        refreshTomlPreview();
+        syncDirtyAndUndo(prevSnapshot, "canvas-monet", false);
+      });
+    }
+
+    document.querySelectorAll("#canvasMonetControls .canvas-seed-dot").forEach((dot) => {
+      dot.addEventListener("click", () => {
+        const hex = theme.normalizeHexColor(dot.dataset.canvasSeed);
+        if (!hex) return;
+        const prevSnapshot = { config: cloneConfig(state.config) };
+        state.config.monet_seed = hex;
+        syncCanvasMonetPanel();
+        theme.syncMonetCanvasSwatch();
+        sim.sync();
+        refreshTomlPreview();
+        syncDirtyAndUndo(prevSnapshot, "canvas-monet", false);
+      });
+    });
+
+    const canvasPicker = document.getElementById("cfgCanvasMonetPicker");
+    if (canvasPicker) {
+      const onCanvasPickerUpdate = (e) => {
+        const hex = theme.normalizeHexColor(canvasPicker.value);
+        if (!hex) return;
+        const prevSnapshot = { config: cloneConfig(state.config) };
+        state.config.monet_seed = hex;
+        syncCanvasMonetPanel();
+        theme.syncMonetCanvasSwatch();
+        sim.sync();
+        refreshTomlPreview();
+        syncDirtyAndUndo(prevSnapshot, "canvas-monet-picker", e.type === "input");
+      };
+      canvasPicker.addEventListener("input", onCanvasPickerUpdate);
+      canvasPicker.addEventListener("change", onCanvasPickerUpdate);
+    }
+
+    const applyEditionFromStepper = (item) => {
+      const edition = item.dataset.edition;
+      if (!edition) return;
+      const prevSnapshot = { config: cloneConfig(state.config) };
+      state.config.edition_mode = edition;
+      const edSelect = document.getElementById("cfgEditionMode");
+      if (edSelect) edSelect.value = edition;
+      if (nav && typeof nav.syncMd3Selects === "function") nav.syncMd3Selects();
+      sim.sync();
+      refreshTomlPreview();
+      syncDirtyAndUndo(prevSnapshot, "edition-stepper", false);
+      syncVerdictCardForConfiguredEdition();
+      showToast(t("toast_tier_switched", { tier: tierLabel(edition) }));
+    };
+
+    document.querySelectorAll(".tier-stepper .tier-item[data-edition]").forEach((item) => {
+      item.addEventListener("click", () => applyEditionFromStepper(item));
+      item.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          applyEditionFromStepper(item);
+        }
       });
     });
 
@@ -1131,6 +1815,30 @@
       if (!el) continue;
       el.addEventListener("input", collectConfigFromControls);
       el.addEventListener("change", collectConfigFromControls);
+      if (DEBOUNCED_NUMBER_IDS.has(id)) {
+        el.addEventListener("blur", collectConfigFromControls);
+      }
+    }
+
+    bindChipInputs();
+
+    const shield = document.getElementById("livePreviewShield");
+    if (shield) {
+      shield.addEventListener("pointerup", (e) => {
+        if (!previewInProgress) return;
+        if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+        const now = performance.now();
+        const dt = now - lastShieldTapAt;
+        const dist = Math.hypot(e.clientX - lastShieldTapX, e.clientY - lastShieldTapY);
+        if (dt > 0 && dt < 350 && dist < 48) {
+          lastShieldTapAt = 0;
+          abortLivePreview();
+        } else {
+          lastShieldTapAt = now;
+          lastShieldTapX = e.clientX;
+          lastShieldTapY = e.clientY;
+        }
+      });
     }
 
     document.getElementById("btnUndoConfig").addEventListener("click", undoConfigChanges);
@@ -1147,9 +1855,6 @@
             const finishClose = () => {
               banner.classList.remove("is-closing");
               banner.classList.add("hidden");
-              if (sim && typeof sim.syncStickyColumns === "function") {
-                sim.syncStickyColumns(false);
-              }
             };
             banner.addEventListener("transitionend", finishClose, { once: true });
             window.setTimeout(finishClose, 260);
@@ -1169,21 +1874,62 @@
     document.getElementById("btnCopyReport").addEventListener("click", copyFeedbackReport);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (previewInProgress) {
+          e.preventDefault();
+          abortLivePreview();
+          return;
+        }
         nav.closeAllMd3Menus(false);
         closeAppearanceSheet();
         logs.closeSaveLogModal();
         bootReport.closeNodeDetailModal();
       }
     });
-    document.getElementById("btnResetDefaults").addEventListener("click", () => {
-      const prevSnapshot = {
-        config: cloneConfig(state.config),
-        seedSource: state.uiPrefs.seedSource,
-      };
-      populateControlsFromConfig(DEFAULT_CONFIG);
-      syncDirtyAndUndo(prevSnapshot, "reset", false);
-      showToast(t("toast_reset"));
-    });
+
+    const btnResetDisplay = document.getElementById("btnResetDisplayDefaults");
+    if (btnResetDisplay) {
+      btnResetDisplay.addEventListener("click", () => {
+        resetConfigSection(DISPLAY_SECTION_FIELDS, "reset:display");
+      });
+    }
+
+    const btnResetRuntime = document.getElementById("btnResetRuntimeDefaults");
+    if (btnResetRuntime) {
+      btnResetRuntime.addEventListener("click", () => {
+        resetConfigSection(RUNTIME_SECTION_FIELDS, "reset:runtime");
+      });
+    }
+
+    let resetConfirmTimer = null;
+    const resetDefaultsBtn = document.getElementById("btnResetDefaults");
+    const clearResetConfirmState = () => {
+      if (resetConfirmTimer) {
+        clearTimeout(resetConfirmTimer);
+        resetConfirmTimer = null;
+      }
+      if (resetDefaultsBtn) {
+        delete resetDefaultsBtn.dataset.confirming;
+        resetDefaultsBtn.textContent = t("btn_reset");
+      }
+    };
+    if (resetDefaultsBtn) {
+      resetDefaultsBtn.addEventListener("click", () => {
+        if (resetDefaultsBtn.dataset.confirming !== "1") {
+          resetDefaultsBtn.dataset.confirming = "1";
+          resetDefaultsBtn.textContent = t("btn_reset_confirm");
+          showToast(t("toast_reset_confirm_hint"));
+          if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
+          resetConfirmTimer = setTimeout(clearResetConfirmState, 3000);
+          return;
+        }
+        clearResetConfirmState();
+        const prevSnapshot = { config: cloneConfig(state.config) };
+        populateControlsFromConfig(DEFAULT_CONFIG);
+        syncDirtyAndUndo(prevSnapshot, "reset", false);
+        if (state.currentReport) syncVerdictCardForConfiguredEdition();
+        showToast(t("toast_reset"));
+      });
+    }
   }
 
   async function runStartupSequence() {
@@ -1245,12 +1991,55 @@
       UI.buildVerify.verifyLiveAndRefresh();
     }
 
-    state.hostMonetTokens = await theme.tryInjectKernelSuMonetCss();
-    if (!state.hostMonetTokens) {
-      await Promise.race([theme.probeAndroidWallpaperSeed(), sleepMs(600)]);
+    const [hostMonetTokens, compoundResult] = await Promise.all([
+      theme.tryInjectKernelSuMonetCss(),
+      loadCompoundStartupBundle(),
+    ]);
+    state.hostMonetTokens = hostMonetTokens;
+
+    if (compoundResult && compoundResult.ok) {
+      if (compoundResult.parsedReport) {
+        bootReport.renderBootReport(compoundResult.parsedReport);
+      } else {
+        bootReport.loadBootReport();
+      }
+      if (compoundResult.logText !== null) {
+        if (logs && typeof logs.renderBootLogText === "function") {
+          logs.renderBootLogText(compoundResult.logText);
+        } else {
+          const box = document.getElementById("bootLogBox");
+          if (box) box.textContent = compoundResult.logText.trim() || t("log_empty");
+        }
+      } else {
+        logs.loadBootLog();
+      }
+      if (state.uiPrefs.lang === "auto") {
+        applyStaticTranslations();
+      } else {
+        renderCompatReport(compoundResult.parsedProbe);
+      }
+      theme.applyMd3DynamicTheme();
+      if (
+        !state.hostMonetTokens &&
+        !theme.normalizeHexColor(state.currentReport?.meta?.monet_seed)
+      ) {
+        theme.probeAndroidWallpaperSeed();
+      }
+      sim.probeLockscreenWallpaper();
+      if (sim && typeof sim.loadBundledNerdFont === "function") {
+        sim.loadBundledNerdFont();
+      }
+      state.startupDiag.ready = true;
+      clearTimeout(timeoutTimer);
+      nav.dismissStartupOverlay();
+      return;
     }
+
     theme.applyMd3DynamicTheme();
     sim.probeLockscreenWallpaper();
+    if (sim && typeof sim.loadBundledNerdFont === "function") {
+      sim.loadBundledNerdFont();
+    }
 
     const MAX_STARTUP_PROBE_ATTEMPTS = 12;
     for (
@@ -1258,8 +2047,15 @@
       attempt < MAX_STARTUP_PROBE_ATTEMPTS && !state.startupDiag.ready;
       attempt += 1
     ) {
-      const ok = await loadProbeAndConfig(false, { silentError: true });
+      const ok = await loadProbeAndConfig(false, { silentError: true, deferSecondary: true });
       if (ok) {
+        if (
+          !state.hostMonetTokens &&
+          !theme.normalizeHexColor(state.currentReport?.meta?.monet_seed)
+        ) {
+          theme.probeAndroidWallpaperSeed();
+        }
+        await Promise.allSettled([bootReport.loadBootReport(), logs.loadBootLog()]);
         state.startupDiag.ready = true;
         clearTimeout(timeoutTimer);
         nav.dismissStartupOverlay();

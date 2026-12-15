@@ -21,6 +21,64 @@
   let currentSaveDir = DEFAULT_SAVE_DIR;
   let saveDirLoadSeq = 0;
   let saveInProgress = false;
+  let rawBootLogCache = "";
+
+  function renderBootLogText(rawText) {
+    const text = String(rawText ?? "").trim();
+    rawBootLogCache = text;
+    const box = document.getElementById("bootLogBox");
+    if (!box) return;
+    box.replaceChildren();
+    if (!text) {
+      const empty = document.createElement("span");
+      empty.className = "log-empty-msg";
+      empty.textContent = t("log_empty");
+      box.appendChild(empty);
+      return;
+    }
+
+    const lines = text.split(/\r?\n/);
+    const frag = document.createDocumentFragment();
+    const tsRe = /^(\[(?:bootvine|SurfaceHost)[^\]]*\]|\[\s*\d+\.\d+s?\])\s?(.*)$/;
+    const errRe = /\b(error|failed|fatal|panic|exception|abort|denied)\b/i;
+    const errnoRe = /errno=[1-9]\d*/i;
+    const bangErrRe = /^!\s/;
+    const warnRe = /\b(warn|warning|timeout|timed out|degraded|fallback|skipping|stale)\b/i;
+    const okRe = /\b(cleanly|ready|connected|finished)\b/i;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const lineSpan = document.createElement("span");
+      lineSpan.className = "log-line";
+      if (errRe.test(line) || errnoRe.test(line) || bangErrRe.test(line)) {
+        lineSpan.classList.add("is-err");
+      } else if (warnRe.test(line)) {
+        lineSpan.classList.add("is-warn");
+      } else if (okRe.test(line)) {
+        lineSpan.classList.add("is-ok");
+      }
+
+      const m = line.match(tsRe);
+      if (m) {
+        const tsSpan = document.createElement("span");
+        tsSpan.className = "log-ts";
+        tsSpan.textContent = m[1];
+        lineSpan.appendChild(tsSpan);
+        const msgSpan = document.createElement("span");
+        msgSpan.className = "log-msg";
+        msgSpan.textContent = m[2] ? ` ${m[2]}` : "";
+        lineSpan.appendChild(msgSpan);
+      } else {
+        lineSpan.textContent = line;
+      }
+
+      frag.appendChild(lineSpan);
+      if (i < lines.length - 1) {
+        frag.appendChild(document.createTextNode("\n"));
+      }
+    }
+    box.appendChild(frag);
+  }
 
   async function loadBootLog() {
     if (!state.isNativeBridge) return true;
@@ -31,9 +89,7 @@
     if (res.errno !== 0) {
       return false;
     }
-    const text = (res.stdout || "").trim();
-    const box = document.getElementById("bootLogBox");
-    if (box) box.textContent = text || t("log_empty");
+    renderBootLogText(res.stdout);
     return true;
   }
 
@@ -107,7 +163,8 @@
         (dumpRes.stdout || dumpRes.stderr || "(empty)").trim()
       );
     } else {
-      const domLog = document.getElementById("bootLogBox")?.textContent?.trim() || "(empty)";
+      const domLog =
+        rawBootLogCache || document.getElementById("bootLogBox")?.textContent?.trim() || "(empty)";
       lines.push(
         "",
         "--- In-Memory Serialized config.toml ---",
@@ -219,6 +276,7 @@
   function openSaveLogModal(defaultFileName) {
     const modal = document.getElementById("saveLogModal");
     if (!modal) return;
+    const openerEl = document.activeElement;
     let initialDir = DEFAULT_SAVE_DIR;
     try {
       initialDir = normalizeSaveDir(localStorage.getItem(SAVE_DIR_PREF_KEY) || DEFAULT_SAVE_DIR);
@@ -228,12 +286,19 @@
     if (inputEl) inputEl.value = defaultFileName;
 
     modal.classList.remove("hidden");
+    UI.nav?.pushOverlay?.("saveLogModal", (o) => closeSaveLogModal(o), openerEl);
     loadSaveSubdirectories(initialDir);
   }
 
-  function closeSaveLogModal() {
+  function closeSaveLogModal(opts = {}) {
     const modal = document.getElementById("saveLogModal");
-    if (modal) modal.classList.add("hidden");
+    if (!modal || modal.classList.contains("hidden")) return;
+    if (!(opts && opts.fromOverlayStack) && UI.nav?.popOverlay) {
+      if (UI.nav.popOverlay("saveLogModal") !== false) {
+        return;
+      }
+    }
+    modal.classList.add("hidden");
   }
 
   async function confirmSaveLogModal() {
@@ -434,6 +499,16 @@
       const ok = await loadBootLog();
       if (ok) showToast(t("toast_log_refreshed"));
     });
+    document.getElementById("btnCopyBootLog")?.addEventListener("click", async () => {
+      const text = rawBootLogCache || document.getElementById("bootLogBox")?.textContent || "";
+      const ok = await UI.bridge.copyTextToClipboard(text);
+      showToast(t(ok ? "toast_log_copied" : "toast_copy_err"));
+    });
+    document.getElementById("btnCopyToml")?.addEventListener("click", async () => {
+      const text = document.getElementById("tomlPreviewBox")?.textContent || "";
+      const ok = await UI.bridge.copyTextToClipboard(text);
+      showToast(t(ok ? "toast_toml_copied" : "toast_copy_err"));
+    });
     document.getElementById("btnExportLog")?.addEventListener("click", exportDiagnosticLogs);
     document.getElementById("btnLogsOpenGithub")?.addEventListener("click", () => {
       openExternalUrl(GITHUB_REPO_URL);
@@ -442,8 +517,8 @@
     document.getElementById("btnStartupOpenGithub")?.addEventListener("click", () => {
       openExternalUrl(GITHUB_ISSUES_URL);
     });
-    document.getElementById("btnSaveModalClose")?.addEventListener("click", closeSaveLogModal);
-    document.getElementById("btnSaveModalCancel")?.addEventListener("click", closeSaveLogModal);
+    document.getElementById("btnSaveModalClose")?.addEventListener("click", () => closeSaveLogModal());
+    document.getElementById("btnSaveModalCancel")?.addEventListener("click", () => closeSaveLogModal());
     document.getElementById("btnSaveModalConfirm")?.addEventListener("click", confirmSaveLogModal);
     document.getElementById("btnSaveDirUp")?.addEventListener("click", () => {
       if (currentSaveDir === "/sdcard") return;
@@ -462,6 +537,7 @@
 
   UI.logs = {
     loadBootLog,
+    renderBootLogText,
     closeSaveLogModal,
     bindLogsUi,
   };

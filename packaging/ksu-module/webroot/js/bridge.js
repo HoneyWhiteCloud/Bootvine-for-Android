@@ -32,7 +32,7 @@
     custom_host: "",
     custom_system: "",
     extra_daemons: [],
-    ignored_failures: ["wifisar", "catSuspendMode", "dump_mem_info"],
+    ignored_failures: [],
     theme: "tokyo-night",
     style: "kmscon",
     orientation: "auto",
@@ -63,6 +63,7 @@
           seedSource: parsed.seedSource || "monet",
           simScaleMode: parsed.simScaleMode || "fit",
           simDemoRes: parsed.simDemoRes || "1080x2376",
+          miniPreviewCollapsed: Boolean(parsed.miniPreviewCollapsed),
         };
       }
     } catch (_) {}
@@ -72,6 +73,7 @@
       seedSource: "monet",
       simScaleMode: "fit",
       simDemoRes: "1080x2376",
+      miniPreviewCollapsed: false,
     };
   }
 
@@ -254,17 +256,19 @@
   }
 
   function showToast(msg) {
+    const box = document.getElementById("toastBox");
+    if (box) {
+      box.textContent = msg;
+      box.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => box.classList.remove("show"), 2400);
+      return;
+    }
     if (typeof window.ksu !== "undefined" && typeof window.ksu.toast === "function") {
       try {
         window.ksu.toast(msg);
       } catch (_) {}
     }
-    const box = document.getElementById("toastBox");
-    if (!box) return;
-    box.textContent = msg;
-    box.classList.add("show");
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => box.classList.remove("show"), 2400);
   }
 
   async function copyTextToClipboard(text) {
@@ -487,6 +491,73 @@
     return norm === "portrait" || norm === "landscape" ? norm : "auto";
   }
 
+  function parseCommaList(raw) {
+    const parts = Array.isArray(raw) ? raw : String(raw ?? "").split(/[,，;\n]+/);
+    const seen = new Set();
+    const result = [];
+    for (const entry of parts) {
+      const trimmed = String(entry ?? "").trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+    return result;
+  }
+
+  function normalizeMonetSeedHex(raw) {
+    if (UI.theme && typeof UI.theme.normalizeHexColor === "function") {
+      return UI.theme.normalizeHexColor(raw);
+    }
+    const clean = String(raw || "").trim().replace(/^#/, "");
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
+    if (/^[0-9a-fA-F]{8}$/.test(clean)) return `#${clean.slice(2, 8).toLowerCase()}`;
+    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+      return `#${clean
+        .split("")
+        .map((c) => c + c)
+        .join("")
+        .toLowerCase()}`;
+    }
+    return "";
+  }
+
+  function countChangedConfigFields(cfgA, cfgB) {
+    const a = cfgA || {};
+    const b = cfgB || {};
+    let changed = 0;
+    for (const key of Object.keys(DEFAULT_CONFIG)) {
+      const defVal = DEFAULT_CONFIG[key];
+      if (key === "orientation") {
+        if (normalizeOrientation(a[key] ?? defVal) !== normalizeOrientation(b[key] ?? defVal)) {
+          changed += 1;
+        }
+        continue;
+      }
+      if (key === "monet_seed") {
+        const normA = normalizeMonetSeedHex(a.monet_seed);
+        const normB = normalizeMonetSeedHex(b.monet_seed);
+        if (a.theme === "monet" || b.theme === "monet" || Boolean(normA) !== Boolean(normB)) {
+          if (normA !== normB) changed += 1;
+        }
+        continue;
+      }
+      if (Array.isArray(defVal)) {
+        const arrA = Array.isArray(a[key]) ? a[key] : defVal;
+        const arrB = Array.isArray(b[key]) ? b[key] : defVal;
+        if (arrA.length !== arrB.length || arrA.some((v, idx) => v !== arrB[idx])) {
+          changed += 1;
+        }
+        continue;
+      }
+      const valA = a[key] === undefined ? defVal : a[key];
+      const valB = b[key] === undefined ? defVal : b[key];
+      if (valA !== valB) {
+        changed += 1;
+      }
+    }
+    return changed;
+  }
+
   function formatPreviewSpeed(rawVal) {
     const speed = clampFloat(rawVal, 0.5, 8.0, DEFAULT_CONFIG.preview_speed);
     return Math.round(speed * 100) % 10 !== 0 ? speed.toFixed(2) : speed.toFixed(1);
@@ -617,6 +688,8 @@
     clampInt,
     clampFloat,
     normalizeOrientation,
+    parseCommaList,
+    countChangedConfigFields,
     formatPreviewSpeed,
     escapeTomlString,
     extractColorsTomlSections,

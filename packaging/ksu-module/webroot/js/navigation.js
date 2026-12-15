@@ -3,6 +3,253 @@
 
   const UI = (window.BootvineUI = window.BootvineUI || {});
 
+  const overlayStack = [];
+  const suppressPopTimers = [];
+  let suppressPopCount = 0;
+  let dirtyGuardPushed = false;
+
+  function restoreOverlayFocus(triggerEl) {
+    if (
+      triggerEl &&
+      triggerEl instanceof HTMLElement &&
+      document.contains(triggerEl) &&
+      typeof triggerEl.focus === "function"
+    ) {
+      try {
+        triggerEl.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+  }
+
+  function popHistorySilently() {
+    suppressPopCount += 1;
+    let timerId = null;
+    timerId = setTimeout(() => {
+      const idx = suppressPopTimers.indexOf(timerId);
+      if (idx !== -1) {
+        suppressPopTimers.splice(idx, 1);
+        suppressPopCount = Math.max(0, suppressPopCount - 1);
+      }
+    }, 300);
+    suppressPopTimers.push(timerId);
+    try {
+      window.history.back();
+    } catch (_) {
+      const idx = suppressPopTimers.indexOf(timerId);
+      if (idx !== -1) {
+        suppressPopTimers.splice(idx, 1);
+        clearTimeout(timerId);
+        suppressPopCount = Math.max(0, suppressPopCount - 1);
+      }
+    }
+  }
+
+  function pushOverlay(id, closeFn, triggerEl = document.activeElement) {
+    const existing = overlayStack.find((entry) => entry.id === id);
+    if (existing) {
+      existing.closeFn = closeFn;
+      return;
+    }
+    overlayStack.push({
+      id,
+      closeFn,
+      triggerEl: triggerEl instanceof HTMLElement ? triggerEl : null,
+    });
+    try {
+      window.history.pushState({ bootvineOverlay: id }, "");
+    } catch (_) {}
+  }
+
+  function popOverlay(id) {
+    const idx = overlayStack.findIndex((entry) => entry.id === id);
+    if (idx === -1) return false;
+    const [entry] = overlayStack.splice(idx, 1);
+    if (typeof entry.closeFn === "function") {
+      try {
+        entry.closeFn({ fromOverlayStack: true });
+      } catch (_) {}
+    }
+    restoreOverlayFocus(entry.triggerEl);
+    popHistorySilently();
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    return overlayStack.length > 0;
+  }
+
+  function syncDirtyHistoryGuard(isDirty) {
+    const dirty = Boolean(isDirty);
+    if (dirty && !dirtyGuardPushed) {
+      dirtyGuardPushed = true;
+      try {
+        window.history.pushState({ bootvineDirtyGuard: true }, "");
+      } catch (_) {}
+    } else if (!dirty && dirtyGuardPushed) {
+      dirtyGuardPushed = false;
+      if (
+        overlayStack.length === 0 &&
+        window.history.state &&
+        window.history.state.bootvineDirtyGuard
+      ) {
+        popHistorySilently();
+      }
+    }
+  }
+
+  window.addEventListener("popstate", () => {
+    if (suppressPopCount > 0) {
+      suppressPopCount -= 1;
+      const timerId = suppressPopTimers.shift();
+      if (timerId !== undefined) clearTimeout(timerId);
+      return;
+    }
+    if (overlayStack.length > 0) {
+      const top = overlayStack.pop();
+      if (top && typeof top.closeFn === "function") {
+        try {
+          top.closeFn({ fromOverlayStack: true });
+        } catch (_) {}
+      }
+      restoreOverlayFocus(top ? top.triggerEl : null);
+      return;
+    }
+    if (dirtyGuardPushed) {
+      dirtyGuardPushed = false;
+      if (UI.state && UI.state.isDirty && UI.bridge && typeof UI.bridge.showToast === "function") {
+        UI.bridge.showToast(UI.bridge.t("toast_unsaved_back_guard"));
+      }
+    }
+  });
+
+  window.addEventListener("beforeunload", (e) => {
+    if (UI.state && UI.state.isDirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  const NON_TEXT_INPUT_TYPES = new Set([
+    "checkbox",
+    "radio",
+    "range",
+    "color",
+    "button",
+    "hidden",
+  ]);
+  let keyboardAvoidanceBound = false;
+
+  function isTextEntryTarget(el) {
+    if (el instanceof HTMLTextAreaElement) return !el.disabled && !el.readOnly;
+    if (el instanceof HTMLInputElement) {
+      return !el.disabled && !el.readOnly && !NON_TEXT_INPUT_TYPES.has(el.type);
+    }
+    return false;
+  }
+
+  function bindKeyboardAvoidance() {
+    if (keyboardAvoidanceBound) return;
+    keyboardAvoidanceBound = true;
+
+    let focusedEntry = null;
+    let sawViewportShrink = false;
+    let blurTimer = null;
+    const baselineByOrient = {
+      portrait: 0,
+      landscape: 0,
+    };
+
+    const getViewportHeight = () =>
+      (window.visualViewport && Number.isFinite(window.visualViewport.height)
+        ? window.visualViewport.height
+        : window.innerHeight) || 0;
+
+    const getOrientationKey = () =>
+      window.innerHeight >= window.innerWidth ? "portrait" : "landscape";
+
+    const updateBaselineIfIdle = () => {
+      if (focusedEntry) return;
+      const key = getOrientationKey();
+      const curH = getViewportHeight();
+      if (curH > 0) {
+        baselineByOrient[key] = curH;
+      }
+    };
+
+    const getBaselineHeight = () => {
+      const key = getOrientationKey();
+      return baselineByOrient[key] || window.innerHeight || getViewportHeight();
+    };
+
+    updateBaselineIfIdle();
+
+    document.addEventListener("focusin", (e) => {
+      const target = e.target;
+      if (!isTextEntryTarget(target)) return;
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (window.innerWidth < 768) {
+        updateBaselineIfIdle();
+        focusedEntry = target;
+        sawViewportShrink = getBaselineHeight() - getViewportHeight() > 96;
+        if (document.body) {
+          document.body.classList.add("is-keyboard-open");
+        }
+      }
+    });
+
+    document.addEventListener("focusout", () => {
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer);
+      }
+      blurTimer = setTimeout(() => {
+        blurTimer = null;
+        if (!isTextEntryTarget(document.activeElement)) {
+          focusedEntry = null;
+          sawViewportShrink = false;
+          if (document.body) {
+            document.body.classList.remove("is-keyboard-open");
+          }
+          updateBaselineIfIdle();
+        }
+      }, 75);
+    });
+
+    const onViewportResize = () => {
+      if (window.innerWidth >= 768) {
+        if (document.body) {
+          document.body.classList.remove("is-keyboard-open");
+        }
+        updateBaselineIfIdle();
+        return;
+      }
+      if (!focusedEntry) {
+        updateBaselineIfIdle();
+        return;
+      }
+      const baselineH = getBaselineHeight();
+      const curH = getViewportHeight();
+      const shrink = baselineH - curH;
+      if (shrink > 96) {
+        sawViewportShrink = true;
+        if (document.body) {
+          document.body.classList.add("is-keyboard-open");
+        }
+      } else if (sawViewportShrink && shrink < 36) {
+        if (document.body) {
+          document.body.classList.remove("is-keyboard-open");
+        }
+      }
+    };
+
+    window.addEventListener("resize", onViewportResize, { passive: true });
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+      window.visualViewport.addEventListener("resize", onViewportResize, { passive: true });
+    }
+  }
+
   function buildSpringLinear(stiffness, dampingRatio, durationSec, samples = 40) {
     const wn = Math.sqrt(stiffness);
     const zeta = dampingRatio;
@@ -162,6 +409,7 @@
     }
 
     bindMd3Ripples(reducedMotionMq);
+    bindKeyboardAvoidance();
 
     let cachedWindowWidth = window.innerWidth || 390;
     let cachedViewportWidth = mainEl ? mainEl.clientWidth : cachedWindowWidth;
@@ -925,10 +1173,23 @@
     syncMd3Selects();
   }
 
+  const SLIDER_DEFAULT_KEYS = {
+    cfgColumns: "columns",
+    cfgLineHeight: "line_height_percent",
+    cfgBgOpacity: "bg_opacity",
+    cfgFadeMs: "fade_out_ms",
+    cfgFps: "fps",
+    cfgPreviewSpeed: "preview_speed",
+    cfgKeepFinished: "keep_finished_ms",
+    cfgHideShorter: "hide_shorter_ms",
+    cfgKeepFinal: "keep_final_ms",
+    cfgMaxTimelineRuns: "max_timeline_runs",
+  };
   const md3SliderRecords = [];
+  let sliderLangObserverBound = false;
 
   function syncOneMd3Slider(rec) {
-    const { input, wrap } = rec;
+    const { input, wrap, minusBtn, plusBtn, badgeEl } = rec;
     const min = Number(input.min);
     const max = Number(input.max);
     const val = Number(input.value);
@@ -936,8 +1197,22 @@
     const hi = Number.isFinite(max) ? max : 100;
     const cur = Number.isFinite(val) ? val : lo;
     const ratio = hi > lo ? Math.max(0, Math.min(1, (cur - lo) / (hi - lo))) : 0;
+    const isDisabled = Boolean(input.disabled);
     wrap.style.setProperty("--slider-pct", `${(ratio * 100).toFixed(3)}%`);
-    wrap.classList.toggle("disabled", Boolean(input.disabled));
+    wrap.classList.toggle("disabled", isDisabled);
+
+    const t = UI.bridge && typeof UI.bridge.t === "function" ? UI.bridge.t : (key) => key;
+    if (minusBtn) {
+      minusBtn.disabled = isDisabled || cur <= lo + 1e-9;
+      minusBtn.setAttribute("aria-label", t("slider_step_dec"));
+    }
+    if (plusBtn) {
+      plusBtn.disabled = isDisabled || cur >= hi - 1e-9;
+      plusBtn.setAttribute("aria-label", t("slider_step_inc"));
+    }
+    if (badgeEl) {
+      badgeEl.title = t("slider_reset_hint");
+    }
   }
 
   function syncMd3Sliders() {
@@ -969,9 +1244,28 @@
       if (input.dataset.md3SliderBound === "1") return;
       input.dataset.md3SliderBound = "1";
 
+      const row = document.createElement("div");
+      row.className = "md-slider-row";
+
+      const minusBtn = document.createElement("button");
+      minusBtn.type = "button";
+      minusBtn.className = "md-slider-step";
+      minusBtn.dataset.dir = "-1";
+      minusBtn.textContent = "\u2212";
+
       const wrap = document.createElement("div");
       wrap.className = "md-slider-wrap";
-      input.parentNode.insertBefore(wrap, input);
+
+      const plusBtn = document.createElement("button");
+      plusBtn.type = "button";
+      plusBtn.className = "md-slider-step";
+      plusBtn.dataset.dir = "1";
+      plusBtn.textContent = "+";
+
+      input.parentNode.insertBefore(row, input);
+      row.appendChild(minusBtn);
+      row.appendChild(wrap);
+      row.appendChild(plusBtn);
       wrap.appendChild(input);
       input.classList.add("md-slider-native");
 
@@ -989,11 +1283,107 @@
       trackEl.appendChild(thumbEl);
       wrap.appendChild(trackEl);
 
-      const rec = { input, wrap, trackEl, fillEl, thumbEl };
+      const defaultKey =
+        input.id && Object.prototype.hasOwnProperty.call(SLIDER_DEFAULT_KEYS, input.id)
+          ? SLIDER_DEFAULT_KEYS[input.id]
+          : null;
+      const fieldEl = input.closest(".md-field");
+      const badgeEl = defaultKey && fieldEl ? fieldEl.querySelector(".md-val-badge") : null;
+
+      const rec = {
+        input,
+        row,
+        wrap,
+        trackEl,
+        fillEl,
+        thumbEl,
+        minusBtn,
+        plusBtn,
+        badgeEl,
+        defaultKey,
+      };
       md3SliderRecords.push(rec);
 
       input.addEventListener("input", () => syncOneMd3Slider(rec));
       input.addEventListener("change", () => syncOneMd3Slider(rec));
+
+      const stepSlider = (dir) => {
+        if (input.disabled) return;
+        const minVal = Number(input.min);
+        const maxVal = Number(input.max);
+        const lo = Number.isFinite(minVal) ? minVal : 0;
+        const hi = Number.isFinite(maxVal) ? maxVal : 100;
+        const stepAttr = input.getAttribute("step");
+        const stepStr = stepAttr && stepAttr !== "any" ? stepAttr : "1";
+        const stepNum = Number(stepStr);
+        const step = Number.isFinite(stepNum) && stepNum > 0 ? stepNum : 1;
+        const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
+        const curVal = Number(input.value);
+        const cur = Number.isFinite(curVal) ? curVal : lo;
+        const nextVal = Math.max(lo, Math.min(hi, Number((cur + dir * step).toFixed(decimals))));
+        const prev = input.value;
+        input.value = String(nextVal);
+        syncOneMd3Slider(rec);
+        if (input.value !== prev) {
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      };
+
+      minusBtn.addEventListener("click", () => stepSlider(-1));
+      plusBtn.addEventListener("click", () => stepSlider(1));
+
+      if (badgeEl && defaultKey) {
+        const resetToDefault = () => {
+          if (input.disabled) return;
+          const defaults = UI.constants && UI.constants.DEFAULT_CONFIG;
+          if (!defaults || !Object.prototype.hasOwnProperty.call(defaults, defaultKey)) return;
+          const defVal = defaults[defaultKey];
+          if (defVal === undefined || defVal === null) return;
+          const prevNum = Number(input.value);
+          const nextNum = Number(defVal);
+          const prevStr = input.value;
+          input.value = String(defVal);
+          syncOneMd3Slider(rec);
+          const changed =
+            Number.isFinite(prevNum) && Number.isFinite(nextNum)
+              ? Math.abs(prevNum - nextNum) > 1e-9
+              : input.value !== prevStr;
+          if (changed) {
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            if (UI.bridge && typeof UI.bridge.showToast === "function") {
+              UI.bridge.showToast(UI.bridge.t("toast_field_reset"));
+            }
+          }
+        };
+
+        badgeEl.addEventListener("dblclick", (e) => {
+          e.preventDefault();
+          resetToDefault();
+        });
+
+        let lastTapAt = 0;
+        let lastTapX = 0;
+        let lastTapY = 0;
+        badgeEl.addEventListener("pointerup", (e) => {
+          if (e.pointerType === "mouse" || !e.isPrimary) return;
+          const now = performance.now();
+          if (
+            lastTapAt > 0 &&
+            now - lastTapAt < 320 &&
+            Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 36
+          ) {
+            lastTapAt = 0;
+            e.preventDefault();
+            resetToDefault();
+          } else {
+            lastTapAt = now;
+            lastTapX = e.clientX;
+            lastTapY = e.clientY;
+          }
+        });
+      }
 
       wrap.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 || !e.isPrimary || input.disabled) return;
@@ -1012,6 +1402,56 @@
         const grabRadius = e.pointerType === "mouse" ? 24 : 34;
 
         if (!hitThumbEl && Math.abs(e.clientX - thumbCenterX) > grabRadius) {
+          const tapPointerId = e.pointerId;
+          const tapStartX = e.clientX;
+          const tapStartY = e.clientY;
+          const tapStartedAt = performance.now();
+          let scrolled = false;
+
+          const onTapScroll = () => {
+            scrolled = true;
+          };
+
+          const cleanupTap = () => {
+            window.removeEventListener("pointerup", onTapUp);
+            window.removeEventListener("pointercancel", onTapCancel);
+            window.removeEventListener("scroll", onTapScroll, true);
+          };
+
+          const onTapCancel = (ev) => {
+            if (ev.pointerId !== tapPointerId) return;
+            cleanupTap();
+          };
+
+          const onTapUp = (ev) => {
+            if (ev.pointerId !== tapPointerId) return;
+            cleanupTap();
+            if (
+              scrolled ||
+              input.disabled ||
+              performance.now() - tapStartedAt >= 260 ||
+              Math.hypot(ev.clientX - tapStartX, ev.clientY - tapStartY) >= 6
+            ) {
+              return;
+            }
+            const liveRect = trackEl.getBoundingClientRect();
+            const rect = liveRect.width > 0 ? liveRect : trackRect;
+            if (rect.width <= 0) return;
+            const clampedX = Math.max(rect.left, Math.min(rect.right, ev.clientX));
+            const nextRatio = (clampedX - rect.left) / rect.width;
+            const nextVal = snapSliderValue(input, nextRatio);
+            const prev = input.value;
+            input.value = String(nextVal);
+            syncOneMd3Slider(rec);
+            if (input.value !== prev) {
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          };
+
+          window.addEventListener("pointerup", onTapUp);
+          window.addEventListener("pointercancel", onTapCancel);
+          window.addEventListener("scroll", onTapScroll, { capture: true, passive: true });
           return;
         }
 
@@ -1028,6 +1468,8 @@
         const initialValue = input.value;
         let dragging = false;
         let captured = false;
+        let finished = false;
+        let lostCaptureTimer = null;
 
         if (hitThumbEl) {
           try {
@@ -1043,6 +1485,10 @@
         };
 
         const cleanup = () => {
+          if (lostCaptureTimer !== null) {
+            clearTimeout(lostCaptureTimer);
+            lostCaptureTimer = null;
+          }
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onFinish);
           window.removeEventListener("pointercancel", onFinish);
@@ -1062,8 +1508,18 @@
           }
         };
 
+        const rollbackDrag = (wasDragging) => {
+          input.value = initialValue;
+          syncOneMd3Slider(rec);
+          if (wasDragging) {
+            input.dataset.dragCancelled = "1";
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            delete input.dataset.dragCancelled;
+          }
+        };
+
         const onMove = (ev) => {
-          if (ev.pointerId !== pointerId) return;
+          if (ev.pointerId !== pointerId || finished) return;
           const dx = ev.clientX - startX;
           const dy = ev.clientY - startY;
 
@@ -1074,6 +1530,7 @@
               }
             } else if (ev.pointerType !== "mouse") {
               if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+                finished = true;
                 cleanup();
                 return;
               }
@@ -1110,21 +1567,31 @@
         };
 
         const onFinish = (ev) => {
-          if (ev.pointerId !== pointerId) return;
+          if (ev.pointerId !== pointerId || finished) return;
+          finished = true;
           const wasDragging = dragging;
           cleanup();
+          if (ev.type === "pointercancel") {
+            rollbackDrag(wasDragging);
+            return;
+          }
           if (wasDragging && input.value !== initialValue) {
             input.dispatchEvent(new Event("change", { bubbles: true }));
           }
         };
 
         const onLostCapture = (ev) => {
-          if (ev.target !== captureEl || ev.pointerId !== pointerId) return;
-          const wasDragging = dragging;
-          cleanup();
-          if (wasDragging && input.value !== initialValue) {
-            input.dispatchEvent(new Event("change", { bubbles: true }));
-          }
+          if (ev.target !== captureEl || ev.pointerId !== pointerId || finished) return;
+          captured = false;
+          if (lostCaptureTimer !== null) return;
+          lostCaptureTimer = setTimeout(() => {
+            lostCaptureTimer = null;
+            if (finished) return;
+            finished = true;
+            const wasDragging = dragging;
+            cleanup();
+            rollbackDrag(wasDragging);
+          }, 50);
         };
 
         window.addEventListener("pointermove", onMove);
@@ -1136,6 +1603,15 @@
         }
       });
     });
+
+    if (!sliderLangObserverBound && typeof MutationObserver === "function") {
+      sliderLangObserverBound = true;
+      const langObserver = new MutationObserver(() => syncMd3Sliders());
+      langObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["lang"],
+      });
+    }
 
     syncMd3Sliders();
   }
@@ -1150,5 +1626,10 @@
     bindMd3Sliders,
     syncMd3Sliders,
     closeAllMd3Menus,
+    pushOverlay,
+    popOverlay,
+    hasOpenOverlay,
+    syncDirtyHistoryGuard,
+    bindKeyboardAvoidance,
   };
 })();

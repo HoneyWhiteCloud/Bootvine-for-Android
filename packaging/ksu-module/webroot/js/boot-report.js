@@ -6,8 +6,135 @@
   const { state } = UI;
   const { t, execRootWithTimeout, parseJsonFromStdout, showToast, copyTextToClipboard } = UI.bridge;
 
+  const BASELINE_STORAGE_KEY = "bootvine_boot_baseline_v1";
+
   let nodeFilter = "all";
+  let nodeSortMode = "order";
   let nodeSearchQuery = "";
+  let currentModalNode = null;
+  let nodesExpandedAll = false;
+  let lastRenderedBootId = "";
+  let lastViewportIsNarrow = window.innerWidth < 840;
+  let resizeBound = false;
+
+  function resolveIgnoreToken(node) {
+    return (
+      (node?.label || "").trim() ||
+      String(node?.unit || "")
+        .replace(/^(?:s2-)?(?:fail-)?/, "")
+        .replace(/\.service$/, "")
+        .trim()
+    );
+  }
+
+  function loadBootBaseline() {
+    try {
+      const raw = localStorage.getItem(BASELINE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      if (!Number.isFinite(Number(parsed.total_ms))) return null;
+      return {
+        boot_id: String(parsed.boot_id || ""),
+        total_ms: Math.max(0, Number(parsed.total_ms) || 0),
+        stage1_ms: Math.max(0, Number(parsed.stage1_ms) || 0),
+        stage2_ms: Math.max(0, Number(parsed.stage2_ms) || 0),
+        host: String(parsed.host || ""),
+        pinned_at: String(parsed.pinned_at || ""),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveBootBaseline(report) {
+    if (!report) return false;
+    const payload = {
+      boot_id: String(report.boot_id || ""),
+      total_ms: Math.max(0, Number(report.total_ms) || 0),
+      stage1_ms: Math.max(0, Number(report.stage1_ms) || 0),
+      stage2_ms: Math.max(0, Number(report.stage2_ms) || 0),
+      host: String(report.host || ""),
+      pinned_at: new Date().toISOString(),
+    };
+    try {
+      localStorage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(payload));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function clearBootBaseline() {
+    try {
+      localStorage.removeItem(BASELINE_STORAGE_KEY);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function applyDeltaBadge(el, currentMs, baseMs) {
+    if (!el) return;
+    const diff = Math.max(0, Number(currentMs) || 0) - Math.max(0, Number(baseMs) || 0);
+    el.classList.remove("hidden", "is-faster", "is-slower", "is-same");
+    if (diff < -20) {
+      el.textContent = `-${formatMsDuration(-diff)} ↓`;
+      el.classList.add("is-faster");
+    } else if (diff > 20) {
+      el.textContent = `+${formatMsDuration(diff)} ↑`;
+      el.classList.add("is-slower");
+    } else {
+      el.textContent = "±0ms";
+      el.classList.add("is-same");
+    }
+  }
+
+  function renderBaselineComparison(report) {
+    const totalDeltaEl = document.getElementById("repTotalDelta");
+    const s1DeltaEl = document.getElementById("repStage1Delta");
+    const s2DeltaEl = document.getElementById("repStage2Delta");
+    const activeTagEl = document.getElementById("repBaselineActiveTag");
+    const pinLabelEl = document.getElementById("btnPinBaselineLabel");
+    const clearBtnEl = document.getElementById("btnClearBaseline");
+    const deltaEls = [totalDeltaEl, s1DeltaEl, s2DeltaEl];
+
+    const baseline = loadBootBaseline();
+    if (!baseline) {
+      clearBtnEl?.classList.add("hidden");
+      activeTagEl?.classList.add("hidden");
+      for (const el of deltaEls) el?.classList.add("hidden");
+      if (pinLabelEl) pinLabelEl.textContent = t("rep_btn_pin_baseline");
+      return;
+    }
+
+    clearBtnEl?.classList.remove("hidden");
+    if (pinLabelEl) pinLabelEl.textContent = t("rep_btn_update_baseline");
+
+    const curBootId = String(report?.boot_id || "");
+    const curTotal = Math.max(0, Number(report?.total_ms) || 0);
+    const curS1 = Math.max(0, Number(report?.stage1_ms) || 0);
+    const curS2 = Math.max(0, Number(report?.stage2_ms) || 0);
+    const isSameAsBaseline =
+      baseline.boot_id === curBootId &&
+      baseline.total_ms === curTotal &&
+      baseline.stage1_ms === curS1 &&
+      baseline.stage2_ms === curS2;
+
+    if (isSameAsBaseline) {
+      if (activeTagEl) {
+        activeTagEl.textContent = t("rep_badge_is_baseline");
+        activeTagEl.classList.remove("hidden");
+      }
+      for (const el of deltaEls) el?.classList.add("hidden");
+      return;
+    }
+
+    activeTagEl?.classList.add("hidden");
+    applyDeltaBadge(totalDeltaEl, curTotal, baseline.total_ms);
+    applyDeltaBadge(s1DeltaEl, curS1, baseline.stage1_ms);
+    applyDeltaBadge(s2DeltaEl, curS2, baseline.stage2_ms);
+  }
 
   function formatMsDuration(ms) {
     const val = Math.max(0, Number(ms) || 0);
@@ -43,10 +170,11 @@
     }
   }
 
-  function openNodeDetailModal(node) {
+  function openNodeDetailModal(node, triggerEl = document.activeElement) {
     if (!node) return;
     const modal = document.getElementById("nodeDetailModal");
     if (!modal) return;
+    currentModalNode = node;
     const confMeta = formatConfidenceMeta(node.confidence);
     document.getElementById("ndLabel").textContent = node.label || node.unit || "--";
     document.getElementById("ndUnit").textContent = node.unit || "--";
@@ -65,25 +193,54 @@
     document.getElementById("ndConfidenceDesc").textContent = confMeta.desc;
 
     const failWrap = document.getElementById("ndFailureWrap");
+    const ignoreBtn = document.getElementById("btnNodeIgnoreFailure");
     if (node.failed) {
       failWrap.classList.remove("hidden");
       document.getElementById("ndFailureReason").textContent = node.failure_reason || "--";
+      if (ignoreBtn) {
+        const token = resolveIgnoreToken(node);
+        if (token) {
+          ignoreBtn.classList.remove("hidden");
+          const alreadyIgnored =
+            Array.isArray(state.config?.ignored_failures) &&
+            state.config.ignored_failures.includes(token);
+          ignoreBtn.disabled = alreadyIgnored;
+          ignoreBtn.textContent = t(
+            alreadyIgnored ? "nd_btn_ignored_already" : "nd_btn_ignore_failure"
+          );
+        } else {
+          ignoreBtn.classList.add("hidden");
+        }
+      }
     } else {
       failWrap.classList.add("hidden");
+      if (ignoreBtn) ignoreBtn.classList.add("hidden");
     }
     document.getElementById("ndEvidence").textContent = node.evidence || "--";
     modal.classList.remove("hidden");
+    UI.nav?.pushOverlay?.("nodeDetailModal", (o) => closeNodeDetailModal(o), triggerEl);
   }
 
-  function closeNodeDetailModal() {
+  function closeNodeDetailModal(opts = {}) {
     const modal = document.getElementById("nodeDetailModal");
-    if (modal) modal.classList.add("hidden");
+    if (!modal || modal.classList.contains("hidden")) return;
+    if (!opts?.fromOverlayStack && UI.nav?.popOverlay && UI.nav.popOverlay("nodeDetailModal")) {
+      return;
+    }
+    modal.classList.add("hidden");
+    currentModalNode = null;
   }
 
   function renderBootNodesList(report) {
     const listEl = document.getElementById("repNodesList");
     const countEl = document.getElementById("repNodesCount");
     if (!listEl || !countEl) return;
+
+    const curBootId = String(report?.boot_id ?? "");
+    if (curBootId !== lastRenderedBootId) {
+      lastRenderedBootId = curBootId;
+      nodesExpandedAll = false;
+    }
 
     const allNodes = Array.isArray(report?.nodes) ? report.nodes : [];
     const query = nodeSearchQuery.trim().toLowerCase();
@@ -97,8 +254,21 @@
       return hay.includes(query);
     });
 
-    countEl.textContent = String(filtered.length);
-    if (filtered.length === 0) {
+    const sorted = filtered.slice().sort((a, b) => {
+      if (nodeSortMode === "duration") {
+        return (
+          (Number(b.duration_ms) || 0) - (Number(a.duration_ms) || 0) ||
+          (Number(a.started_ms) || 0) - (Number(b.started_ms) || 0)
+        );
+      }
+      return (
+        (Number(a.started_ms) || 0) - (Number(b.started_ms) || 0) ||
+        (Number(a.finished_ms) || 0) - (Number(b.finished_ms) || 0)
+      );
+    });
+
+    countEl.textContent = String(sorted.length);
+    if (sorted.length === 0) {
       const empty = document.createElement("div");
       empty.className = "rep-empty-state";
       empty.textContent = t("rep_nodes_empty");
@@ -106,8 +276,17 @@
       return;
     }
 
+    const shouldCollapse =
+      window.innerWidth < 840 &&
+      nodeFilter === "all" &&
+      !query &&
+      !nodesExpandedAll &&
+      sorted.length > 30;
+    const visibleNodes = shouldCollapse ? sorted.slice(0, 30) : sorted;
+    const totalMs = Math.max(1, Number(report?.total_ms) || 1);
+
     const frag = document.createDocumentFragment();
-    for (const node of filtered) {
+    for (const node of visibleNodes) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "rep-node-btn";
@@ -122,6 +301,21 @@
       dur.className = "rep-node-dur tabular";
       dur.textContent = formatMsDuration(node.duration_ms);
       top.append(label, dur);
+
+      const startPct = Math.max(0, Math.min(98, ((Number(node.started_ms) || 0) / totalMs) * 100));
+      const widthPct = Math.max(
+        2,
+        Math.min(100 - startPct, ((Number(node.duration_ms) || 0) / totalMs) * 100)
+      );
+      const winTrack = document.createElement("div");
+      winTrack.className = "rep-node-win-track";
+      winTrack.setAttribute("aria-hidden", "true");
+      const winFill = document.createElement("span");
+      const fillState = node.failed ? "is-fail" : node.stage === "stage1" ? "is-s1" : "is-s2";
+      winFill.className = `rep-node-win-fill ${fillState}`;
+      winFill.style.left = `${startPct.toFixed(1)}%`;
+      winFill.style.width = `${widthPct.toFixed(1)}%`;
+      winTrack.appendChild(winFill);
 
       const meta = document.createElement("div");
       meta.className = "rep-node-meta";
@@ -148,10 +342,23 @@
         meta.appendChild(failTag);
       }
 
-      btn.append(top, meta);
-      btn.addEventListener("click", () => openNodeDetailModal(node));
+      btn.append(top, winTrack, meta);
+      btn.addEventListener("click", (e) => openNodeDetailModal(node, e.currentTarget));
       frag.appendChild(btn);
     }
+
+    if (shouldCollapse) {
+      const expandBtn = document.createElement("button");
+      expandBtn.type = "button";
+      expandBtn.className = "md-btn md-btn-outlined rep-expand-nodes-btn";
+      expandBtn.textContent = t("rep_btn_expand_nodes", { n: sorted.length });
+      expandBtn.addEventListener("click", () => {
+        nodesExpandedAll = true;
+        renderBootNodesList(report);
+      });
+      frag.appendChild(expandBtn);
+    }
+
     listEl.replaceChildren(frag);
   }
 
@@ -270,13 +477,15 @@
         meta.append(stTag, srcTag, confTag);
 
         btn.append(top, barBg, meta);
-        btn.addEventListener("click", () => openNodeDetailModal(task));
+        btn.addEventListener("click", (e) => openNodeDetailModal(task, e.currentTarget));
         frag.appendChild(btn);
       }
       slowList.replaceChildren(frag);
     }
 
+    renderBaselineComparison(report);
     renderBootNodesList(report);
+    UI.sim?.syncSnapshotAvailability?.();
   }
 
   let reportLoadSeq = 0;
@@ -348,32 +557,48 @@
       showToast(t(ok ? "toast_rep_refreshed" : "toast_rep_refresh_err"));
     });
     document.getElementById("btnCopyBootSummary")?.addEventListener("click", copyBootReportSummary);
-    document.getElementById("btnInspectFirstFailure")?.addEventListener("click", () => {
+    document.getElementById("btnPinBaseline")?.addEventListener("click", () => {
+      if (!state.currentBootReport) return;
+      if (saveBootBaseline(state.currentBootReport)) {
+        showToast(t("toast_baseline_pinned"));
+        renderBootReport(state.currentBootReport);
+      }
+    });
+    document.getElementById("btnClearBaseline")?.addEventListener("click", () => {
+      clearBootBaseline();
+      showToast(t("toast_baseline_cleared"));
+      if (state.currentBootReport) renderBootReport(state.currentBootReport);
+    });
+    document.getElementById("btnInspectFirstFailure")?.addEventListener("click", (e) => {
       const ff = state.currentBootReport?.first_failure;
       if (!ff) return;
+      const triggerEl = e.currentTarget;
       const failures = state.currentBootReport?.nodes || [];
       const matched =
         failures.find((n) => n.failed && n.unit === ff.unit && n.stage === ff.stage) ||
         failures.find((n) => n.failed && n.unit === ff.unit) ||
         failures.find((n) => n.unit === ff.unit);
       if (matched) {
-        openNodeDetailModal(matched);
+        openNodeDetailModal(matched, triggerEl);
       } else {
-        openNodeDetailModal({
-          unit: ff.unit,
-          label: ff.label,
-          stage: ff.stage,
-          parent: "--",
-          is_root_module: false,
-          failed: true,
-          started_ms: ff.at_ms,
-          finished_ms: ff.at_ms,
-          duration_ms: 0,
-          source: ff.stage === "stage1" ? "kmsg" : "logcat",
-          confidence: "synthetic",
-          failure_reason: ff.reason,
-          evidence: ff.log_line,
-        });
+        openNodeDetailModal(
+          {
+            unit: ff.unit,
+            label: ff.label,
+            stage: ff.stage,
+            parent: "--",
+            is_root_module: false,
+            failed: true,
+            started_ms: ff.at_ms,
+            finished_ms: ff.at_ms,
+            duration_ms: 0,
+            source: ff.stage === "stage1" ? "kmsg" : "logcat",
+            confidence: "synthetic",
+            failure_reason: ff.reason,
+            evidence: ff.log_line,
+          },
+          triggerEl
+        );
       }
     });
     document.querySelectorAll("#repNodeFilterBar .md-filter-chip").forEach((chip) => {
@@ -385,14 +610,54 @@
         if (state.currentBootReport) renderBootNodesList(state.currentBootReport);
       });
     });
+    document.querySelectorAll("#repNodeSortBar .rep-sort-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const nextSort = chip.dataset.sort === "duration" ? "duration" : "order";
+        if (nodeSortMode === nextSort) return;
+        nodeSortMode = nextSort;
+        document.querySelectorAll("#repNodeSortBar .rep-sort-chip").forEach((b) => {
+          const isActive = b === chip;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-pressed", isActive ? "true" : "false");
+        });
+        if (state.currentBootReport) renderBootNodesList(state.currentBootReport);
+      });
+    });
     document.getElementById("repNodeSearch")?.addEventListener("input", (e) => {
       nodeSearchQuery = e.target.value || "";
       if (state.currentBootReport) renderBootNodesList(state.currentBootReport);
     });
-    document.getElementById("btnNodeModalClose")?.addEventListener("click", closeNodeDetailModal);
+    document.getElementById("btnNodeIgnoreFailure")?.addEventListener("click", () => {
+      if (!currentModalNode || !currentModalNode.failed) return;
+      const token = resolveIgnoreToken(currentModalNode);
+      if (!token) return;
+      UI.addIgnoredFailure?.(token);
+      const ignoreBtn = document.getElementById("btnNodeIgnoreFailure");
+      if (ignoreBtn) {
+        ignoreBtn.disabled = true;
+        ignoreBtn.textContent = t("nd_btn_ignored_already");
+      }
+    });
+    document.getElementById("btnNodeModalClose")?.addEventListener("click", () => closeNodeDetailModal());
     document.getElementById("nodeDetailModal")?.addEventListener("click", (e) => {
       if (e.target === e.currentTarget) closeNodeDetailModal();
     });
+
+    if (!resizeBound) {
+      resizeBound = true;
+      let resizeTimer = null;
+      window.addEventListener("resize", () => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          resizeTimer = null;
+          const isNarrow = window.innerWidth < 840;
+          if (isNarrow !== lastViewportIsNarrow) {
+            lastViewportIsNarrow = isNarrow;
+            if (state.currentBootReport) renderBootNodesList(state.currentBootReport);
+          }
+        }, 120);
+      });
+    }
   }
 
   UI.bootReport = {

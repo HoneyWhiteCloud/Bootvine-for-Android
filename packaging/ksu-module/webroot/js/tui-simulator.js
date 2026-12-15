@@ -18,24 +18,34 @@
   let stageEl = null;
   let bezelEl = null;
   let backdropEl = null;
+  let miniDockEl = null;
+  let miniBezelEl = null;
+  let miniBackdropEl = null;
+  let miniCanvasEl = null;
+  let miniBoundPanel = null;
+  let miniScrollRafId = 0;
+  let miniClassObserver = null;
   let wallpaperBlobUrl = "";
   let wallpaperProbePromise = null;
   let resizeObserver = null;
-  let stickyObserver = null;
-  let stickyBoundPanel = null;
-  let lastPanelScrollTop = 0;
   let lastResMenuKey = "";
-  const stickyTops = new WeakMap();
   let fadeAnimId = 0;
   let fadeHoldTimer = 0;
   let marginHighlightUntil = 0;
   let marginClearTimer = 0;
   let syncRafId = 0;
-  let stickyScrollRafId = 0;
   let lastLayoutSummary = null;
+  let lastMiniRenderPayload = null;
+  let miniDockVisible = false;
+  let simSceneMode = "demo";
+  let simScrubMs = 18000;
+  let lastSnapshotReportKey = "";
+  let nerdFontLoadPromise = null;
+  let nerdFontLoaded = false;
 
   const FONT_STACK =
     '"JetBrains Mono", "Fira Code", "Cascadia Mono", "SFMono-Regular", ui-monospace, Consolas, monospace';
+  let activeFontStack = FONT_STACK;
 
   const supportsAspectRatio =
     typeof CSS !== "undefined" &&
@@ -165,33 +175,29 @@
     const effectiveCols = computeEffectiveColumns(width, height, targetCols);
 
     const targetCellWidth = usableW / effectiveCols;
+    let cellW = Math.max(8, Math.round(targetCellWidth));
     const probeSize = 48;
-    ctx.font = `500 ${probeSize}px ${FONT_STACK}`;
+    ctx.font = `400 ${probeSize}px ${activeFontStack}`;
     const measured = ctx.measureText("M").width || probeSize * 0.6;
-    let textSize = Math.max(10, Math.min(96, (targetCellWidth / measured) * probeSize));
+    let textSize = Math.max(1, Math.min(96, (targetCellWidth / measured) * probeSize));
 
-    ctx.font = `500 ${textSize}px ${FONT_STACK}`;
-    let mWidth = ctx.measureText("M").width || textSize * 0.6;
-    if (Math.abs(mWidth - targetCellWidth) > 0.25) {
-      textSize = Math.max(10, Math.min(96, textSize * (targetCellWidth / Math.max(1, mWidth))));
-      ctx.font = `500 ${textSize}px ${FONT_STACK}`;
-      mWidth = ctx.measureText("M").width || textSize * 0.6;
+    ctx.font = `400 ${textSize}px ${activeFontStack}`;
+    const mWidth = ctx.measureText("M").width || textSize * 0.6;
+    if (mWidth > 0.5) {
+      textSize = Math.max(1, Math.min(96, textSize * (targetCellWidth / mWidth)));
     }
 
-    let cellW = Math.max(8, Math.round(mWidth));
     const lineHeightRatio = Math.max(0.92, Math.min(1.5, (Number(cfg.line_height_percent) || 104) / 100));
-    const approxTextHeight = textSize * 1.14;
-    let cellH = Math.max(14, Math.round(approxTextHeight * lineHeightRatio));
+    let cellH = Math.max(14, Math.round(textSize * 1.14 * lineHeightRatio));
 
     if (20 * cellH > usableH || 44 * cellW > width) {
       const scaleH = 20 * cellH > usableH ? usableH / (20 * cellH) : 1;
       const scaleW = 44 * cellW > width ? width / (44 * cellW) : 1;
-      textSize = Math.max(1, textSize * Math.min(scaleH, scaleW));
-      ctx.font = `500 ${textSize}px ${FONT_STACK}`;
-      mWidth = ctx.measureText("M").width || textSize * 0.6;
+      const minScale = Math.min(scaleH, scaleW);
+      textSize = Math.max(1, textSize * minScale);
       const maxCellW = Math.max(1, Math.floor(width / 44));
       const maxCellH = Math.max(1, Math.floor(usableH / 20));
-      cellW = Math.min(maxCellW, Math.max(1, Math.floor(mWidth)));
+      cellW = Math.min(maxCellW, Math.max(1, Math.floor(targetCellWidth * minScale)));
       cellH = Math.min(maxCellH, Math.max(1, Math.floor(textSize * 1.14 * lineHeightRatio)));
     }
 
@@ -313,16 +319,9 @@
     return `Linux ${clean}`;
   }
 
-  function buildSimulatedScene(cfg) {
-    const meta = (state.currentReport && state.currentReport.meta) || {};
-    const tier = computeEffectiveTier(cfg);
+  function resolveSceneGlyphs(cfg) {
     const isConsole = (cfg.style || "kmscon") === "console";
     const nerd = !isConsole && (cfg.nerd_icons || "auto") !== "never";
-
-    const hostLabel = (cfg.custom_host || "").trim() || meta.host_label || "OnePlus 13";
-    const sysLabel = (cfg.custom_system || "").trim() || meta.rom_label || "ColorOS 16";
-    const kernelLabel = formatKernelLabel(meta.kernel_release, cfg.hide_kernel_suffix !== false);
-
     const done = isConsole ? "√" : nerd ? "✓" : "√";
     const failed = "×";
     const runningMark = isConsole ? "▶" : nerd ? "►" : "▶";
@@ -339,12 +338,116 @@
     const bracketed = isConsole;
     const powerline = nerd;
     const beadBars = isConsole;
+    return {
+      isConsole,
+      nerd,
+      done,
+      failed,
+      runningMark,
+      spinner,
+      waiting,
+      stageCur,
+      stageUp,
+      lastBranch,
+      stageDoneMark,
+      ruleCorner,
+      sep,
+      sumMark,
+      ellipsis,
+      bracketed,
+      powerline,
+      beadBars,
+    };
+  }
+
+  function formatUnitKindTag(kind, nerd) {
+    switch (String(kind || "").toLowerCase()) {
+      case "mount":
+        return `${nerd ? "\uf07b " : ""}Mount`;
+      case "scope":
+        return `${nerd ? "\uf0e8 " : ""}Scope`;
+      case "slice":
+      case "module":
+        return `${nerd ? "\uf0e8 " : ""}Slice`;
+      case "socket":
+        return `${nerd ? "\uf1e6 " : ""}Socket`;
+      case "timer":
+        return `${nerd ? "\uf017 " : ""}Timer`;
+      case "device":
+        return `${nerd ? "\uf0a0 " : ""}Device`;
+      case "automount":
+        return `${nerd ? "\uf07c " : ""}Automount`;
+      case "path":
+        return `${nerd ? "\uf15b " : ""}Path`;
+      case "service":
+      case "target":
+      default:
+        return "";
+    }
+  }
+
+  function inferUnitKind(unitName, isRootModule) {
+    if (isRootModule) return "slice";
+    const u = String(unitName || "").trim().toLowerCase();
+    if (!u) return "service";
+    if (u.endsWith(".target")) return "target";
+    if (u.endsWith(".mount")) return "mount";
+    if (u.endsWith(".automount")) return "automount";
+    if (u.endsWith(".device")) return "device";
+    if (u.endsWith(".timer")) return "timer";
+    if (u.endsWith(".path")) return "path";
+    if (u.endsWith(".slice")) return "slice";
+    if (u.endsWith(".scope")) return "scope";
+    if (u.endsWith(".socket")) return "socket";
+
+    const base = u.endsWith(".service") ? u.slice(0, -8) : u;
+    if (
+      base === "ksu.post-fs-data" ||
+      base.startsWith("ksu.post-fs-data") ||
+      base.startsWith("ksu-mod-") ||
+      base.startsWith("mod:") ||
+      base.startsWith("root-modules-") ||
+      base.startsWith("ksud-")
+    ) {
+      return "slice";
+    }
+    if (
+      base.startsWith("timing-") ||
+      base.startsWith("pms-scan") ||
+      base.startsWith("zygote-preload") ||
+      base.startsWith("zygote-gc") ||
+      base.startsWith("vold-checkfs") ||
+      base.startsWith("restorecon-data") ||
+      base.startsWith("kernelsu-init") ||
+      /^init-.*-stage/.test(base)
+    ) {
+      return "scope";
+    }
+    if (
+      base.startsWith("servicemanager") ||
+      base.startsWith("hwservicemanager") ||
+      base.startsWith("vndservicemanager")
+    ) {
+      return "socket";
+    }
+    return "service";
+  }
+
+  function buildSimulatedScene(cfg) {
+    const meta = (state.currentReport && state.currentReport.meta) || {};
+    const tier = computeEffectiveTier(cfg);
+    const g = resolveSceneGlyphs(cfg);
+
+    const hostLabel = (cfg.custom_host || "").trim() || meta.host_label || "OnePlus 13";
+    const sysLabel = (cfg.custom_system || "").trim() || meta.rom_label || "ColorOS 16";
+    const kernelLabel = formatKernelLabel(meta.kernel_release, cfg.hide_kernel_suffix !== false);
 
     const stage1 = {
       label: "Stage 1",
       tookText: "9.4s",
       unitsText: tier === "basic" ? "14 units" : "28 units",
       failedCount: 0,
+      running: false,
     };
     const stage2 = {
       label: "Stage 2",
@@ -357,7 +460,7 @@
         prefix: "   ├─ ",
         role: "done_unit",
         name: "servicemanager",
-        kind: "service",
+        kind: "socket",
         desc: "/system/bin/servicemanager",
         elapsedMs: 0,
       });
@@ -415,13 +518,13 @@
           prefix: "   │  ├─ ",
           role: "done_unit",
           name: "ksu.post-fs-data",
-          kind: "service",
+          kind: "slice",
           desc: "zygisk_next, shamiko",
           elapsedMs: 0,
         });
       }
       treeRows.push({
-        prefix: `   │  ${lastBranch}`,
+        prefix: `   │  ${g.lastBranch}`,
         role: "waiting_unit",
         name: "WindowManagerService",
         kind: "service",
@@ -438,7 +541,7 @@
           prefix: "   ├─ ",
           role: "done_unit",
           name,
-          kind: "service",
+          kind: inferUnitKind(name, false),
           desc: "custom extra_daemons",
           elapsedMs: 0,
         });
@@ -446,7 +549,7 @@
     });
 
     treeRows.push({
-      prefix: `   ${lastBranch}`,
+      prefix: `   ${g.lastBranch}`,
       role: "upcoming_stage",
       name: "boot-done.target",
       kind: "target",
@@ -510,6 +613,7 @@
           ];
 
     return {
+      ...g,
       hostLabel,
       sysLabel,
       kernelLabel,
@@ -517,24 +621,6 @@
       stage1EndSec: 9.4,
       hideMs,
       maxRuns,
-      isConsole,
-      nerd,
-      powerline,
-      bracketed,
-      beadBars,
-      lastBranch,
-      stageDoneMark,
-      sumMark,
-      done,
-      failed,
-      runningMark,
-      spinner,
-      waiting,
-      stageCur,
-      stageUp,
-      ruleCorner,
-      sep,
-      ellipsis,
       stage1,
       stage2,
       treeRows,
@@ -542,6 +628,263 @@
       milestones,
       finishedCandidates,
       runningRuns,
+      footerCounts: {
+        done: 38,
+        running: 2,
+        waiting: 4,
+        failed: failures.length,
+      },
+      tier,
+    };
+  }
+
+  function buildSnapshotScene(cfg, rep, atMs) {
+    const meta = (state.currentReport && state.currentReport.meta) || {};
+    const tier = computeEffectiveTier(cfg);
+    const g = resolveSceneGlyphs(cfg);
+
+    const hostLabel = (cfg.custom_host || "").trim() || rep.host || meta.host_label || "OnePlus 13";
+    const sysLabel = (cfg.custom_system || "").trim() || rep.system || meta.rom_label || "ColorOS 16";
+    const rawKernel = String(rep.kernel || meta.kernel_release || "").replace(/^Linux\s+/i, "");
+    const kernelLabel = formatKernelLabel(rawKernel, cfg.hide_kernel_suffix !== false);
+
+    const totalMs = Math.max(1000, Number(rep.total_ms) || 18000);
+    const clampedMs = Math.max(0, Math.min(totalMs, Number(atMs) || 0));
+    const nowSec = clampedMs / 1000;
+    const rawStage1Ms = Number(rep.stage1_ms);
+    const stage1EndMs = Math.max(
+      0,
+      Math.min(totalMs, Number.isFinite(rawStage1Ms) && rawStage1Ms > 0 ? rawStage1Ms : Math.round(totalMs * 0.5))
+    );
+    const stage1EndSec = stage1EndMs / 1000;
+    const inStage1 = clampedMs < stage1EndMs;
+    const isFinalSummary = clampedMs >= totalMs - 55;
+
+    const ignoredTokens = (Array.isArray(cfg.ignored_failures) ? cfg.ignored_failures : [])
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean);
+    const isIgnoredFailure = (n) => {
+      if (!n.failed || ignoredTokens.length === 0) return false;
+      const labelLow = String(n.label || "").toLowerCase();
+      const unitLow = String(n.unit || "").toLowerCase();
+      return ignoredTokens.some(
+        (ig) => labelLow === ig || unitLow === ig || labelLow.includes(ig) || unitLow.includes(ig)
+      );
+    };
+
+    const rawNodes = Array.isArray(rep.nodes) ? rep.nodes : [];
+    const filtered = [];
+    for (const n of rawNodes) {
+      if (!n) continue;
+      if (cfg.show_root_modules === false && n.is_root_module) continue;
+      if (isIgnoredFailure(n)) continue;
+      const startMs = Math.max(0, Number(n.started_ms) || 0);
+      const rawDur = Math.max(0, Number(n.duration_ms) || 0);
+      const parsedEnd = Number(n.finished_ms);
+      const finishMs = Math.max(startMs, Number.isFinite(parsedEnd) ? parsedEnd : startMs + rawDur);
+      filtered.push({
+        label: String(n.label || n.unit || "unit"),
+        unit: String(n.unit || n.label || "unit"),
+        stage: n.stage === "stage1" ? "stage1" : "stage2",
+        parent: String(n.parent || (n.stage === "stage1" ? "stage1.target" : "stage2.target")),
+        isRootModule: Boolean(n.is_root_module),
+        failed: Boolean(n.failed),
+        startMs,
+        finishMs,
+        durMs: Math.max(0, finishMs - startMs),
+        reason: n.failure_reason ? String(n.failure_reason) : "failed",
+        evidence: n.evidence ? String(n.evidence) : "",
+        source: n.source ? String(n.source) : "",
+      });
+    }
+
+    const doneNodes = [];
+    const failNodes = [];
+    const runNodes = [];
+    const waitNodes = [];
+
+    for (const item of filtered) {
+      if (item.finishMs <= clampedMs && !item.failed) {
+        doneNodes.push(item);
+      } else if (item.finishMs <= clampedMs && item.failed) {
+        failNodes.push(item);
+      } else if (item.startMs <= clampedMs && item.finishMs > clampedMs) {
+        runNodes.push(item);
+      } else {
+        waitNodes.push(item);
+      }
+    }
+
+    const s1TotalCount = filtered.filter((n) => n.stage === "stage1").length;
+    const s1FailedCount = failNodes.filter((n) => n.stage === "stage1").length;
+    const stage1 = {
+      label: "Stage 1",
+      tookText: `${(inStage1 ? nowSec : stage1EndSec).toFixed(1)}s`,
+      unitsText: `${s1TotalCount} units`,
+      failedCount: s1FailedCount,
+      running: inStage1,
+    };
+    const stage2 = inStage1
+      ? {
+          label: "Stage 1",
+          elapsedText: `${nowSec.toFixed(1)}s`,
+        }
+      : {
+          label: "Stage 2",
+          elapsedText: `${Math.max(0, (clampedMs - stage1EndMs) / 1000).toFixed(1)}s`,
+        };
+
+    const keepFinishedMs = Math.max(0, Number(cfg.keep_finished_ms) || 1600);
+    const activeStage = inStage1 ? "stage1" : "stage2";
+    const hasStage2 = filtered.some((n) => n.stage === "stage2");
+    const treeStage = isFinalSummary && hasStage2 ? "stage2" : activeStage;
+
+    const groups = new Map();
+    let waitingBudget = 4;
+    const sortedForTree = [...filtered].sort((a, b) => a.startMs - b.startMs);
+
+    for (const item of sortedForTree) {
+      const isRunning = item.startMs <= clampedMs && item.finishMs > clampedMs;
+      const isDone = item.finishMs <= clampedMs && !item.failed;
+      const isWait = item.startMs > clampedMs;
+      const recentlyDone = isDone && (isFinalSummary || clampedMs - item.finishMs <= keepFinishedMs);
+
+      const relevant =
+        item.stage === treeStage || isRunning || (!isFinalSummary && recentlyDone);
+      if (!relevant) continue;
+
+      let group = groups.get(item.parent);
+      if (!group) {
+        group = { parent: item.parent, all: [], visible: [] };
+        groups.set(item.parent, group);
+      }
+      group.all.push(item);
+
+      if (isRunning) {
+        group.visible.push({
+          role: "running_unit",
+          item,
+          elapsedMs: Math.max(0, clampedMs - item.startMs),
+        });
+      } else if (recentlyDone) {
+        group.visible.push({
+          role: "done_unit",
+          item,
+          elapsedMs: 0,
+        });
+      } else if (isWait && item.stage === treeStage && waitingBudget > 0) {
+        waitingBudget -= 1;
+        group.visible.push({
+          role: "waiting_unit",
+          item,
+          elapsedMs: 0,
+        });
+      }
+    }
+
+    const treeRows = [];
+    for (const group of groups.values()) {
+      const hasRunning = group.all.some((it) => it.startMs <= clampedMs && it.finishMs > clampedMs);
+      const allFinished =
+        group.all.length > 0 && group.all.every((it) => it.finishMs <= clampedMs);
+      const stageRole = hasRunning
+        ? "current_stage"
+        : allFinished
+        ? "reached_stage"
+        : "upcoming_stage";
+
+      if (group.visible.length === 0 && !allFinished) continue;
+
+      treeRows.push({
+        prefix: "   ├─ ",
+        role: stageRole,
+        name: group.parent,
+        kind: inferUnitKind(group.parent, false),
+        desc: `${group.all.length} unit${group.all.length === 1 ? "" : "s"}`,
+        elapsedMs: 0,
+      });
+
+      group.visible.forEach((entry, idx) => {
+        const isLastChild = idx === group.visible.length - 1;
+        treeRows.push({
+          prefix: isLastChild ? `   │  ${g.lastBranch}` : "   │  ├─ ",
+          role: entry.role,
+          name: entry.item.label,
+          kind: inferUnitKind(entry.item.unit, entry.item.isRootModule),
+          desc: entry.item.evidence || entry.item.source,
+          elapsedMs: entry.elapsedMs,
+        });
+      });
+    }
+
+    treeRows.push({
+      prefix: `   ${g.lastBranch}`,
+      role: isFinalSummary ? "reached_stage" : "upcoming_stage",
+      name: "boot-done.target",
+      kind: "target",
+      desc: "Android Boot Completed",
+      elapsedMs: 0,
+    });
+
+    const failures = cfg.show_failures
+      ? failNodes.map((item) => ({
+          name: item.label,
+          reason: item.reason,
+          logs: item.evidence ? [item.evidence] : [],
+        }))
+      : [];
+
+    const hideMs = Number(cfg.hide_shorter_ms) || 0;
+    const maxRuns = Math.max(1, Math.min(12, Number(cfg.max_timeline_runs) || 5));
+
+    const milestones =
+      clampedMs > 0
+        ? [
+            {
+              label: `Stage 1 (${stage1.unitsText})`,
+              fromSec: 0,
+              toSec: Math.min(nowSec, stage1EndSec),
+            },
+          ]
+        : [];
+
+    const finishedCandidates = doneNodes
+      .filter((item) => item.durMs >= hideMs)
+      .map((item) => ({
+        label: item.label,
+        fromSec: item.startMs / 1000,
+        toSec: item.finishMs / 1000,
+        durMs: item.durMs,
+      }));
+
+    const runningRuns = runNodes.map((item) => ({
+      label: item.label,
+      queuedSec: Math.max(0, (item.startMs - 120) / 1000),
+      sinceSec: item.startMs / 1000,
+    }));
+
+    return {
+      ...g,
+      hostLabel,
+      sysLabel,
+      kernelLabel,
+      nowSec,
+      stage1EndSec,
+      hideMs,
+      maxRuns,
+      stage1,
+      stage2,
+      treeRows,
+      failures,
+      milestones,
+      finishedCandidates,
+      runningRuns,
+      footerCounts: {
+        done: doneNodes.length,
+        running: runNodes.length,
+        waiting: waitNodes.length,
+        failed: failNodes.length,
+      },
       tier,
     };
   }
@@ -558,7 +901,7 @@
     const rightBound = originX + cols * cellW;
     const arrowW = scene.powerline ? Math.max(6, Math.round(cellH * 0.44)) : Math.round(cellW * 1.1);
 
-    ctx.font = `700 ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+    ctx.font = `700 ${Math.round(textSize * 0.94)}px ${activeFontStack}`;
     ctx.textBaseline = "middle";
 
     const maxSegArea = Math.max(
@@ -613,12 +956,12 @@
       const parts = truncateChars(rawPlain, maxCols).split(divider);
       parts.forEach((part, idx) => {
         if (idx > 0) {
-          ctx.font = `500 ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+          ctx.font = `500 ${Math.round(textSize * 0.94)}px ${activeFontStack}`;
           ctx.fillStyle = pal.muted;
           ctx.fillText(divider, curX, midY);
           curX += ctx.measureText(divider).width;
         }
-        ctx.font = `${idx === 0 ? 700 : 500} ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+        ctx.font = `${idx === 0 ? 700 : 500} ${Math.round(textSize * 0.94)}px ${activeFontStack}`;
         ctx.fillStyle = pal.fg;
         ctx.fillText(part, curX, midY);
         curX += ctx.measureText(part).width;
@@ -626,7 +969,7 @@
     }
 
     ctx.fillStyle = pal.fg;
-    ctx.font = `700 ${Math.round(textSize * 0.94)}px ${FONT_STACK}`;
+    ctx.font = `700 ${Math.round(textSize * 0.94)}px ${activeFontStack}`;
     const clockW = ctx.measureText(clockText).width;
     ctx.fillText(clockText, rightBound - clockW, midY);
   }
@@ -635,13 +978,17 @@
     const { originX, cols, cellW, textSize } = layout;
     const cy = rowCenterY(layout, rowIdx);
     const maxX = originX + cols * cellW;
-    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
     ctx.textBaseline = "middle";
+
+    const statusSpan = scene.stage1.running
+      ? { text: `${scene.runningMark} running ${scene.stage1.tookText}`, color: pal.warn }
+      : { text: `${scene.stageDoneMark} done in ${scene.stage1.tookText}`, color: pal.ok };
 
     const spans = [
       { text: "├─ ", color: pal.muted },
       { text: scene.stage1.label.padEnd(ANNOTATION_COLUMN_WIDTH, " "), color: pal.soft },
-      { text: `${scene.stageDoneMark} done in ${scene.stage1.tookText}`, color: pal.ok },
+      statusSpan,
       { text: `${scene.sep}${scene.stage1.unitsText}`, color: pal.muted },
     ];
     let x = originX;
@@ -688,45 +1035,158 @@
     }
   }
 
+  function drawFallbackNerdKindIcon(ctx, code, x, cy, cellW, textSize, color) {
+    const s = Math.max(6, Math.min(cellW * 1.2, textSize * 0.66));
+    const cx = x + Math.min(cellW * 0.64, s * 0.54);
+    const lw = Math.max(1.1, s * 0.125);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    if (code === 0xf0e8) {
+      const bw = s * 0.28;
+      const bh = s * 0.22;
+      const topY = cy - s * 0.31;
+      const botY = cy + s * 0.31;
+      const offX = s * 0.28;
+      ctx.strokeRect(cx - bw / 2, topY - bh / 2, bw, bh);
+      ctx.strokeRect(cx - offX - bw / 2, botY - bh / 2, bw, bh);
+      ctx.strokeRect(cx + offX - bw / 2, botY - bh / 2, bw, bh);
+      ctx.beginPath();
+      ctx.moveTo(cx, topY + bh / 2);
+      ctx.lineTo(cx, cy);
+      ctx.moveTo(cx - offX, cy);
+      ctx.lineTo(cx + offX, cy);
+      ctx.moveTo(cx - offX, cy);
+      ctx.lineTo(cx - offX, botY - bh / 2);
+      ctx.moveTo(cx + offX, cy);
+      ctx.lineTo(cx + offX, botY - bh / 2);
+      ctx.stroke();
+    } else if (code === 0xf07b || code === 0xf07c) {
+      const left = cx - s * 0.44;
+      const right = cx + s * 0.44;
+      const top = cy - s * 0.34;
+      const bodyTop = cy - s * 0.18;
+      const bot = cy + s * 0.34;
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(cx - s * 0.08, top);
+      ctx.lineTo(cx + s * 0.06, bodyTop);
+      ctx.lineTo(right, bodyTop);
+      ctx.lineTo(right, bot);
+      ctx.lineTo(left, bot);
+      ctx.closePath();
+      ctx.stroke();
+      if (code === 0xf07c) {
+        ctx.beginPath();
+        ctx.moveTo(left, bot);
+        ctx.lineTo(left + s * 0.14, cy + s * 0.04);
+        ctx.lineTo(right + s * 0.08, cy + s * 0.04);
+        ctx.stroke();
+      }
+    } else if (code === 0xf1e6) {
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.18, cy - s * 0.42);
+      ctx.lineTo(cx - s * 0.18, cy - s * 0.14);
+      ctx.moveTo(cx + s * 0.18, cy - s * 0.42);
+      ctx.lineTo(cx + s * 0.18, cy - s * 0.14);
+      ctx.moveTo(cx - s * 0.32, cy - s * 0.14);
+      ctx.lineTo(cx + s * 0.32, cy - s * 0.14);
+      ctx.lineTo(cx + s * 0.24, cy + s * 0.14);
+      ctx.lineTo(cx - s * 0.24, cy + s * 0.14);
+      ctx.closePath();
+      ctx.moveTo(cx, cy + s * 0.14);
+      ctx.lineTo(cx, cy + s * 0.44);
+      ctx.stroke();
+    } else if (code === 0xf017) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.42, 0, Math.PI * 2);
+      ctx.moveTo(cx, cy - s * 0.24);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + s * 0.18, cy + s * 0.12);
+      ctx.stroke();
+    } else if (code === 0xf0a0) {
+      ctx.strokeRect(cx - s * 0.44, cy - s * 0.28, s * 0.88, s * 0.56);
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.44, cy + s * 0.04);
+      ctx.lineTo(cx + s * 0.44, cy + s * 0.04);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + s * 0.26, cy + s * 0.16, Math.max(1, lw * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.32, cy - s * 0.42);
+      ctx.lineTo(cx + s * 0.12, cy - s * 0.42);
+      ctx.lineTo(cx + s * 0.32, cy - s * 0.22);
+      ctx.lineTo(cx + s * 0.32, cy + s * 0.42);
+      ctx.lineTo(cx - s * 0.32, cy + s * 0.42);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawUnitKindCell(ctx, kindTag, x, cy, cellW, textSize, color) {
+    if (!kindTag) return;
+    const code = kindTag.charCodeAt(0);
+    if (!nerdFontLoaded && code >= 0xe000 && code <= 0xf8ff && kindTag.charAt(1) === " ") {
+      drawFallbackNerdKindIcon(ctx, code, x, cy, cellW, textSize, color);
+      ctx.fillStyle = color;
+      ctx.fillText(kindTag.slice(2), x + cellW * 2, cy);
+      return;
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(kindTag, x, cy);
+  }
+
   function renderUnitTree(ctx, layout, pal, scene, startRow, treeHeight) {
     if (treeHeight < TEXT_ROW_HEIGHT) return;
     const { originX, cols, cellW, textSize, compactCols } = layout;
 
+    const kindColWidth = scene.nerd ? ANNOTATION_COLUMN_WIDTH + 2 : ANNOTATION_COLUMN_WIDTH;
     const flexTotal = Math.max(
       12,
-      cols - ANNOTATION_COLUMN_WIDTH * 2 - COLUMN_GAP_WIDTH * 3
+      cols - kindColWidth - ANNOTATION_COLUMN_WIDTH - COLUMN_GAP_WIDTH * 3
     );
     const candLabelCols = Math.floor((flexTotal * 3) / 5);
     const candDescCols = flexTotal - candLabelCols;
-    const showsAnnotations = !compactCols && candDescCols >= ANNOTATION_COLUMN_WIDTH;
+    const hasAnnotatedRows = scene.treeRows.some((r) =>
+      Boolean((r.desc && String(r.desc).trim()) || formatUnitKindTag(r.kind, scene.nerd))
+    );
+    const showsAnnotations =
+      !compactCols && hasAnnotatedRows && candDescCols >= ANNOTATION_COLUMN_WIDTH;
 
     const labelCols = showsAnnotations
       ? candLabelCols
       : Math.max(16, cols - ANNOTATION_COLUMN_WIDTH - COLUMN_GAP_WIDTH);
     const kindCol = labelCols + COLUMN_GAP_WIDTH;
-    const descCol = kindCol + ANNOTATION_COLUMN_WIDTH + COLUMN_GAP_WIDTH;
+    const descCol = kindCol + kindColWidth + COLUMN_GAP_WIDTH;
     const descCols = candDescCols;
 
     // Header row of UnitTree (Stage 2 header + column names)
     const hy = rowCenterY(layout, startRow);
     ctx.textBaseline = "middle";
     let hx = originX;
-    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
     ctx.fillStyle = pal.muted;
     ctx.fillText(scene.lastBranch, hx, hy);
     hx += ctx.measureText(scene.lastBranch).width;
 
-    ctx.font = `700 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+    ctx.font = `700 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
     ctx.fillStyle = pal.secondary;
     const pLabel = scene.stage2.label.padEnd(ANNOTATION_COLUMN_WIDTH, " ");
     ctx.fillText(pLabel, hx, hy);
     hx += ctx.measureText(pLabel).width;
 
-    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+    ctx.font = `500 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
     ctx.fillText(scene.stage2.elapsedText, hx, hy);
 
     if (hx - originX + ctx.measureText(scene.stage2.elapsedText).width <= labelCols * cellW) {
-      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
       ctx.fillStyle = pal.muted;
       if (showsAnnotations) {
         ctx.fillText("Kind", originX + kindCol * cellW, hy);
@@ -747,7 +1207,7 @@
       ctx.textBaseline = "middle";
 
       let x = originX;
-      ctx.font = `500 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+      ctx.font = `500 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
       ctx.fillStyle = pal.muted;
       ctx.fillText(row.prefix, x, ry);
       x += ctx.measureText(row.prefix).width;
@@ -758,16 +1218,18 @@
       x += ctx.measureText(marker.text).width;
 
       const labelStyle = getTreeLabelStyle(row.role, pal);
-      ctx.font = `${labelStyle.bold ? 700 : 500} ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+      ctx.font = `${labelStyle.bold ? 700 : 500} ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
       const usedCols = Math.ceil((x - originX) / cellW);
       const room = Math.max(4, labelCols - usedCols);
       ctx.fillStyle = labelStyle.color;
       ctx.fillText(truncateChars(row.name, room), x, ry);
 
       if (showsAnnotations) {
-        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
         ctx.fillStyle = pal.muted;
-        ctx.fillText(truncateChars(row.kind, ANNOTATION_COLUMN_WIDTH), originX + kindCol * cellW, ry);
+        const kindTag = truncateChars(formatUnitKindTag(row.kind, scene.nerd), kindColWidth);
+        drawUnitKindCell(ctx, kindTag, originX + kindCol * cellW, ry, cellW, textSize, pal.muted);
+        ctx.fillStyle = pal.muted;
         ctx.fillText(truncateChars(row.desc, descCols), originX + descCol * cellW, ry);
       }
 
@@ -780,7 +1242,7 @@
 
     if (hiddenCount > 0 && capacity >= 1) {
       const oy = rowCenterY(layout, startRow + TEXT_ROW_HEIGHT + shownCount);
-      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
       ctx.textBaseline = "middle";
       ctx.fillStyle = pal.muted;
       ctx.fillText(`   ${scene.ellipsis} ${hiddenCount} more`, originX, oy);
@@ -790,7 +1252,7 @@
   function drawSectionRule(ctx, layout, pal, rowIdx, title, titleColor, cornerGlyph) {
     const { originX, cols, cellW, cellH, textSize } = layout;
     const cy = rowCenterY(layout, rowIdx);
-    ctx.font = `700 ${Math.round(textSize * 0.92)}px ${FONT_STACK}`;
+    ctx.font = `700 ${Math.round(textSize * 0.92)}px ${activeFontStack}`;
     ctx.textBaseline = "middle";
 
     ctx.fillStyle = pal.rule;
@@ -858,28 +1320,28 @@
       if (line.kind === "headline") {
         let x = originX;
         const mark = `${scene.failed} `;
-        ctx.font = `500 ${Math.round(textSize * 0.9)}px ${FONT_STACK}`;
+        ctx.font = `500 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
         ctx.fillStyle = pal.err;
         ctx.fillText(mark, x, cy);
         x += ctx.measureText(mark).width;
 
-        ctx.font = `700 ${Math.round(textSize * 0.9)}px ${FONT_STACK}`;
+        ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
         const label = truncateChars(line.fail.name, Math.max(6, cols - 4));
         ctx.fillText(label, x, cy);
         x += ctx.measureText(label).width;
 
         const reasonRoom = cols - 2 - label.length - 2;
         if (reasonRoom > 2 && line.fail.reason) {
-          ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+          ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
           ctx.fillStyle = pal.fg;
           ctx.fillText("  " + truncateChars(line.fail.reason, reasonRoom), x, cy);
         }
       } else if (line.kind === "log") {
-        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
         ctx.fillStyle = line.color;
         ctx.fillText(line.text, originX, cy);
       } else {
-        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
         ctx.fillStyle = pal.muted;
         ctx.fillText(line.text, originX, cy);
       }
@@ -917,7 +1379,7 @@
 
     // Axis ticks row at startRow + 1 (per BootView TimeAxis label_row at top of bar_area)
     const axisY = rowCenterY(layout, startRow + 1);
-    ctx.font = `500 ${Math.round(textSize * 0.86)}px ${FONT_STACK}`;
+    ctx.font = `500 ${Math.round(textSize * 0.86)}px ${activeFontStack}`;
     ctx.textBaseline = "middle";
     ctx.fillStyle = pal.muted;
     for (let offset = 0; offset <= axis.spanSec; offset += axis.stepSec) {
@@ -991,7 +1453,7 @@
 
     entries.forEach((entry, idx) => {
       const cy = rowCenterY(layout, startRow + RULED_ROW_HEIGHT + idx);
-      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
       ctx.textBaseline = "middle";
 
       ctx.fillStyle = entry.markColor;
@@ -1045,15 +1507,21 @@
     ctx.stroke();
 
     const cy = rowCenterY(layout, startRow + 1);
-    const failedCount = scene.failures.length;
+    const counts = scene.footerCounts || {
+      done: 38,
+      running: 2,
+      waiting: 4,
+      failed: scene.failures.length,
+    };
+    const failedCount = counts.failed;
     const parts = scene.sumMark
       ? [
           { text: scene.sumMark, color: pal.muted, bold: true },
-          { text: `${scene.runningMark} 2 running`, color: pal.warn, bold: false },
+          { text: `${scene.runningMark} ${counts.running} running`, color: pal.warn, bold: false },
           { text: scene.sep, color: pal.rule, bold: false },
-          { text: `${scene.done} 38 done`, color: pal.ok, bold: false },
+          { text: `${scene.done} ${counts.done} done`, color: pal.ok, bold: false },
           { text: scene.sep, color: pal.rule, bold: false },
-          { text: `${scene.waiting} 4 waiting`, color: pal.primary, bold: false },
+          { text: `${scene.waiting} ${counts.waiting} waiting`, color: pal.primary, bold: false },
           { text: scene.sep, color: pal.rule, bold: false },
           {
             text: `${scene.failed} ${failedCount} failed`,
@@ -1062,11 +1530,11 @@
           },
         ]
       : [
-          { text: `${scene.done} 38 done`, color: pal.ok, bold: false },
+          { text: `${scene.done} ${counts.done} done`, color: pal.ok, bold: false },
           { text: "   ", color: pal.rule, bold: false },
-          { text: "2 running", color: pal.warn, bold: false },
+          { text: `${counts.running} running`, color: pal.warn, bold: false },
           { text: "   ", color: pal.rule, bold: false },
-          { text: "4 waiting", color: pal.primary, bold: false },
+          { text: `${counts.waiting} waiting`, color: pal.primary, bold: false },
           { text: "   ", color: pal.rule, bold: false },
           {
             text: `${scene.failed} ${failedCount} failed`,
@@ -1079,7 +1547,7 @@
     let fx = originX;
     for (const part of parts) {
       if (!part.text) continue;
-      ctx.font = `${part.bold ? 700 : 500} ${Math.round(textSize * 0.88)}px ${FONT_STACK}`;
+      ctx.font = `${part.bold ? 700 : 500} ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
       const w = ctx.measureText(part.text).width;
       if (fx + w > lineEnd) break;
       ctx.fillStyle = part.color;
@@ -1166,7 +1634,15 @@
     ctx.fillRect(0, 0, oriented.width, oriented.height);
 
     const layout = computeSurfaceGridLayout(ctx, oriented.width, oriented.height, cfg);
-    const scene = buildSimulatedScene(cfg);
+    const bootRep = state.currentBootReport;
+    const canSnapshot =
+      simSceneMode === "snapshot" &&
+      bootRep &&
+      Array.isArray(bootRep.nodes) &&
+      bootRep.nodes.length > 0;
+    const scene = canSnapshot
+      ? buildSnapshotScene(cfg, bootRep, simScrubMs)
+      : buildSimulatedScene(cfg);
 
     // 2. Safe-margin dashed inset guide (brighter when adjusting pad controls)
     const padActive = Date.now() < marginHighlightUntil;
@@ -1256,7 +1732,749 @@
       monetPalette: resolved.monetPalette,
     };
 
+    lastMiniRenderPayload = { cfg, pal, scene, oriented };
     syncSimulatorChrome();
+    const dock = miniDockEl || document.getElementById("simMiniDock");
+    if (dock) miniDockEl = dock;
+    if (dock && dock.classList.contains("is-visible") && !dock.classList.contains("is-collapsed")) {
+      renderMiniCanvas(cfg, pal, scene, oriented);
+    } else {
+      syncMiniBackdrop();
+      syncMiniTextChrome();
+    }
+  }
+
+  function resolveThemeBadgeText(summary) {
+    if (!summary) return "";
+    return summary.resolvedThemeKey === "monet"
+      ? bridge.t("theme_monet_badge", {
+          hex: (summary.monetPalette.seedHex || summary.monetPalette.primary).toUpperCase(),
+        })
+      : summary.resolvedThemeName;
+  }
+
+  function syncMiniBackdrop() {
+    const src = backdropEl || document.getElementById("tuiSimBackdrop");
+    const dst = miniBackdropEl || document.getElementById("tuiMiniBackdrop");
+    if (!src || !dst) return;
+    miniBackdropEl = dst;
+    const hasWp = src.classList.contains("has-wallpaper");
+    dst.classList.toggle("has-wallpaper", hasWp);
+    dst.style.backgroundImage = hasWp ? src.style.backgroundImage : "";
+  }
+
+  function syncMiniTextChrome() {
+    if (!lastLayoutSummary) return;
+    const miniThemeEl = document.getElementById("simMiniThemeName");
+    if (miniThemeEl) {
+      miniThemeEl.textContent = resolveThemeBadgeText(lastLayoutSummary);
+    }
+    const miniSpecEl = document.getElementById("simMiniSpec");
+    if (miniSpecEl) {
+      miniSpecEl.textContent = bridge.t("sim_mini_spec_tpl", {
+        w: lastLayoutSummary.width,
+        h: lastLayoutSummary.height,
+        cols: lastLayoutSummary.cols,
+        rows: lastLayoutSummary.rows,
+      });
+    }
+    const miniCollapsed = Boolean(state.uiPrefs && state.uiPrefs.miniPreviewCollapsed);
+    const toggleBtn = document.getElementById("btnSimMiniToggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", String(!miniCollapsed));
+    }
+    const toggleLabel = document.getElementById("btnSimMiniToggleLabel");
+    if (toggleLabel) {
+      toggleLabel.textContent = bridge.t(miniCollapsed ? "sim_mini_expand" : "sim_mini_collapse");
+    }
+  }
+
+  function clampNum(lo, hi, value) {
+    return Math.max(lo, Math.min(hi, value));
+  }
+
+  function curateMiniBlockChildren(children, limit, showRootModules) {
+    if (limit <= 0 || !Array.isArray(children) || children.length === 0) return [];
+    if (children.length <= limit) return children.slice();
+
+    const chosen = [];
+    const picked = new Set();
+    const isRootMod = (r) =>
+      r.kind === "module" ||
+      r.kind === "slice" ||
+      /^(?:mod:|ksu\.)|magisk|apatch/i.test(String(r.name || "")) ||
+      /zygisk|shamiko/i.test(String(r.desc || ""));
+
+    const pickOne = (pred) => {
+      if (chosen.length >= limit) return false;
+      for (let i = 0; i < children.length; i += 1) {
+        if (picked.has(i)) continue;
+        if (pred(children[i].row)) {
+          picked.add(i);
+          chosen.push(i);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const pickMany = (pred) => {
+      for (let i = 0; i < children.length && chosen.length < limit; i += 1) {
+        if (picked.has(i)) continue;
+        if (pred(children[i].row)) {
+          picked.add(i);
+          chosen.push(i);
+        }
+      }
+    };
+
+    pickOne((r) => r.role === "running_unit");
+    if (showRootModules !== false) {
+      pickOne(isRootMod);
+    }
+    pickOne((r) => r.role === "done_unit");
+    pickOne((r) => r.role === "waiting_unit");
+
+    pickMany((r) => r.role === "running_unit");
+    if (showRootModules !== false) {
+      pickMany(isRootMod);
+    }
+    pickMany((r) => r.role === "done_unit");
+    pickMany(() => true);
+
+    chosen.sort((a, b) => a - b);
+    return chosen.map((idx) => children[idx]);
+  }
+
+  function selectMiniTreeRows(treeRows, maxItems, showRootModules, lastBranch) {
+    const src = Array.isArray(treeRows) ? treeRows : [];
+    if (maxItems <= 0 || src.length === 0) return [];
+    if (src.length <= maxItems) {
+      return src.slice();
+    }
+
+    const isDepth2 = (row) => /^   (?:│  |   )/.test(String((row && row.prefix) || ""));
+    const blocks = [];
+    for (let i = 0; i < src.length; i += 1) {
+      const row = src[i];
+      if (isDepth2(row) && blocks.length > 0) {
+        blocks[blocks.length - 1].children.push({ row, origIdx: i });
+      } else {
+        blocks.push({
+          blockIdx: blocks.length,
+          parent: row,
+          origIdx: i,
+          children: [],
+        });
+      }
+    }
+
+    const blockIsActive = (b) =>
+      b.parent.role === "current_stage" ||
+      b.parent.role === "running_unit" ||
+      b.children.some((c) => c.row.role === "running_unit");
+
+    let primaryIdx = -1;
+    let bestActiveChildren = -1;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i];
+      if (b.children.length > 0 && blockIsActive(b) && b.children.length > bestActiveChildren) {
+        bestActiveChildren = b.children.length;
+        primaryIdx = i;
+      }
+    }
+    if (primaryIdx < 0) {
+      primaryIdx = blocks.findIndex((b) => b.children.length > 0);
+    }
+    if (primaryIdx < 0) {
+      primaryIdx = blocks.findIndex((b) => blockIsActive(b));
+    }
+    if (primaryIdx < 0) {
+      primaryIdx = 0;
+    }
+
+    const selectedByBlock = new Map();
+    let usedRows = 0;
+
+    const reserveBlock = (bIdx) => {
+      if (bIdx < 0 || bIdx >= blocks.length || selectedByBlock.has(bIdx)) return false;
+      if (usedRows >= maxItems) return false;
+      selectedByBlock.set(bIdx, []);
+      usedRows += 1;
+      return true;
+    };
+
+    reserveBlock(primaryIdx);
+    if (maxItems >= 4 && primaryIdx < blocks.length - 1) {
+      reserveBlock(blocks.length - 1);
+    }
+    if (maxItems >= 6 && primaryIdx > 0) {
+      const leadTargetIdx = blocks.findIndex(
+        (b, idx) => idx < primaryIdx && b.parent.kind === "target"
+      );
+      reserveBlock(leadTargetIdx >= 0 ? leadTargetIdx : 0);
+    }
+
+    const addChildrenForBlock = (bIdx) => {
+      if (!selectedByBlock.has(bIdx) || usedRows >= maxItems) return;
+      const existing = selectedByBlock.get(bIdx);
+      const block = blocks[bIdx];
+      if (existing.length >= block.children.length) return;
+      const pickedOrig = new Set(existing.map((c) => c.origIdx));
+      const remainingPool = block.children.filter((c) => !pickedOrig.has(c.origIdx));
+      const addCount = Math.min(maxItems - usedRows, remainingPool.length);
+      if (addCount <= 0) return;
+      const curated = curateMiniBlockChildren(remainingPool, addCount, showRootModules);
+      const merged = [...existing, ...curated].sort((a, b) => a.origIdx - b.origIdx);
+      selectedByBlock.set(bIdx, merged);
+      usedRows += curated.length;
+    };
+
+    addChildrenForBlock(primaryIdx);
+
+    if (usedRows < maxItems) {
+      const candidateOrder = [];
+      blocks.forEach((b, idx) => {
+        if (!selectedByBlock.has(idx) && blockIsActive(b)) candidateOrder.push(idx);
+      });
+      blocks.forEach((b, idx) => {
+        if (!selectedByBlock.has(idx) && !blockIsActive(b) && b.children.length > 0) {
+          candidateOrder.push(idx);
+        }
+      });
+      blocks.forEach((b, idx) => {
+        if (!selectedByBlock.has(idx) && !blockIsActive(b) && b.children.length === 0) {
+          candidateOrder.push(idx);
+        }
+      });
+
+      for (const cIdx of candidateOrder) {
+        if (usedRows >= maxItems) break;
+        if (reserveBlock(cIdx)) {
+          addChildrenForBlock(cIdx);
+        }
+      }
+    }
+
+    if (usedRows < maxItems) {
+      for (const bIdx of selectedByBlock.keys()) {
+        if (usedRows >= maxItems) break;
+        addChildrenForBlock(bIdx);
+      }
+    }
+
+    const branchEnd = lastBranch || "╰─ ";
+    const orderedBlockIndices = Array.from(selectedByBlock.keys()).sort((a, b) => a - b);
+    const out = [];
+
+    orderedBlockIndices.forEach((bIdx, groupPos) => {
+      const isLastGroup = groupPos === orderedBlockIndices.length - 1;
+      const block = blocks[bIdx];
+      const children = selectedByBlock.get(bIdx) || [];
+
+      out.push({
+        ...block.parent,
+        prefix: isLastGroup ? `   ${branchEnd}` : "   ├─ ",
+      });
+
+      const childStem = isLastGroup ? "      " : "   │  ";
+      children.forEach((child, childPos) => {
+        const isLastChild = childPos === children.length - 1;
+        out.push({
+          ...child.row,
+          prefix: isLastChild ? `${childStem}${branchEnd}` : `${childStem}├─ `,
+        });
+      });
+    });
+
+    return out;
+  }
+
+  function renderMiniFailurePeek(ctx, layout, pal, scene, rowIdx) {
+    const fail = scene.failures && scene.failures[0];
+    if (!fail) return;
+    const { originX, cols, cellW, textSize } = layout;
+    const cy = rowCenterY(layout, rowIdx);
+    ctx.textBaseline = "middle";
+
+    let x = originX;
+    const mark = `${scene.failed} `;
+    ctx.font = `500 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
+    ctx.fillStyle = pal.err;
+    ctx.fillText(mark, x, cy);
+    x += ctx.measureText(mark).width;
+
+    ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
+    const label = truncateChars(fail.name, Math.max(6, cols - 4));
+    ctx.fillText(label, x, cy);
+    x += ctx.measureText(label).width;
+
+    const usedCols = Math.ceil((x - originX) / cellW);
+    const reasonRoom = cols - usedCols - 2;
+    if (reasonRoom > 2 && fail.reason) {
+      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+      ctx.fillStyle = pal.fg;
+      ctx.fillText("  " + truncateChars(fail.reason, reasonRoom), x, cy);
+    }
+  }
+
+  function renderCompactTimeline(ctx, layout, pal, scene, startRow) {
+    const { originX, cols, cellW, cellH, textSize } = layout;
+    drawSectionRule(ctx, layout, pal, startRow, "Timeline", pal.primary, scene.ruleCorner);
+
+    const barColOffset = TIMELINE_LABEL_WIDTH + COLUMN_GAP_WIDTH;
+    const barCols = cols - barColOffset;
+    if (barCols < ANNOTATION_COLUMN_WIDTH) return;
+
+    let entry = null;
+    if (scene.milestones && scene.milestones.length > 0) {
+      const m = scene.milestones[0];
+      entry = {
+        mark: `${scene.done} `,
+        markColor: pal.teal,
+        label: m.label,
+        labelColor: pal.teal,
+        segments: [
+          { fromSec: m.fromSec, toSec: m.toSec, color: pal.teal, isWaiting: false, isRunning: false },
+        ],
+      };
+    } else if (scene.finishedCandidates && scene.finishedCandidates.length > 0) {
+      const slowest = [...scene.finishedCandidates].sort((a, b) => b.durMs - a.durMs)[0];
+      if (slowest) {
+        entry = {
+          mark: `${scene.done} `,
+          markColor: pal.ok,
+          label: slowest.label,
+          labelColor: pal.soft,
+          segments: [
+            {
+              fromSec: slowest.fromSec,
+              toSec: slowest.toSec,
+              color: pal.ok,
+              isWaiting: false,
+              isRunning: false,
+            },
+          ],
+        };
+      }
+    } else if (scene.runningRuns && scene.runningRuns.length > 0) {
+      const r = scene.runningRuns[0];
+      entry = {
+        mark: `${scene.runningMark} `,
+        markColor: pal.warn,
+        label: r.label,
+        labelColor: pal.fg,
+        segments: [
+          ...(r.sinceSec > r.queuedSec
+            ? [
+                {
+                  fromSec: r.queuedSec,
+                  toSec: r.sinceSec,
+                  color: pal.muted,
+                  isWaiting: true,
+                  isRunning: false,
+                },
+              ]
+            : []),
+          {
+            fromSec: r.sinceSec,
+            toSec: scene.nowSec,
+            color: pal.warn,
+            isWaiting: false,
+            isRunning: true,
+          },
+        ],
+      };
+    }
+    if (!entry) return;
+
+    const barStartX = originX + barColOffset * cellW;
+    const barWidthPx = barCols * cellW;
+    const rightBoundX = originX + cols * cellW;
+    const axis = computeTimeAxis(scene.nowSec, barCols);
+
+    const switchX = barStartX + Math.min(1, scene.stage1EndSec / axis.spanSec) * barWidthPx;
+    const entryTopY = layout.originY + (startRow + TEXT_ROW_HEIGHT) * cellH;
+    const entryBotY = entryTopY + cellH;
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(pal.muted, 0.72);
+    ctx.lineWidth = Math.max(1, cellW * 0.14);
+    ctx.beginPath();
+    ctx.moveTo(switchX, entryTopY + cellH * 0.15);
+    ctx.lineTo(switchX, entryBotY - cellH * 0.15);
+    ctx.stroke();
+    ctx.restore();
+
+    const lineActiveH = Math.max(3, Math.round(cellH * 0.22));
+    const lineWaitH = Math.max(1.5, Math.round(cellH * 0.09));
+    const beadW = Math.max(3, Math.round(cellW * 0.76));
+    const beadH = Math.max(4, Math.round(cellH * 0.5));
+    const dotSize = Math.max(2, Math.round(Math.min(cellW, cellH) * 0.22));
+
+    const cy = rowCenterY(layout, startRow + TEXT_ROW_HEIGHT);
+    ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle = entry.markColor;
+    ctx.fillText(entry.mark, originX, cy);
+    const mw = ctx.measureText(entry.mark).width;
+
+    ctx.fillStyle = entry.labelColor;
+    ctx.fillText(truncateChars(entry.label, TIMELINE_LABEL_WIDTH - 2), originX + mw, cy);
+
+    for (const seg of entry.segments) {
+      const sx = barStartX + clampNum(0, 1, seg.fromSec / axis.spanSec) * barWidthPx;
+      const ex = barStartX + clampNum(0, 1, seg.toSec / axis.spanSec) * barWidthPx;
+      if (scene.beadBars) {
+        ctx.fillStyle = seg.color;
+        const clampedEnd = Math.min(rightBoundX, ex);
+        if (seg.isWaiting) {
+          for (let x = sx + cellW * 0.25; x < clampedEnd - cellW * 0.2; x += cellW) {
+            ctx.fillRect(x, cy - dotSize / 2, dotSize, dotSize);
+          }
+        } else {
+          let lastX = sx;
+          for (let x = sx; x + beadW <= clampedEnd; x += cellW) {
+            ctx.fillRect(x, cy - beadH / 2, beadW, beadH);
+            lastX = x + cellW;
+          }
+          if (seg.isRunning && lastX < rightBoundX) {
+            ctx.fillRect(lastX, cy - beadH / 2, Math.max(2, Math.round(beadW * 0.55)), beadH);
+          } else if (lastX === sx) {
+            ctx.fillRect(sx, cy - beadH / 2, Math.min(beadW, Math.max(3, clampedEnd - sx)), beadH);
+          }
+        }
+      } else {
+        const sw = Math.max(4, ex - sx);
+        const h = seg.isWaiting ? lineWaitH : lineActiveH;
+        ctx.fillStyle = seg.color;
+        ctx.fillRect(sx, cy - h / 2, Math.min(rightBoundX - sx, sw), h);
+      }
+    }
+  }
+
+  function renderMiniCanvas(cfg, pal, scene, oriented) {
+    if (!cfg || !pal || !scene) return;
+    if (!miniDockEl) miniDockEl = document.getElementById("simMiniDock");
+    if (!miniBezelEl) miniBezelEl = document.getElementById("tuiMiniBezel");
+    if (!miniCanvasEl) miniCanvasEl = document.getElementById("tuiMiniCanvas");
+    if (!miniBackdropEl) miniBackdropEl = document.getElementById("tuiMiniBackdrop");
+
+    syncMiniBackdrop();
+    syncMiniTextChrome();
+
+    if (!miniBezelEl || !miniCanvasEl) return;
+    miniBezelEl.style.width = "";
+    miniBezelEl.style.height = "";
+
+    const meta = (state.currentReport && state.currentReport.meta) || {};
+    const resolvedOriented =
+      oriented && oriented.width > 0 && oriented.height > 0
+        ? oriented
+        : (() => {
+            const { width: rawW, height: rawH } = parseDisplayResolution(
+              resolveSelectedResolution(meta)
+            );
+            return resolveOrientedSize(rawW, rawH);
+          })();
+
+    const layoutW = miniBezelEl.clientWidth || 0;
+    const layoutH = miniBezelEl.clientHeight || 0;
+    const rect = miniBezelEl.getBoundingClientRect();
+    const dockW = miniDockEl ? miniDockEl.clientWidth : 0;
+    const cssW = Math.max(
+      180,
+      Math.round(
+        layoutW > 12
+          ? layoutW
+          : rect.width > 12
+          ? rect.width
+          : Math.max(260, (dockW || Math.min(692, (window.innerWidth || 390) - 24)) - 24)
+      )
+    );
+    const cssH = Math.max(
+      80,
+      Math.round(layoutH > 12 ? layoutH : rect.height > 12 ? rect.height : 154)
+    );
+
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const bufW = Math.max(1, Math.round(cssW * dpr));
+    const bufH = Math.max(1, Math.round(cssH * dpr));
+    if (miniCanvasEl.width !== bufW || miniCanvasEl.height !== bufH) {
+      miniCanvasEl.width = bufW;
+      miniCanvasEl.height = bufH;
+    }
+
+    const ctx = miniCanvasEl.getContext("2d");
+    if (!ctx) return;
+
+    const uniformScale = miniCanvasEl.width / resolvedOriented.width;
+    const virtualH = miniCanvasEl.height / uniformScale;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, miniCanvasEl.width, miniCanvasEl.height);
+    ctx.setTransform(uniformScale, 0, 0, uniformScale, 0, 0);
+
+    // 1. Exact real-device layout metrics & background opacity fill
+    const opacity = clampNum(35, 100, Number(cfg.bg_opacity) || 100) / 100;
+    ctx.fillStyle = hexToRgba(pal.bg, opacity);
+    ctx.fillRect(0, 0, resolvedOriented.width, virtualH);
+
+    const layout = computeSurfaceGridLayout(
+      ctx,
+      resolvedOriented.width,
+      resolvedOriented.height,
+      cfg
+    );
+
+    // 2. Proportional vertical margin projection (1:1 horizontal metrics, min 6 visible rows)
+    const minRows = 6;
+    const vRatio = clampNum(0.16, 1, virtualH / Math.max(1, resolvedOriented.height));
+    let padTopVis = Math.max(14, Math.round(layout.padTop * vRatio));
+    let padBottomVis = Math.max(12, Math.round(layout.padBottom * vRatio));
+    const visPadSum = padTopVis + padBottomVis;
+    if (visPadSum + minRows * layout.cellH > virtualH) {
+      const maxPadBudget = Math.max(0, virtualH - minRows * layout.cellH);
+      if (visPadSum > 0 && maxPadBudget > 0) {
+        const ratio = maxPadBudget / visPadSum;
+        padTopVis = Math.floor(padTopVis * ratio);
+        padBottomVis = Math.floor(padBottomVis * ratio);
+      } else {
+        padTopVis = 0;
+        padBottomVis = 0;
+      }
+    }
+
+    // 3. Proportional safe-margin dashed inset guide matching renderFrame()
+    const padActive = Date.now() < marginHighlightUntil;
+    ctx.save();
+    ctx.strokeStyle = padActive ? pal.primary : hexToRgba(pal.rule, 0.35);
+    ctx.lineWidth = padActive
+      ? Math.max(2, resolvedOriented.width * 0.0025)
+      : Math.max(1, resolvedOriented.width * 0.0012);
+    ctx.setLineDash([
+      Math.max(6, resolvedOriented.width * 0.01),
+      Math.max(5, resolvedOriented.width * 0.008),
+    ]);
+    ctx.strokeRect(
+      layout.padX,
+      padTopVis,
+      Math.max(40, resolvedOriented.width - layout.padX * 2),
+      Math.max(layout.cellH * 2, virtualH - padTopVis - padBottomVis)
+    );
+    ctx.restore();
+
+    const usableMiniH = Math.max(layout.cellH, virtualH - padTopVis - padBottomVis);
+    const miniRows = Math.max(1, Math.floor(usableMiniH / layout.cellH));
+    const miniLayout = {
+      ...layout,
+      height: virtualH,
+      padTop: padTopVis,
+      padBottom: padBottomVis,
+      usableH: usableMiniH,
+      rows: miniRows,
+      originY: padTopVis + Math.max(0, Math.floor((usableMiniH - miniRows * layout.cellH) / 2)),
+    };
+
+    // 4. Tree-first vertical row budget allocation inside miniRows using shared device renderers
+    const avail = Math.max(0, miniRows - TEXT_ROW_HEIGHT);
+    const stage1Rows = avail >= 12 ? TEXT_ROW_HEIGHT : 0;
+    const bodyAvail = Math.max(0, avail - stage1Rows);
+
+    const timelineFits =
+      miniLayout.cols - TIMELINE_LABEL_WIDTH - COLUMN_GAP_WIDTH >= ANNOTATION_COLUMN_WIDTH;
+    const maxFinishedCount = Math.min(scene.maxRuns, scene.finishedCandidates.length);
+    const timelineEntryCount =
+      scene.milestones.length + maxFinishedCount + scene.runningRuns.length;
+    const hasTimeline = Boolean(cfg.show_timeline) && timelineFits && timelineEntryCount > 0;
+
+    let timelineH = 0;
+    if (hasTimeline) {
+      if (bodyAvail >= 12) {
+        timelineH = Math.min(4, RULED_ROW_HEIGHT + timelineEntryCount);
+      } else if (bodyAvail >= 9) {
+        timelineH = Math.min(3, RULED_ROW_HEIGHT + timelineEntryCount);
+      } else if (bodyAvail >= 6) {
+        timelineH = RULED_ROW_HEIGHT;
+      }
+    }
+
+    const hasFailure =
+      Boolean(cfg.show_failures) && Array.isArray(scene.failures) && scene.failures.length > 0;
+    let failH = 0;
+    const remainAfterTimeline = Math.max(0, bodyAvail - timelineH);
+    if (hasFailure) {
+      if (!hasTimeline && remainAfterTimeline >= 8) {
+        failH = RULED_ROW_HEIGHT;
+      } else if (remainAfterTimeline >= 8) {
+        failH = TEXT_ROW_HEIGHT;
+      }
+    }
+
+    const rawTreeH = Math.max(0, bodyAvail - timelineH - failH);
+    const actualTreeH = Math.min(TEXT_ROW_HEIGHT + scene.treeRows.length, rawTreeH);
+    const treeStartRow = TEXT_ROW_HEIGHT + stage1Rows;
+    const timelineStartRow = miniRows - timelineH;
+    const failureStartRow = timelineStartRow - failH;
+
+    drawPowerlineHeader(ctx, miniLayout, pal, scene);
+    if (stage1Rows > 0) {
+      drawStagesSummary(ctx, miniLayout, pal, scene, TEXT_ROW_HEIGHT);
+    }
+
+    if (actualTreeH > 0) {
+      const treeCapacity = Math.max(0, actualTreeH - TEXT_ROW_HEIGHT);
+      const curatedMiniScene = {
+        ...scene,
+        treeRows: selectMiniTreeRows(
+          scene.treeRows,
+          treeCapacity,
+          cfg.show_root_modules,
+          scene.lastBranch
+        ),
+      };
+      renderUnitTree(ctx, miniLayout, pal, curatedMiniScene, treeStartRow, actualTreeH);
+    }
+
+    if (failH >= RULED_ROW_HEIGHT) {
+      const failScene =
+        failH === RULED_ROW_HEIGHT && scene.failures.length > 1
+          ? { ...scene, failures: scene.failures.slice(0, 1) }
+          : scene;
+      renderFailurePanel(ctx, miniLayout, pal, failScene, failureStartRow, failH);
+    } else if (failH === TEXT_ROW_HEIGHT) {
+      renderMiniFailurePeek(ctx, miniLayout, pal, scene, failureStartRow);
+    }
+
+    if (timelineH >= PINNED_TIMELINE_MIN_HEIGHT) {
+      renderTimeline(ctx, miniLayout, pal, scene, timelineStartRow, timelineH);
+    } else if (timelineH === RULED_ROW_HEIGHT) {
+      renderCompactTimeline(ctx, miniLayout, pal, scene, timelineStartRow);
+    }
+  }
+
+  function syncMiniPreviewVisibility() {
+    const dock = miniDockEl || document.getElementById("simMiniDock");
+    const panelDisplay = document.getElementById("panel-display");
+    if (!dock || !panelDisplay) return;
+    miniDockEl = dock;
+
+    const isNarrow = window.innerWidth < 840;
+    const isDisplayActive =
+      panelDisplay.classList.contains("active") && !panelDisplay.classList.contains("leaving");
+
+    let scrolledPast = false;
+    if (isNarrow && isDisplayActive) {
+      if (stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        const panelRect = panelDisplay.getBoundingClientRect();
+        if (stageRect.height > 0) {
+          scrolledPast = miniDockVisible
+            ? stageRect.bottom <= panelRect.top + 68
+            : stageRect.bottom < panelRect.top + 38;
+        } else {
+          scrolledPast = miniDockVisible
+            ? panelDisplay.scrollTop > 220
+            : panelDisplay.scrollTop > 260;
+        }
+      } else {
+        scrolledPast = miniDockVisible
+          ? panelDisplay.scrollTop > 220
+          : panelDisplay.scrollTop > 260;
+      }
+    }
+
+    const shouldShow = isNarrow && isDisplayActive && scrolledPast;
+    const miniCollapsed = Boolean(state.uiPrefs && state.uiPrefs.miniPreviewCollapsed);
+    miniDockVisible = shouldShow;
+
+    dock.classList.remove("hidden");
+    dock.classList.toggle("is-visible", shouldShow);
+    dock.classList.toggle("is-collapsed", miniCollapsed);
+    dock.setAttribute("aria-hidden", String(!shouldShow));
+    if ("inert" in dock) {
+      dock.inert = !shouldShow;
+    }
+    panelDisplay.classList.toggle("has-mini-dock", shouldShow && !miniCollapsed);
+
+    const toggleBtn = document.getElementById("btnSimMiniToggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", String(!miniCollapsed));
+    }
+    const toggleLabel = document.getElementById("btnSimMiniToggleLabel");
+    if (toggleLabel) {
+      toggleLabel.textContent = bridge.t(miniCollapsed ? "sim_mini_expand" : "sim_mini_collapse");
+    }
+
+    if (shouldShow) {
+      if (miniCollapsed) {
+        syncMiniTextChrome();
+      } else if (lastMiniRenderPayload) {
+        renderMiniCanvas(
+          lastMiniRenderPayload.cfg,
+          lastMiniRenderPayload.pal,
+          lastMiniRenderPayload.scene,
+          lastMiniRenderPayload.oriented
+        );
+      } else {
+        scheduleSync(true);
+      }
+    }
+  }
+
+  function syncSnapshotAvailability() {
+    const bar = document.getElementById("simSnapshotBar");
+    const btnDemo = document.getElementById("btnSimSceneDemo");
+    const btnSnap = document.getElementById("btnSimSceneSnapshot");
+    const scrubRow = document.getElementById("simScrubRow");
+    const scrubber = document.getElementById("simTimelineScrubber");
+    const scrubTime = document.getElementById("simScrubTime");
+
+    const rep = state.currentBootReport;
+    const hasNodes = Boolean(rep && Array.isArray(rep.nodes) && rep.nodes.length > 0);
+    if (!hasNodes) {
+      simSceneMode = "demo";
+    }
+
+    if (bar) {
+      bar.hidden = !hasNodes;
+      bar.classList.toggle("hidden", !hasNodes);
+    }
+
+    if (hasNodes) {
+      const totalMs = Math.max(1000, Number(rep.total_ms) || 18000);
+      const reportKey = `${rep.boot_id || ""}|${totalMs}|${rep.nodes.length}`;
+      if (scrubber) {
+        scrubber.max = String(totalMs);
+      }
+      if (reportKey !== lastSnapshotReportKey) {
+        lastSnapshotReportKey = reportKey;
+        simScrubMs = totalMs;
+      }
+      simScrubMs = Math.max(0, Math.min(totalMs, Number(simScrubMs) || 0));
+      if (scrubber) {
+        scrubber.value = String(Math.round(simScrubMs));
+      }
+      if (scrubTime) {
+        scrubTime.textContent = `${(simScrubMs / 1000).toFixed(1)}s / ${(totalMs / 1000).toFixed(1)}s`;
+      }
+    }
+
+    if (btnDemo) {
+      const active = simSceneMode === "demo";
+      btnDemo.classList.toggle("active", active);
+      btnDemo.setAttribute("aria-pressed", String(active));
+    }
+    if (btnSnap) {
+      const active = hasNodes && simSceneMode === "snapshot";
+      btnSnap.classList.toggle("active", active);
+      btnSnap.setAttribute("aria-pressed", String(active));
+    }
+    if (scrubRow) {
+      const hideScrub = !hasNodes || simSceneMode !== "snapshot";
+      scrubRow.hidden = hideScrub;
+      scrubRow.classList.toggle("hidden", hideScrub);
+    }
   }
 
   function syncSimulatorChrome() {
@@ -1265,14 +2483,7 @@
 
     const badge = document.getElementById("previewThemeName");
     if (badge) {
-      badge.textContent =
-        lastLayoutSummary.resolvedThemeKey === "monet"
-          ? bridge.t("theme_monet_badge", {
-              hex: (
-                lastLayoutSummary.monetPalette.seedHex || lastLayoutSummary.monetPalette.primary
-              ).toUpperCase(),
-            })
-          : lastLayoutSummary.resolvedThemeName;
+      badge.textContent = resolveThemeBadgeText(lastLayoutSummary);
     }
 
     theme.syncMonetCanvasSwatch();
@@ -1321,7 +2532,8 @@
     }
 
     syncSimResMenu((state.currentReport && state.currentReport.meta) || {});
-    syncStickyColumns(false);
+    syncSnapshotAvailability();
+    syncMiniTextChrome();
   }
 
   function closeSimResMenu(restoreFocus = false) {
@@ -1405,6 +2617,7 @@
       document.querySelectorAll("#themeGrid .md-filter-chip").forEach((chip) => {
         chip.classList.toggle("active", chip.getAttribute("data-theme") === (cfg.theme || "tokyo-night"));
       });
+      syncMiniPreviewVisibility();
       return;
     }
     if (immediate) {
@@ -1480,20 +2693,6 @@
     }
   }
 
-  function syncStickyColumns() {
-    const panel = document.getElementById("panel-display");
-    if (!panel) return;
-    const stickyPane = panel.querySelector(".md-sticky-pane");
-    const colStack = panel.querySelector(".md-col-stack");
-    if (!stickyPane || !colStack) return;
-
-    stickyPane.style.top = "";
-    colStack.style.top = "";
-    stickyTops.set(stickyPane, 0);
-    stickyTops.set(colStack, 0);
-    lastPanelScrollTop = panel.scrollTop;
-  }
-
   function setMarginHighlight(durationMs = 1200) {
     marginHighlightUntil = Date.now() + durationMs;
     if (marginClearTimer) clearTimeout(marginClearTimer);
@@ -1515,10 +2714,19 @@
       fadeHoldTimer = 0;
     }
 
+    const setCanvasOpacity = (val) => {
+      if (canvasEl) canvasEl.style.opacity = val;
+      const mini = miniCanvasEl || document.getElementById("tuiMiniCanvas");
+      if (mini) {
+        miniCanvasEl = mini;
+        mini.style.opacity = val;
+      }
+    };
+
     const fadeMs = Number((state.config && state.config.fade_out_ms) || 0);
     if (fadeMs <= 0) {
       bridge.showToast(bridge.t("toast_fade_zero"));
-      canvasEl.style.opacity = "1";
+      setCanvasOpacity("1");
       return;
     }
 
@@ -1527,14 +2735,14 @@
       const elapsed = now - startTime;
       const progress = Math.min(1, elapsed / fadeMs);
       const alpha = 0.5 * (1 + Math.cos(Math.PI * progress));
-      canvasEl.style.opacity = String(alpha.toFixed(4));
+      setCanvasOpacity(String(alpha.toFixed(4)));
       if (progress < 1) {
         fadeAnimId = requestAnimationFrame(step);
       } else {
         fadeAnimId = 0;
         fadeHoldTimer = setTimeout(() => {
           fadeHoldTimer = 0;
-          if (canvasEl) canvasEl.style.opacity = "1";
+          setCanvasOpacity("1");
         }, 380);
       }
     }
@@ -1549,6 +2757,7 @@
       el.classList.remove("has-wallpaper");
       el.style.backgroundImage = "";
     }
+    syncMiniBackdrop();
     if (wallpaperBlobUrl) {
       try {
         URL.revokeObjectURL(wallpaperBlobUrl);
@@ -1825,6 +3034,7 @@
           backdropEl.style.backgroundImage = `url("${nextUrl}")`;
           backdropEl.classList.add("has-wallpaper");
         }
+        syncMiniBackdrop();
         if (prevUrl && prevUrl !== nextUrl) {
           try {
             URL.revokeObjectURL(prevUrl);
@@ -1842,11 +3052,57 @@
     return wallpaperProbePromise;
   }
 
+  function loadBundledNerdFont() {
+    if (!state.isNativeBridge || typeof FontFace !== "function" || !document.fonts) {
+      return Promise.resolve(false);
+    }
+    if (nerdFontLoaded) {
+      return Promise.resolve(true);
+    }
+    if (nerdFontLoadPromise) {
+      return nerdFontLoadPromise;
+    }
+
+    nerdFontLoadPromise = (async () => {
+      try {
+        const cmd =
+          'p="/data/adb/modules/bootvine/fonts/bootvine-mono.ttf"; ' +
+          'if [ -f "$p" ]; then sz=$(wc -c < "$p" 2>/dev/null | tr -cd \'0-9\'); ' +
+          'if [ -n "$sz" ] && [ "$sz" -ge 1024 ] && [ "$sz" -le 8388608 ]; then ' +
+          "/system/bin/base64 < \"$p\" | tr -d '\\r\\n '; fi; fi";
+        const res = await bridge.execRootWithTimeout(cmd, 8000);
+        if (!res || res.errno !== 0 || !res.stdout) {
+          return false;
+        }
+        const bytes = decodeBase64ToBytes(res.stdout);
+        if (!bytes || bytes.byteLength < 1024) {
+          return false;
+        }
+        const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const face = new FontFace("BootvineMono", buffer);
+        const loaded = await face.load();
+        document.fonts.add(loaded);
+        activeFontStack = `"BootvineMono", ${FONT_STACK}`;
+        nerdFontLoaded = true;
+        scheduleSync(true);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    })();
+
+    return nerdFontLoadPromise;
+  }
+
   function bindSimulatorUi() {
     canvasEl = document.getElementById("tuiSimCanvas");
     stageEl = document.getElementById("tuiSimStage");
     bezelEl = document.getElementById("tuiSimBezel");
     backdropEl = document.getElementById("tuiSimBackdrop");
+    miniDockEl = document.getElementById("simMiniDock");
+    miniBezelEl = document.getElementById("tuiMiniBezel");
+    miniBackdropEl = document.getElementById("tuiMiniBackdrop");
+    miniCanvasEl = document.getElementById("tuiMiniCanvas");
     if (!canvasEl || !stageEl || !bezelEl) return;
 
     if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
@@ -1886,17 +3142,59 @@
       btnFade.addEventListener("click", playFadePreview);
     }
 
+    const btnMiniToggle = document.getElementById("btnSimMiniToggle");
+    if (btnMiniToggle) {
+      btnMiniToggle.addEventListener("click", () => {
+        state.uiPrefs.miniPreviewCollapsed = !state.uiPrefs.miniPreviewCollapsed;
+        bridge.saveUiPrefs();
+        syncMiniPreviewVisibility();
+      });
+    }
+
+    const btnSceneDemo = document.getElementById("btnSimSceneDemo");
+    if (btnSceneDemo) {
+      btnSceneDemo.addEventListener("click", () => {
+        if (simSceneMode === "demo") return;
+        simSceneMode = "demo";
+        syncSnapshotAvailability();
+        scheduleSync(true);
+      });
+    }
+
+    const btnSceneSnapshot = document.getElementById("btnSimSceneSnapshot");
+    if (btnSceneSnapshot) {
+      btnSceneSnapshot.addEventListener("click", () => {
+        const rep = state.currentBootReport;
+        if (!rep || !Array.isArray(rep.nodes) || rep.nodes.length === 0) return;
+        if (simSceneMode === "snapshot") return;
+        simSceneMode = "snapshot";
+        syncSnapshotAvailability();
+        scheduleSync(true);
+      });
+    }
+
+    const scrubber = document.getElementById("simTimelineScrubber");
+    if (scrubber) {
+      scrubber.addEventListener("input", () => {
+        const rawVal = Number(scrubber.value) || 0;
+        const maxVal = Number(scrubber.max) || 0;
+        const stepVal = Math.max(1, Number(scrubber.step) || 50);
+        simScrubMs = maxVal > 0 && rawVal + stepVal > maxVal ? maxVal : rawVal;
+        syncSnapshotAvailability();
+        scheduleSync();
+      });
+    }
+
     const panelDisplay = document.getElementById("panel-display");
-    if (panelDisplay && stickyBoundPanel !== panelDisplay) {
-      stickyBoundPanel = panelDisplay;
-      lastPanelScrollTop = panelDisplay.scrollTop;
+    if (panelDisplay && miniBoundPanel !== panelDisplay) {
+      miniBoundPanel = panelDisplay;
       panelDisplay.addEventListener(
         "scroll",
         () => {
-          if (stickyScrollRafId) return;
-          stickyScrollRafId = requestAnimationFrame(() => {
-            stickyScrollRafId = 0;
-            syncStickyColumns(true);
+          if (miniScrollRafId) return;
+          miniScrollRafId = requestAnimationFrame(() => {
+            miniScrollRafId = 0;
+            syncMiniPreviewVisibility();
           });
         },
         { passive: true }
@@ -1904,20 +3202,19 @@
       window.addEventListener(
         "resize",
         () => {
-          syncStickyColumns(false);
           closeSimResMenu(false);
+          syncMiniPreviewVisibility();
         },
         { passive: true }
       );
-      if (typeof ResizeObserver !== "undefined" && !stickyObserver) {
-        stickyObserver = new ResizeObserver(() => {
-          syncStickyColumns(false);
+      if (typeof MutationObserver !== "undefined" && !miniClassObserver) {
+        miniClassObserver = new MutationObserver(() => {
+          syncMiniPreviewVisibility();
         });
-        const stickyPane = panelDisplay.querySelector(".md-sticky-pane");
-        const colStack = panelDisplay.querySelector(".md-col-stack");
-        stickyObserver.observe(panelDisplay);
-        if (stickyPane) stickyObserver.observe(stickyPane);
-        if (colStack) stickyObserver.observe(colStack);
+        miniClassObserver.observe(panelDisplay, {
+          attributes: true,
+          attributeFilter: ["class"],
+        });
       }
     }
 
@@ -2011,16 +3308,21 @@
       );
     }
 
+    syncSnapshotAvailability();
+    syncMiniPreviewVisibility();
     scheduleSync();
   }
 
   UI.sim = {
     sync: scheduleSync,
     computeEffectiveColumns,
-    syncStickyColumns,
+    syncStickyColumns: () => {},
     setMarginHighlight,
     playFadePreview,
     probeLockscreenWallpaper,
+    loadBundledNerdFont,
+    syncSnapshotAvailability,
+    syncMiniPreviewVisibility,
     bindSimulatorUi,
     closeResMenu: () => closeSimResMenu(false),
     getLastLayout: () => lastLayoutSummary,

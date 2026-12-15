@@ -223,14 +223,6 @@
   function resolveCanvasMonetSeedHex() {
     const fromCfg = normalizeHexColor(state.config?.monet_seed);
     if (fromCfg) return fromCfg;
-    if (
-      state.config?.theme !== "monet" &&
-      state.uiPrefs.seedSource &&
-      state.uiPrefs.seedSource !== "monet"
-    ) {
-      const explicit = normalizeHexColor(state.uiPrefs.seedSource);
-      if (explicit) return explicit;
-    }
     const fromReport = normalizeHexColor(state.currentReport?.meta?.monet_seed);
     if (fromReport) return fromReport;
     if (state.isNativeBridge) {
@@ -528,7 +520,7 @@
     document.querySelectorAll("#colorModeSeg .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.mode === state.uiPrefs.colorMode);
     });
-    document.querySelectorAll(".seed-dot").forEach((d) => {
+    document.querySelectorAll("#appearanceSheet .seed-dot").forEach((d) => {
       d.classList.toggle("active", d.dataset.seed === state.uiPrefs.seedSource);
     });
 
