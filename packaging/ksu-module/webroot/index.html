@@ -288,17 +288,17 @@
           <h3 class="card-title" data-i18n="rep_nodes_title">节点详情与时间来源</h3>
           <span class="md-chip tabular" id="repNodesCount">0</span>
         </div>
-        <div class="rep-filter-bar" id="repNodeFilterBar" role="tablist">
-          <button type="button" class="md-filter-chip active" data-filter="all" data-i18n="rep_filter_all">全部</button>
-          <button type="button" class="md-filter-chip" data-filter="stage1" data-i18n="rep_filter_s1">Stage 1</button>
-          <button type="button" class="md-filter-chip" data-filter="stage2" data-i18n="rep_filter_s2">Stage 2</button>
-          <button type="button" class="md-filter-chip" data-filter="module" data-i18n="rep_filter_mod">Root 模块</button>
-          <button type="button" class="md-filter-chip" data-filter="failed" data-i18n="rep_filter_fail">异常</button>
+        <div class="rep-filter-bar" id="repNodeFilterBar" role="group">
+          <button type="button" class="md-filter-chip active" data-filter="all" aria-pressed="true" data-i18n="rep_filter_all">全部</button>
+          <button type="button" class="md-filter-chip" data-filter="stage1" aria-pressed="false" data-i18n="rep_filter_s1">Stage 1</button>
+          <button type="button" class="md-filter-chip" data-filter="stage2" aria-pressed="false" data-i18n="rep_filter_s2">Stage 2</button>
+          <button type="button" class="md-filter-chip" data-filter="module" aria-pressed="false" data-i18n="rep_filter_mod">Root 模块</button>
+          <button type="button" class="md-filter-chip" data-filter="failed" aria-pressed="false" data-i18n="rep_filter_fail">异常</button>
         </div>
-        <div class="rep-sort-bar" id="repNodeSortBar">
+        <div class="rep-sort-bar" id="repNodeSortBar" role="group">
           <span class="rep-sort-label" data-i18n="rep_sort_label">排序</span>
-          <button type="button" class="rep-sort-chip active" data-sort="order" data-i18n="rep_sort_order">按启动时序</button>
-          <button type="button" class="rep-sort-chip" data-sort="duration" data-i18n="rep_sort_duration">按耗时降序</button>
+          <button type="button" class="rep-sort-chip active" data-sort="order" aria-pressed="true" data-i18n="rep_sort_order">按启动时序</button>
+          <button type="button" class="rep-sort-chip" data-sort="duration" aria-pressed="false" data-i18n="rep_sort_duration">按耗时降序</button>
         </div>
         <input type="search" class="md-input rep-search-input" id="repNodeSearch" data-i18n-placeholder="rep_search_ph" placeholder="筛选服务名、模块名或时间来源…" />
         <div class="rep-nodes-list" id="repNodesList"></div>
@@ -490,9 +490,9 @@
         </div>
 
         <div class="tui-sim-snapshot-bar hidden" id="simSnapshotBar">
-          <div class="tui-scene-switch" id="simSceneSwitch">
-            <button type="button" class="tui-sim-btn tui-scene-btn active" id="btnSimSceneDemo" data-scene="demo" data-i18n="sim_scene_demo">标准演示场景</button>
-            <button type="button" class="tui-sim-btn tui-scene-btn" id="btnSimSceneSnapshot" data-scene="snapshot" data-i18n="sim_scene_snapshot">本机上次启动快照</button>
+          <div class="tui-scene-switch" id="simSceneSwitch" role="group">
+            <button type="button" class="tui-sim-btn tui-scene-btn active" id="btnSimSceneDemo" data-scene="demo" aria-pressed="true" data-i18n="sim_scene_demo">标准演示场景</button>
+            <button type="button" class="tui-sim-btn tui-scene-btn" id="btnSimSceneSnapshot" data-scene="snapshot" aria-pressed="false" data-i18n="sim_scene_snapshot">本机上次启动快照</button>
           </div>
           <div class="tui-scrub-row hidden" id="simScrubRow">
             <span class="tui-scrub-label" data-i18n="sim_scrub_label">时刻</span>

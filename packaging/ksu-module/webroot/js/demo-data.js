@@ -254,10 +254,16 @@
       },
     ];
 
-    const ignored = cfg.ignored_failures || [];
+    const ignoredSet = new Set();
+    for (const item of Array.isArray(cfg.ignored_failures) ? cfg.ignored_failures : []) {
+      const raw = String(item ?? "").trim();
+      if (raw) ignoredSet.add(raw);
+      const clean = raw.replace(/^(?:s2-)?fail-/, "").replace(/\.service$/, "").trim();
+      if (clean) ignoredSet.add(clean);
+    }
     const nodes = baseNodes.filter((n) => {
       if (!cfg.show_root_modules && n.is_root_module) return false;
-      if (n.failed && ignored.some((ig) => n.label.includes(ig))) return false;
+      if (n.failed && (ignoredSet.has(n.label) || ignoredSet.has(n.unit))) return false;
       return true;
     });
     const minMs = Math.max(0, Number(cfg.hide_shorter_ms) || 250);

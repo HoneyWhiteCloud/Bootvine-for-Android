@@ -631,6 +631,59 @@
   }
 
   const chipInputRecords = [];
+  const DISCARD_CHIP_BLUR_SELECTOR =
+    "#btnUndoConfig, #btnResetRuntimeDefaults, #btnResetDisplayDefaults, #btnResetDefaults[data-confirming=\"1\"]";
+  let discardPendingChipBlur = false;
+  let chipDiscardGlobalsBound = false;
+
+  function normalizeChipTokenForField(id, rawTok) {
+    const trimmed = String(rawTok ?? "").trim();
+    if (!trimmed) return "";
+    if (id === "cfgIgnoredFailures") {
+      return trimmed.replace(/^(?:s2-)?fail-/, "").replace(/\.service$/, "").trim() || trimmed;
+    }
+    if (id === "cfgExtraDaemons") {
+      return trimmed.replace(/\.service$/, "").trim() || trimmed;
+    }
+    return trimmed;
+  }
+
+  function parseNormalizedChipList(id, raw) {
+    const seen = new Set();
+    const out = [];
+    for (const tok of parseCommaList(raw)) {
+      const norm = normalizeChipTokenForField(id, tok);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  }
+
+  function readEffectiveChipTokens(id, rawEl) {
+    const committed = parseNormalizedChipList(id, rawEl ? rawEl.value : "");
+    const rec = chipInputRecords.find((item) => item.id === id);
+    if (!rec || !rec.entryEl || !rec.entryEl.value.trim()) {
+      return committed;
+    }
+    const seen = new Set(committed);
+    for (const draftTok of parseNormalizedChipList(id, rec.entryEl.value)) {
+      if (!seen.has(draftTok)) {
+        seen.add(draftTok);
+        committed.push(draftTok);
+      }
+    }
+    return committed;
+  }
+
+  function flushPendingChipInputs() {
+    for (const rec of chipInputRecords) {
+      if (rec.entryEl && rec.entryEl.value.trim() && typeof rec.commitEntryTokens === "function") {
+        rec.commitEntryTokens(rec.entryEl.value);
+      }
+    }
+  }
 
   function renderChipInput(rec) {
     const tokens = parseCommaList(rec.rawInput.value);
@@ -668,6 +721,9 @@
 
   function syncChipInputs() {
     for (const rec of chipInputRecords) {
+      if (rec.entryEl) {
+        rec.entryEl.value = "";
+      }
       renderChipInput(rec);
     }
   }
@@ -714,10 +770,14 @@
       });
 
       const commitEntryTokens = (rawText) => {
-        const added = parseCommaList(rawText);
+        const added = parseNormalizedChipList(id, rawText);
         entryEl.value = "";
-        if (added.length === 0) return;
-        const current = parseCommaList(rawInput.value);
+        if (added.length === 0) {
+          renderChipInput(rec);
+          rawInput.dispatchEvent(new Event("change", { bubbles: true }));
+          return;
+        }
+        const current = parseNormalizedChipList(id, rawInput.value);
         const seen = new Set(current);
         let changed = false;
         for (const tok of added) {
@@ -727,11 +787,13 @@
             changed = true;
           }
         }
-        if (!changed) return;
-        rawInput.value = current.join(", ");
+        if (changed) {
+          rawInput.value = current.join(", ");
+        }
         renderChipInput(rec);
         rawInput.dispatchEvent(new Event("change", { bubbles: true }));
       };
+      rec.commitEntryTokens = commitEntryTokens;
 
       entryEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === "," || e.key === "，" || e.key === ";") {
@@ -752,6 +814,12 @@
       entryEl.addEventListener("input", () => {
         if (/[,，;\n]/.test(entryEl.value)) {
           commitEntryTokens(entryEl.value);
+        } else {
+          rec.box.classList.toggle(
+            "has-chips",
+            parseCommaList(rawInput.value).length > 0 || entryEl.value.length > 0
+          );
+          rawInput.dispatchEvent(new Event("input", { bubbles: true }));
         }
       });
 
@@ -763,13 +831,53 @@
         }
       });
 
-      entryEl.addEventListener("blur", () => {
+      entryEl.addEventListener("blur", (e) => {
+        if (
+          discardPendingChipBlur ||
+          (e.relatedTarget instanceof Element && e.relatedTarget.closest(DISCARD_CHIP_BLUR_SELECTOR))
+        ) {
+          return;
+        }
         if (entryEl.value.trim()) {
           commitEntryTokens(entryEl.value);
+        } else if (entryEl.value !== "") {
+          entryEl.value = "";
+          renderChipInput(rec);
         }
       });
 
       renderChipInput(rec);
+    }
+
+    if (!chipDiscardGlobalsBound) {
+      chipDiscardGlobalsBound = true;
+      const scheduleDiscardCleanup = () => {
+        if (!discardPendingChipBlur) return;
+        setTimeout(() => {
+          discardPendingChipBlur = false;
+          for (const rec of chipInputRecords) {
+            if (
+              rec.entryEl &&
+              rec.entryEl.value.trim() &&
+              document.activeElement !== rec.entryEl &&
+              typeof rec.commitEntryTokens === "function"
+            ) {
+              rec.commitEntryTokens(rec.entryEl.value);
+            }
+          }
+        }, 0);
+      };
+      document.addEventListener(
+        "pointerdown",
+        (e) => {
+          discardPendingChipBlur = Boolean(
+            e.target instanceof Element && e.target.closest(DISCARD_CHIP_BLUR_SELECTOR)
+          );
+        },
+        true
+      );
+      document.addEventListener("pointerup", scheduleDiscardCleanup, true);
+      document.addEventListener("pointercancel", scheduleDiscardCleanup, true);
     }
   }
 
@@ -899,10 +1007,10 @@
       c.custom_system = el.value.trim();
     },
     cfgExtraDaemons: (c, el) => {
-      c.extra_daemons = parseCommaList(el.value);
+      c.extra_daemons = readEffectiveChipTokens("cfgExtraDaemons", el);
     },
     cfgIgnoredFailures: (c, el) => {
-      c.ignored_failures = parseCommaList(el.value);
+      c.ignored_failures = readEffectiveChipTokens("cfgIgnoredFailures", el);
     },
   };
 
@@ -1008,7 +1116,7 @@
   };
 
   UI.addIgnoredFailure = (rawToken) => {
-    const token = String(rawToken ?? "").trim();
+    const token = normalizeChipTokenForField("cfgIgnoredFailures", rawToken);
     if (!token) return false;
     const current = Array.isArray(state.config.ignored_failures)
       ? state.config.ignored_failures
@@ -1257,6 +1365,7 @@
 
   async function saveConfig() {
     if (saveInProgress) return false;
+    flushPendingChipInputs();
     saveInProgress = true;
     const saveBtn = document.getElementById("btnSaveConfig");
     if (saveBtn) saveBtn.disabled = true;
@@ -1388,6 +1497,7 @@
 
   async function triggerLivePreview() {
     if (previewInProgress) return;
+    flushPendingChipInputs();
     previewInProgress = true;
     previewAbortInFlight = false;
     const previewBtn = document.getElementById("btnTopPreview");
@@ -1879,7 +1989,14 @@
           abortLivePreview();
           return;
         }
-        nav.closeAllMd3Menus(false);
+        if (nav && typeof nav.closeAllMd3Menus === "function" && nav.closeAllMd3Menus(false)) {
+          e.preventDefault();
+          return;
+        }
+        if (nav && typeof nav.closeTopOverlay === "function" && nav.closeTopOverlay()) {
+          e.preventDefault();
+          return;
+        }
         closeAppearanceSheet();
         logs.closeSaveLogModal();
         bootReport.closeNodeDetailModal();

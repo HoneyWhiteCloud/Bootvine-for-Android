@@ -201,9 +201,12 @@
         const token = resolveIgnoreToken(node);
         if (token) {
           ignoreBtn.classList.remove("hidden");
+          const ignoredList = Array.isArray(state.config?.ignored_failures)
+            ? state.config.ignored_failures
+            : [];
           const alreadyIgnored =
-            Array.isArray(state.config?.ignored_failures) &&
-            state.config.ignored_failures.includes(token);
+            ignoredList.includes(token) ||
+            Boolean(node.unit && ignoredList.includes(String(node.unit).trim()));
           ignoreBtn.disabled = alreadyIgnored;
           ignoreBtn.textContent = t(
             alreadyIgnored ? "nd_btn_ignored_already" : "nd_btn_ignore_failure"
@@ -605,7 +608,9 @@
       chip.addEventListener("click", () => {
         nodeFilter = chip.dataset.filter || "all";
         document.querySelectorAll("#repNodeFilterBar .md-filter-chip").forEach((b) => {
-          b.classList.toggle("active", b === chip);
+          const isActive = b === chip;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-pressed", isActive ? "true" : "false");
         });
         if (state.currentBootReport) renderBootNodesList(state.currentBootReport);
       });

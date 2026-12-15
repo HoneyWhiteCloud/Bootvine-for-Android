@@ -196,8 +196,10 @@
   transition-duration: 140ms;
 }
 
-.rep-fail-btn:hover {
-  background-color: var(--md-sys-color-surface-container-high);
+@media (hover: hover) {
+  .rep-fail-btn:hover {
+    background-color: var(--md-sys-color-surface-container-high);
+  }
 }
 
 .rep-fail-btn:active {
@@ -285,9 +287,11 @@
   gap: 7px;
 }
 
-.rep-slow-btn:hover,
-.rep-node-btn:hover {
-  background-color: var(--md-sys-color-surface-container-high);
+@media (hover: hover) {
+  .rep-slow-btn:hover,
+  .rep-node-btn:hover {
+    background-color: var(--md-sys-color-surface-container-high);
+  }
 }
 
 .rep-slow-btn:active,
@@ -453,9 +457,11 @@
   transition-duration: 140ms;
 }
 
-.rep-sort-chip:hover {
-  background-color: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-on-surface);
+@media (hover: hover) {
+  .rep-sort-chip:hover:not(.active) {
+    background-color: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
+  }
 }
 
 .rep-sort-chip:active {
@@ -571,8 +577,10 @@
   border: 1px solid var(--md-sys-color-outline-variant);
 }
 
-.nd-ignore-btn:hover:not(:disabled) {
-  background-color: var(--md-sys-color-surface-container-high);
+@media (hover: hover) {
+  .nd-ignore-btn:hover:not(:disabled) {
+    background-color: var(--md-sys-color-surface-container-high);
+  }
 }
 
 .nd-ignore-btn:disabled {

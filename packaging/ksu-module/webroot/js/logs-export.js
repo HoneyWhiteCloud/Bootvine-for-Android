@@ -32,6 +32,7 @@
     if (!text) {
       const empty = document.createElement("span");
       empty.className = "log-empty-msg";
+      empty.setAttribute("data-i18n", "log_empty");
       empty.textContent = t("log_empty");
       box.appendChild(empty);
       return;

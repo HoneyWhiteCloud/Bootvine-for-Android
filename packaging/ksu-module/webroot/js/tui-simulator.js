@@ -557,11 +557,7 @@
       elapsedMs: 0,
     });
 
-    const ignored = new Set(
-      (Array.isArray(cfg.ignored_failures) ? cfg.ignored_failures : []).map((s) =>
-        String(s || "").trim().toLowerCase()
-      )
-    );
+    const ignored = buildIgnoredFailureSet(cfg.ignored_failures);
     const candidateFailures = [
       {
         name: "vendor.qti.dsp-hal",
@@ -575,7 +571,7 @@
       },
     ];
     const failures = cfg.show_failures
-      ? candidateFailures.filter((f) => !ignored.has(f.name.toLowerCase()))
+      ? candidateFailures.filter((f) => !ignored.has(f.name))
       : [];
 
     const hideMs = Number(cfg.hide_shorter_ms) || 0;
@@ -638,6 +634,25 @@
     };
   }
 
+  function normalizeIgnoredFailureToken(raw) {
+    return String(raw ?? "")
+      .trim()
+      .replace(/^(?:s2-)?fail-/, "")
+      .replace(/\.service$/, "")
+      .trim();
+  }
+
+  function buildIgnoredFailureSet(list) {
+    const out = new Set();
+    for (const item of Array.isArray(list) ? list : []) {
+      const raw = String(item ?? "").trim();
+      if (raw) out.add(raw);
+      const clean = normalizeIgnoredFailureToken(raw);
+      if (clean) out.add(clean);
+    }
+    return out;
+  }
+
   function buildSnapshotScene(cfg, rep, atMs) {
     const meta = (state.currentReport && state.currentReport.meta) || {};
     const tier = computeEffectiveTier(cfg);
@@ -660,15 +675,16 @@
     const inStage1 = clampedMs < stage1EndMs;
     const isFinalSummary = clampedMs >= totalMs - 55;
 
-    const ignoredTokens = (Array.isArray(cfg.ignored_failures) ? cfg.ignored_failures : [])
-      .map((s) => String(s || "").trim().toLowerCase())
-      .filter(Boolean);
+    const ignoredSet = buildIgnoredFailureSet(cfg.ignored_failures);
     const isIgnoredFailure = (n) => {
-      if (!n.failed || ignoredTokens.length === 0) return false;
-      const labelLow = String(n.label || "").toLowerCase();
-      const unitLow = String(n.unit || "").toLowerCase();
-      return ignoredTokens.some(
-        (ig) => labelLow === ig || unitLow === ig || labelLow.includes(ig) || unitLow.includes(ig)
+      if (!n.failed || ignoredSet.size === 0) return false;
+      const label = String(n.label || "").trim();
+      const unit = String(n.unit || "").trim();
+      const bareUnit = normalizeIgnoredFailureToken(unit);
+      return (
+        (label !== "" && ignoredSet.has(label)) ||
+        (unit !== "" && ignoredSet.has(unit)) ||
+        (bareUnit !== "" && ignoredSet.has(bareUnit))
       );
     };
 
@@ -2353,6 +2369,14 @@
     }
   }
 
+  const SHORT_MINI_VIEWPORT_MAX_H = 500;
+  let shortViewportForceExpand = false;
+  let lastViewportWasShort = false;
+
+  function isShortMiniViewport() {
+    return (window.innerHeight || 0) > 0 && window.innerHeight <= SHORT_MINI_VIEWPORT_MAX_H;
+  }
+
   function syncMiniPreviewVisibility() {
     const dock = miniDockEl || document.getElementById("simMiniDock");
     const panelDisplay = document.getElementById("panel-display");
@@ -2360,6 +2384,11 @@
     miniDockEl = dock;
 
     const isNarrow = window.innerWidth < 840;
+    const isShort = isShortMiniViewport();
+    if (!isShort && lastViewportWasShort) {
+      shortViewportForceExpand = false;
+    }
+    lastViewportWasShort = isShort;
     if (!isNarrow && panelDisplay.scrollTop !== 0) {
       panelDisplay.scrollTop = 0;
     }
@@ -2388,7 +2417,8 @@
     }
 
     const shouldShow = isNarrow && isDisplayActive && scrolledPast;
-    const miniCollapsed = Boolean(state.uiPrefs && state.uiPrefs.miniPreviewCollapsed);
+    const prefCollapsed = Boolean(state.uiPrefs && state.uiPrefs.miniPreviewCollapsed);
+    const miniCollapsed = prefCollapsed || (isShort && !shortViewportForceExpand);
     miniDockVisible = shouldShow;
 
     dock.classList.remove("hidden");
@@ -2481,33 +2511,34 @@
   }
 
   function syncSimulatorChrome() {
-    if (!lastLayoutSummary) return;
     const cfg = state.config || {};
 
-    const badge = document.getElementById("previewThemeName");
-    if (badge) {
-      badge.textContent = resolveThemeBadgeText(lastLayoutSummary);
+    if (lastLayoutSummary) {
+      const badge = document.getElementById("previewThemeName");
+      if (badge) {
+        badge.textContent = resolveThemeBadgeText(lastLayoutSummary);
+      }
+
+      const specEl = document.getElementById("simSpecSub");
+      if (specEl) {
+        const orientText =
+          lastLayoutSummary.orient === "landscape"
+            ? bridge.t("sim_orient_landscape")
+            : bridge.t("sim_orient_portrait");
+        specEl.textContent = bridge.t("sim_spec_tpl", {
+          w: lastLayoutSummary.width,
+          h: lastLayoutSummary.height,
+          cols: lastLayoutSummary.cols,
+          rows: lastLayoutSummary.rows,
+          orient: orientText,
+        });
+      }
     }
 
     theme.syncMonetCanvasSwatch();
     document.querySelectorAll("#themeGrid .md-filter-chip").forEach((chip) => {
       chip.classList.toggle("active", chip.getAttribute("data-theme") === (cfg.theme || "tokyo-night"));
     });
-
-    const specEl = document.getElementById("simSpecSub");
-    if (specEl) {
-      const orientText =
-        lastLayoutSummary.orient === "landscape"
-          ? bridge.t("sim_orient_landscape")
-          : bridge.t("sim_orient_portrait");
-      specEl.textContent = bridge.t("sim_spec_tpl", {
-        w: lastLayoutSummary.width,
-        h: lastLayoutSummary.height,
-        cols: lastLayoutSummary.cols,
-        rows: lastLayoutSummary.rows,
-        orient: orientText,
-      });
-    }
 
     const btnRotate = document.getElementById("btnSimRotate");
     if (btnRotate) {
@@ -2542,11 +2573,13 @@
   function closeSimResMenu(restoreFocus = false) {
     const btn = document.getElementById("btnSimRes");
     const menu = document.getElementById("simResMenu");
+    const wasOpen = Boolean(menu && !menu.hidden);
     if (menu) menu.hidden = true;
     if (btn) {
       btn.setAttribute("aria-expanded", "false");
-      if (restoreFocus) btn.focus({ preventScroll: true });
+      if (wasOpen && restoreFocus) btn.focus({ preventScroll: true });
     }
+    return wasOpen;
   }
 
   function positionSimResMenu() {
@@ -2615,11 +2648,7 @@
   function scheduleSync(immediate = false) {
     if (!canvasEl || !stageEl || !bezelEl) return;
     if (!isDisplayPanelVisible()) {
-      const cfg = state.config || {};
-      theme.syncMonetCanvasSwatch();
-      document.querySelectorAll("#themeGrid .md-filter-chip").forEach((chip) => {
-        chip.classList.toggle("active", chip.getAttribute("data-theme") === (cfg.theme || "tokyo-night"));
-      });
+      syncSimulatorChrome();
       syncMiniPreviewVisibility();
       return;
     }
@@ -3148,8 +3177,22 @@
     const btnMiniToggle = document.getElementById("btnSimMiniToggle");
     if (btnMiniToggle) {
       btnMiniToggle.addEventListener("click", () => {
-        state.uiPrefs.miniPreviewCollapsed = !state.uiPrefs.miniPreviewCollapsed;
-        bridge.saveUiPrefs();
+        if (isShortMiniViewport()) {
+          const prefCollapsed = Boolean(state.uiPrefs && state.uiPrefs.miniPreviewCollapsed);
+          const currentlyCollapsed = prefCollapsed || !shortViewportForceExpand;
+          if (currentlyCollapsed) {
+            shortViewportForceExpand = true;
+            if (prefCollapsed) {
+              state.uiPrefs.miniPreviewCollapsed = false;
+              bridge.saveUiPrefs();
+            }
+          } else {
+            shortViewportForceExpand = false;
+          }
+        } else {
+          state.uiPrefs.miniPreviewCollapsed = !state.uiPrefs.miniPreviewCollapsed;
+          bridge.saveUiPrefs();
+        }
         syncMiniPreviewVisibility();
       });
     }
@@ -3244,7 +3287,9 @@
             e.preventDefault();
             openSimResMenu();
           }
-        } else if (e.key === "Escape") {
+        } else if (e.key === "Escape" && !resMenu.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
           closeSimResMenu(false);
         }
       });
@@ -3271,6 +3316,7 @@
         const idx = opts.indexOf(document.activeElement);
         if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
           closeSimResMenu(true);
         } else if (e.key === "Tab") {
           closeSimResMenu(false);

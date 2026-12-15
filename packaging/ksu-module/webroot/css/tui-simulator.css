@@ -508,6 +508,33 @@
   }
 }
 
+@media (max-width: 839.98px) and (max-height: 500px) {
+  #simMiniDock {
+    top: calc(6px + var(--banner-offset, 0px));
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  #simMiniDock .sim-mini-title {
+    display: none;
+  }
+
+  #simMiniStage {
+    max-height: 96px;
+  }
+
+  #tuiMiniBezel {
+    height: 88px;
+  }
+}
+
+body.is-keyboard-cramped #simMiniDock,
+body.is-keyboard-cramped #simMiniDock.is-visible {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
 @media (min-width: 768px) and (max-width: 839.98px) {
   #simMiniDock {
     left: calc(var(--rail-clearance, 104px) + 12px);

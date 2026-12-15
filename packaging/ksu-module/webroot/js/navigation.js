@@ -6,7 +6,9 @@
   const overlayStack = [];
   const suppressPopTimers = [];
   let suppressPopCount = 0;
-  let dirtyGuardPushed = false;
+  let dirtyGuardActive = false;
+  let historyDepth = 0;
+  let historyReconcileQueued = false;
 
   function restoreOverlayFocus(triggerEl) {
     if (
@@ -21,7 +23,8 @@
     }
   }
 
-  function popHistorySilently() {
+  function popHistorySilently(steps = 1) {
+    const count = Math.max(1, Math.trunc(steps));
     suppressPopCount += 1;
     let timerId = null;
     timerId = setTimeout(() => {
@@ -33,7 +36,7 @@
     }, 300);
     suppressPopTimers.push(timerId);
     try {
-      window.history.back();
+      window.history.go(-count);
     } catch (_) {
       const idx = suppressPopTimers.indexOf(timerId);
       if (idx !== -1) {
@@ -42,6 +45,37 @@
         suppressPopCount = Math.max(0, suppressPopCount - 1);
       }
     }
+  }
+
+  function getDesiredHistoryDepth() {
+    return (dirtyGuardActive ? 1 : 0) + overlayStack.length;
+  }
+
+  function flushHistoryReconcile() {
+    historyReconcileQueued = false;
+    const desired = getDesiredHistoryDepth();
+    const delta = desired - historyDepth;
+    if (delta > 0) {
+      for (let i = 0; i < delta; i += 1) {
+        historyDepth += 1;
+        try {
+          window.history.pushState({ bootvineHistory: true, depth: historyDepth }, "");
+        } catch (_) {
+          historyDepth -= 1;
+          break;
+        }
+      }
+    } else if (delta < 0) {
+      const steps = -delta;
+      historyDepth = desired;
+      popHistorySilently(steps);
+    }
+  }
+
+  function scheduleHistoryReconcile() {
+    if (historyReconcileQueued) return;
+    historyReconcileQueued = true;
+    queueMicrotask(flushHistoryReconcile);
   }
 
   function pushOverlay(id, closeFn, triggerEl = document.activeElement) {
@@ -55,9 +89,7 @@
       closeFn,
       triggerEl: triggerEl instanceof HTMLElement ? triggerEl : null,
     });
-    try {
-      window.history.pushState({ bootvineOverlay: id }, "");
-    } catch (_) {}
+    scheduleHistoryReconcile();
   }
 
   function popOverlay(id) {
@@ -70,8 +102,14 @@
       } catch (_) {}
     }
     restoreOverlayFocus(entry.triggerEl);
-    popHistorySilently();
+    scheduleHistoryReconcile();
     return true;
+  }
+
+  function closeTopOverlay() {
+    if (overlayStack.length === 0) return false;
+    const top = overlayStack[overlayStack.length - 1];
+    return Boolean(top && popOverlay(top.id));
   }
 
   function hasOpenOverlay() {
@@ -80,20 +118,12 @@
 
   function syncDirtyHistoryGuard(isDirty) {
     const dirty = Boolean(isDirty);
-    if (dirty && !dirtyGuardPushed) {
-      dirtyGuardPushed = true;
-      try {
-        window.history.pushState({ bootvineDirtyGuard: true }, "");
-      } catch (_) {}
-    } else if (!dirty && dirtyGuardPushed) {
-      dirtyGuardPushed = false;
-      if (
-        overlayStack.length === 0 &&
-        window.history.state &&
-        window.history.state.bootvineDirtyGuard
-      ) {
-        popHistorySilently();
-      }
+    if (dirty && !dirtyGuardActive) {
+      dirtyGuardActive = true;
+      scheduleHistoryReconcile();
+    } else if (!dirty && dirtyGuardActive) {
+      dirtyGuardActive = false;
+      scheduleHistoryReconcile();
     }
   }
 
@@ -104,6 +134,7 @@
       if (timerId !== undefined) clearTimeout(timerId);
       return;
     }
+    historyDepth = Math.max(0, historyDepth - 1);
     if (overlayStack.length > 0) {
       const top = overlayStack.pop();
       if (top && typeof top.closeFn === "function") {
@@ -112,13 +143,15 @@
         } catch (_) {}
       }
       restoreOverlayFocus(top ? top.triggerEl : null);
+      scheduleHistoryReconcile();
       return;
     }
-    if (dirtyGuardPushed) {
-      dirtyGuardPushed = false;
+    if (dirtyGuardActive) {
+      dirtyGuardActive = false;
       if (UI.state && UI.state.isDirty && UI.bridge && typeof UI.bridge.showToast === "function") {
         UI.bridge.showToast(UI.bridge.t("toast_unsaved_back_guard"));
       }
+      scheduleHistoryReconcile();
     }
   });
 
@@ -181,6 +214,19 @@
       return baselineByOrient[key] || window.innerHeight || getViewportHeight();
     };
 
+    const SHRINK_OPEN_PX = 80;
+    const SHRINK_CLOSE_PX = 36;
+    const CRAMPED_VIEWPORT_H = 340;
+
+    const applyKeyboardState = (isOpen, curH) => {
+      if (!document.body) return;
+      document.body.classList.toggle("is-keyboard-open", isOpen);
+      document.body.classList.toggle(
+        "is-keyboard-cramped",
+        Boolean(isOpen && curH > 0 && curH < CRAMPED_VIEWPORT_H)
+      );
+    };
+
     updateBaselineIfIdle();
 
     document.addEventListener("focusin", (e) => {
@@ -190,14 +236,12 @@
         clearTimeout(blurTimer);
         blurTimer = null;
       }
-      if (window.innerWidth < 768) {
-        updateBaselineIfIdle();
-        focusedEntry = target;
-        sawViewportShrink = getBaselineHeight() - getViewportHeight() > 96;
-        if (document.body) {
-          document.body.classList.add("is-keyboard-open");
-        }
-      }
+      updateBaselineIfIdle();
+      focusedEntry = target;
+      const curH = getViewportHeight();
+      const shrunk = getBaselineHeight() - curH > SHRINK_OPEN_PX;
+      sawViewportShrink = shrunk;
+      applyKeyboardState(shrunk, curH);
     });
 
     document.addEventListener("focusout", () => {
@@ -209,38 +253,36 @@
         if (!isTextEntryTarget(document.activeElement)) {
           focusedEntry = null;
           sawViewportShrink = false;
-          if (document.body) {
-            document.body.classList.remove("is-keyboard-open");
-          }
+          applyKeyboardState(false, 0);
           updateBaselineIfIdle();
         }
       }, 75);
     });
 
     const onViewportResize = () => {
-      if (window.innerWidth >= 768) {
-        if (document.body) {
-          document.body.classList.remove("is-keyboard-open");
-        }
-        updateBaselineIfIdle();
-        return;
-      }
       if (!focusedEntry) {
+        if (sawViewportShrink) {
+          sawViewportShrink = false;
+          applyKeyboardState(false, 0);
+        }
         updateBaselineIfIdle();
         return;
       }
       const baselineH = getBaselineHeight();
       const curH = getViewportHeight();
       const shrink = baselineH - curH;
-      if (shrink > 96) {
+      if (shrink > SHRINK_OPEN_PX) {
+        const wasOpen = sawViewportShrink;
         sawViewportShrink = true;
-        if (document.body) {
-          document.body.classList.add("is-keyboard-open");
+        applyKeyboardState(true, curH);
+        if (!wasOpen && document.contains(focusedEntry)) {
+          try {
+            focusedEntry.scrollIntoView({ block: "nearest" });
+          } catch (_) {}
         }
-      } else if (sawViewportShrink && shrink < 36) {
-        if (document.body) {
-          document.body.classList.remove("is-keyboard-open");
-        }
+      } else if (sawViewportShrink && shrink < SHRINK_CLOSE_PX) {
+        sawViewportShrink = false;
+        applyKeyboardState(false, curH);
       }
     };
 
@@ -918,8 +960,10 @@
   }
 
   function closeAllMd3Menus(keepResMenu = false, restoreFocusRecord = null) {
+    let closedAny = false;
     for (const rec of md3SelectRecords) {
       if (!rec.menuEl.hidden) {
+        closedAny = true;
         rec.menuEl.hidden = true;
         rec.trigger.setAttribute("aria-expanded", "false");
         if (restoreFocusRecord === rec) {
@@ -928,8 +972,11 @@
       }
     }
     if (!keepResMenu && UI.sim && typeof UI.sim.closeResMenu === "function") {
-      UI.sim.closeResMenu();
+      if (UI.sim.closeResMenu()) {
+        closedAny = true;
+      }
     }
+    return closedAny;
   }
 
   function syncOneMd3Select(rec) {
@@ -1082,6 +1129,7 @@
           }
         } else if (e.key === "Escape" && !menuEl.hidden) {
           e.preventDefault();
+          e.stopPropagation();
           closeAllMd3Menus(false, rec);
         }
       });
@@ -1106,6 +1154,7 @@
         const idx = opts.indexOf(document.activeElement);
         if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
           closeAllMd3Menus(false, rec);
         } else if (e.key === "Tab") {
           closeAllMd3Menus(false);
@@ -1628,6 +1677,7 @@
     closeAllMd3Menus,
     pushOverlay,
     popOverlay,
+    closeTopOverlay,
     hasOpenOverlay,
     syncDirtyHistoryGuard,
     bindKeyboardAvoidance,
