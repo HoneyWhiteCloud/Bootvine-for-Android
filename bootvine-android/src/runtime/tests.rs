@@ -403,9 +403,15 @@ fn build_synth_options_allows_clearing_ignored_failures() {
     use super::build_synth_options;
 
     let default_opts = build_synth_options(&FullAndroidConfig::default());
-    assert!(default_opts.ignored_failures.contains("wifisar"));
-    assert!(default_opts.ignored_failures.contains("catSuspendMode"));
-    assert!(default_opts.ignored_failures.contains("dump_mem_info"));
+    assert!(default_opts.ignored_failures.is_empty());
+
+    let explicit_cfg = FullAndroidConfig::parse_toml_str(
+        "[android]\nignored-failures = [\"wifisar\", \"catSuspendMode\"]\n",
+    );
+    let explicit_opts = build_synth_options(&explicit_cfg);
+    assert!(explicit_opts.ignored_failures.contains("wifisar"));
+    assert!(explicit_opts.ignored_failures.contains("catSuspendMode"));
+    assert_eq!(explicit_opts.ignored_failures.len(), 2);
 
     let cleared_cfg = FullAndroidConfig::parse_toml_str("[android]\nignored-failures = []\n");
     let cleared_opts = build_synth_options(&cleared_cfg);
@@ -1069,4 +1075,189 @@ fn incremental_probe_poll_waits_for_split_lines_and_accepts_stable_unterminated_
     assert_eq!(stable.len(), 1);
 
     let _ = fs::remove_dir_all(&base);
+}
+
+mod auto_column_layout {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        android_config::{ColumnLayout, FullAndroidConfig},
+        android_vocabulary::android_vocabulary,
+        boot_events::{AndroidEvent, ProbeSource, VendorMilestone},
+        synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::{
+        BootState, Phase,
+        boot_origin::{BootOrigin, OriginDetail},
+    };
+
+    fn render_auto_layout_text(state: &BootState, now: Duration, dims: (u16, u16)) -> String {
+        let cfg = FullAndroidConfig::default();
+        assert_eq!(cfg.display.column_layout, ColumnLayout::Auto);
+        let colors = cfg.resolved_colors();
+        let glyphs = super::super::glyphs_for(cfg.display.style, true);
+        let origin = BootOrigin {
+            host: "OnePlus 13 (CPH2653)".to_owned(),
+            system: OriginDetail::Known("ColorOS 16".to_owned()),
+            generation: OriginDetail::Unknown,
+            kernel: "Linux 6.6.144-android15".to_owned(),
+        };
+        let buf =
+            super::super::render_frame_buffer(state, &origin, &cfg, colors, &glyphs, now, dims);
+        (0..buf.area.height)
+            .map(|row| {
+                (0..buf.area.width)
+                    .map(|col| buf[(col, row)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn switches_at_92_cols_in_stage_one() {
+        let vocabulary = android_vocabulary();
+        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut synth = AndroidBootSynthesizer::new();
+        for change in synth.opening_changes() {
+            state.apply(change);
+        }
+        for ev in [
+            AndroidEvent::ModuleDiscovered {
+                id: "droidspaces".to_owned(),
+                name: "Droidspaces".to_owned(),
+            },
+            AndroidEvent::NativeServiceStarting {
+                at: Duration::from_millis(1_000),
+                name: "servicemanager".to_owned(),
+            },
+            AndroidEvent::NativeServiceStarting {
+                at: Duration::from_millis(1_200),
+                name: "surfaceflinger".to_owned(),
+            },
+            AndroidEvent::VendorProbe {
+                at: Duration::from_millis(1_500),
+                milestone: VendorMilestone::MountAllStart,
+                source: ProbeSource::EventLog,
+            },
+            AndroidEvent::VendorProbe {
+                at: Duration::from_millis(1_700),
+                milestone: VendorMilestone::FsCheckStart,
+                source: ProbeSource::EventLog,
+            },
+            AndroidEvent::KsudExec {
+                at: Duration::from_millis(2_000),
+                pid: 1751,
+            },
+        ] {
+            for change in synth.ingest(ev) {
+                state.apply(change);
+            }
+        }
+
+        let now = Duration::from_millis(2_400);
+        for compact_width in [85_u16, 91_u16] {
+            let compact = render_auto_layout_text(&state, now, (compact_width, 36));
+            assert!(
+                !compact.contains("Kind") && !compact.contains("Description"),
+                "ColumnLayout::Auto at cols={compact_width} must stay compact 2-column:\n{compact}"
+            );
+        }
+
+        let multi = render_auto_layout_text(&state, now, (92, 36));
+        for expected in [
+            "Kind",
+            "Description",
+            "Scope",
+            "Slice",
+            "Socket",
+            "Mount",
+            "Filesystem integrity check",
+            "KernelSU stage hook runner",
+            "Enabled Root module script",
+            "Android Binder IPC",
+            "SurfaceFlinger display",
+        ] {
+            assert!(
+                multi.contains(expected),
+                "missing {expected:?} in:\n{multi}"
+            );
+        }
+    }
+
+    #[test]
+    fn switches_at_92_cols_in_full_and_basic_stage_two() {
+        let vocabulary = android_vocabulary();
+        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut synth = AndroidBootSynthesizer::new();
+        for change in synth.opening_changes() {
+            state.apply(change);
+        }
+        for ev in [
+            AndroidEvent::VendorProbe {
+                at: Duration::from_secs(9),
+                milestone: VendorMilestone::SystemServerStart,
+                source: ProbeSource::EventLog,
+            },
+            AndroidEvent::SystemTimingBegin {
+                at: Duration::from_millis(9_300),
+                tag: "StartPackageManagerService".to_owned(),
+                tid: 3744,
+            },
+            AndroidEvent::SystemServiceStarting {
+                at: Duration::from_millis(9_400),
+                class_name: "com.android.server.am.ActivityManagerService$Lifecycle".to_owned(),
+                tid: 3800,
+            },
+            AndroidEvent::VendorProbe {
+                at: Duration::from_millis(9_500),
+                milestone: VendorMilestone::PmsSystemScanStart,
+                source: ProbeSource::EventLog,
+            },
+        ] {
+            for change in synth.ingest(ev) {
+                state.apply(change);
+            }
+        }
+
+        let stage2_now = Duration::from_secs(10);
+        for compact_width in [85_u16, 91_u16] {
+            let compact = render_auto_layout_text(&state, stage2_now, (compact_width, 36));
+            assert!(!compact.contains("Kind") && !compact.contains("Description"));
+        }
+        let stage2_multi = render_auto_layout_text(&state, stage2_now, (92, 36));
+        for expected in [
+            "Kind",
+            "Description",
+            "Scope",
+            "SystemServer timed startup",
+            "Android system service",
+            "System & user package",
+        ] {
+            assert!(
+                stage2_multi.contains(expected),
+                "missing {expected:?} in:\n{stage2_multi}"
+            );
+        }
+
+        let mut basic_state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut basic_synth = AndroidBootSynthesizer::new();
+        for change in basic_synth.opening_changes() {
+            basic_state.apply(change);
+        }
+        for change in basic_synth.advance_basic_stage_two(Duration::from_secs(8)) {
+            basic_state.apply(change);
+        }
+        for compact_width in [85_u16, 91_u16] {
+            let compact = render_auto_layout_text(&basic_state, stage2_now, (compact_width, 16));
+            assert!(!compact.contains("Kind") && !compact.contains("Description"));
+        }
+        let basic_multi = render_auto_layout_text(&basic_state, stage2_now, (92, 16));
+        for expected in ["Kind", "Description", "Android framework &"] {
+            assert!(
+                basic_multi.contains(expected),
+                "missing {expected:?} in:\n{basic_multi}"
+            );
+        }
+    }
 }

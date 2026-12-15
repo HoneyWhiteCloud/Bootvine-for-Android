@@ -60,7 +60,7 @@ hide-kernel-suffix = true            # 隱藏核心版本號冗長的建置雜�
 custom-host = ""                     # 自訂頂欄裝置名稱（留空則自動讀取機型）
 custom-system = ""                   # 自訂頂欄系統韌體名稱（留空則自動讀取 ROM）
 extra-daemons = []                   # 額外納入 Stage 1 監控的原生 init 服務名稱
-ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
+ignored-failures = []                # 於異常面板中忽略的非零結束服務名稱清單
 
 [display]
 theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"

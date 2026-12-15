@@ -7,7 +7,8 @@ use bootvine_screen::boot_model::{
 
 use super::{
     AndroidBootSynthesizer, ExactSpan, MAX_TID_STEP_STACK, NodeMeta, OpenStepKind, OpenTimingStep,
-    SYSTEM_SERVER_RESTART_MIN_GAP, SynthStage, UMBRELLA_TIMING_TAGS,
+    SYSTEM_SERVER_RESTART_MIN_GAP, SynthStage, UMBRELLA_TIMING_TAGS, UnitAnnotation,
+    failure_description,
 };
 use crate::{
     android_vocabulary::{
@@ -149,7 +150,7 @@ impl AndroidBootSynthesizer {
         changes.extend(self.start_child_unit(
             &fail_unit,
             &fail_label,
-            UnitKind::Service,
+            UnitAnnotation::service(failure_description(&fail_unit, &fail_label, &reason)),
             parent,
             started_at,
             NodeMeta::new(source, log_line.clone()),
@@ -228,7 +229,7 @@ impl AndroidBootSynthesizer {
                 name: "surfaceflinger.service".to_owned(),
                 short_name: "surfaceflinger".to_owned(),
                 kind: UnitKind::Service,
-                description: UnitDescription::Missing,
+                description: UnitDescription::Text("SurfaceFlinger display compositor".to_owned()),
                 after: Vec::new(),
                 before: Vec::new(),
                 timeouts: UnitTimeouts::default(),
@@ -466,7 +467,7 @@ impl AndroidBootSynthesizer {
         changes.extend(self.start_child_unit(
             &unit,
             &label,
-            UnitKind::Service,
+            UnitAnnotation::service("Android system service lifecycle"),
             parent,
             at,
             NodeMeta::new(
@@ -508,7 +509,7 @@ impl AndroidBootSynthesizer {
         changes.extend(self.start_child_unit(
             &unit,
             &label,
-            UnitKind::Service,
+            UnitAnnotation::scope("SystemServer timed startup step"),
             parent,
             at,
             NodeMeta::new(
@@ -594,9 +595,10 @@ impl AndroidBootSynthesizer {
             let started_at = at.saturating_sub(took);
             let label = clean_android_service_label(tag);
             let parent = target_for_boot_phase(self.current_boot_phase.max(100));
-            changes.extend(self.record_instant_service(
+            changes.extend(self.record_instant_unit(
                 &unit,
                 &label,
+                UnitAnnotation::scope("SystemServer timed startup step"),
                 parent,
                 started_at,
                 at,
@@ -649,7 +651,7 @@ impl AndroidBootSynthesizer {
         changes.extend(self.start_child_unit(
             &unit,
             &label,
-            UnitKind::Service,
+            UnitAnnotation::service(failure_description(&unit, &label, reason)),
             parent,
             started_at,
             NodeMeta::new(TimeSource::Logcat, log_line.to_owned()),

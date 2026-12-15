@@ -60,7 +60,7 @@ hide-kernel-suffix = true            # Strip verbose build-hash suffixes from th
 custom-host = ""                     # Custom top-bar device name (empty = auto-detect device model)
 custom-system = ""                   # Custom top-bar OS/ROM label (empty = auto-detect ROM version)
 extra-daemons = []                   # Additional native init daemon names to track in Stage 1
-ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
+ignored-failures = []                # Non-zero exit service names to ignore in the Failure panel
 
 [display]
 theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"

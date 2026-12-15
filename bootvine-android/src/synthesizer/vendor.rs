@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use bootvine_screen::boot_model::{BootChange, JobResult, UnitKind};
+use bootvine_screen::boot_model::{BootChange, JobResult};
 
-use super::{AndroidBootSynthesizer, NodeMeta, SynthStage};
+use super::{AndroidBootSynthesizer, NodeMeta, SynthStage, UnitAnnotation};
 use crate::{
     android_vocabulary::{
         EARLY_MOUNT_TARGET, NATIVE_CORE_TARGET, PHASE_100_TARGET, PHASE_550_TARGET,
@@ -70,7 +70,7 @@ impl AndroidBootSynthesizer {
             VendorMilestone::MountAllStart => Some(self.start_child_unit(
                 "fstab-mountall.mount",
                 "Mount Partitions (fstab)",
-                UnitKind::Mount,
+                UnitAnnotation::mount(),
                 EARLY_MOUNT_TARGET,
                 at,
                 NodeMeta::new(source, format!("{src_tag}: mount_all start -> end")),
@@ -85,7 +85,7 @@ impl AndroidBootSynthesizer {
                 Some(self.start_child_unit(
                     "vold-checkfs.service",
                     "Filesystem Check (vold)",
-                    UnitKind::Service,
+                    UnitAnnotation::scope("Filesystem integrity check"),
                     parent,
                     at,
                     NodeMeta::new(source, format!("{src_tag}: fsck start -> end")),
@@ -97,7 +97,7 @@ impl AndroidBootSynthesizer {
                 changes.extend(self.start_child_unit(
                     "restorecon-data.service",
                     "SELinux restorecon /data",
-                    UnitKind::Service,
+                    UnitAnnotation::scope("SELinux /data context relabel"),
                     POST_FS_DATA_TARGET,
                     at,
                     NodeMeta::new(source, format!("{src_tag}: restorecon start -> end")),
@@ -119,7 +119,7 @@ impl AndroidBootSynthesizer {
                 changes.extend(self.start_child_unit(
                     "zygote-preload.service",
                     "Zygote Class Preload",
-                    UnitKind::Service,
+                    UnitAnnotation::scope("Boot classpath & resource preload"),
                     NATIVE_CORE_TARGET,
                     at,
                     NodeMeta::new(source, format!("{src_tag}: zygote preload start -> end")),
@@ -132,7 +132,7 @@ impl AndroidBootSynthesizer {
             VendorMilestone::ZygoteGcInitStart => Some(self.start_child_unit(
                 "zygote-gc.service",
                 "ART Zygote GC Init",
-                UnitKind::Service,
+                UnitAnnotation::scope("ART runtime heap & GC setup"),
                 NATIVE_CORE_TARGET,
                 at,
                 NodeMeta::new(source, format!("{src_tag}: zygote gc start -> end")),
@@ -174,7 +174,7 @@ impl AndroidBootSynthesizer {
                     changes.extend(self.start_child_unit(
                         &timing_pms,
                         "PackageManagerService",
-                        UnitKind::Service,
+                        UnitAnnotation::scope("SystemServer timed startup step"),
                         PHASE_100_TARGET,
                         at,
                         NodeMeta::new(source, format!("{src_tag}: pms start probe")),
@@ -189,7 +189,7 @@ impl AndroidBootSynthesizer {
                 changes.extend(self.start_child_unit(
                     &scan_unit,
                     "APK & APEX Package Scan",
-                    UnitKind::Service,
+                    UnitAnnotation::scope("System & user package scanner"),
                     &parent,
                     at,
                     NodeMeta::new(source, format!("{src_tag}: pms scan start -> end")),

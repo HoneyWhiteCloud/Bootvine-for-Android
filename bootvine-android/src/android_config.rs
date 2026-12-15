@@ -742,11 +742,7 @@ impl Default for AndroidRuntimeConfig {
             sources: SourceToggles::default(),
             origin: OriginOverrides::default(),
             extra_daemons: Vec::new(),
-            ignored_failures: vec![
-                "wifisar".to_owned(),
-                "catSuspendMode".to_owned(),
-                "dump_mem_info".to_owned(),
-            ],
+            ignored_failures: Vec::new(),
         }
     }
 }

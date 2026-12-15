@@ -1646,7 +1646,8 @@ public final class SurfaceHost {
 
             int effectiveCols = computeEffectiveColumns(logicalWidth, logicalHeight, opts.targetColumns);
             float targetCellWidth = (float) availWidth / (float) effectiveCols;
-            Paint regularPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            Paint regularPaint = new Paint(
+                    Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
             if (regularFace != null) {
                 regularPaint.setTypeface(regularFace);
             }
@@ -1661,7 +1662,7 @@ public final class SurfaceHost {
             float lineHeightRatio = (float) opts.lineHeightPercent / 100.0f;
             Paint.FontMetrics fm = regularPaint.getFontMetrics();
             float exactAdvance = regularPaint.measureText("M");
-            int cellW = Math.max(8, Math.round(exactAdvance));
+            int cellW = Math.max(8, Math.round(targetCellWidth));
             int cellH = Math.max(14, Math.round((fm.descent - fm.ascent) * lineHeightRatio));
 
             if (20 * cellH > availHeight || 44 * cellW > logicalWidth) {
@@ -1671,21 +1672,16 @@ public final class SurfaceHost {
                 float scaleW = (44 * cellW > logicalWidth)
                         ? ((float) logicalWidth / (float) (44 * cellW))
                         : 1.0f;
-                textSize = Math.max(1.0f, textSize * Math.min(scaleH, scaleW));
+                float minScale = Math.min(scaleH, scaleW);
+                textSize = Math.max(1.0f, textSize * minScale);
                 regularPaint.setTextScaleX(1.0f);
                 regularPaint.setTextSize(textSize);
                 fm = regularPaint.getFontMetrics();
                 exactAdvance = regularPaint.measureText("M");
-                cellW = Math.max(1, (int) Math.floor(exactAdvance));
-                cellH = Math.max(1, (int) Math.floor((fm.descent - fm.ascent) * lineHeightRatio));
                 int maxCellW = Math.max(1, logicalWidth / 44);
                 int maxCellH = Math.max(1, availHeight / 20);
-                if (cellW > maxCellW) {
-                    cellW = maxCellW;
-                }
-                if (cellH > maxCellH) {
-                    cellH = maxCellH;
-                }
+                cellW = Math.min(maxCellW, Math.max(1, (int) Math.floor(targetCellWidth * minScale)));
+                cellH = Math.min(maxCellH, Math.max(1, (int) Math.floor((fm.descent - fm.ascent) * lineHeightRatio)));
             }
             if (exactAdvance > 0.1f && Math.abs(exactAdvance - cellW) > 0.02f) {
                 regularPaint.setTextScaleX((float) cellW / exactAdvance);

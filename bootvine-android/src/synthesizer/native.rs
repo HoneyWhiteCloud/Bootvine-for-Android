@@ -1,10 +1,13 @@
 use std::time::Duration;
 
 use bootvine_screen::boot_model::{
-    ActiveState, Activity, BootChange, FailureCause, JobKind, JobResult, TransitionTime, UnitKind,
+    ActiveState, Activity, BootChange, FailureCause, JobKind, JobResult, TransitionTime,
 };
 
-use super::{AndroidBootSynthesizer, ExactSpan, NativeExitFailure, NodeMeta, SynthStage};
+use super::{
+    AndroidBootSynthesizer, ExactSpan, NativeExitFailure, NodeMeta, SynthStage, UnitAnnotation,
+    failure_description,
+};
 use crate::{
     android_vocabulary::{
         EARLY_MOUNT_TARGET, KSU_MODULES_TARGET, NATIVE_CORE_TARGET, POST_FS_DATA_TARGET,
@@ -41,6 +44,40 @@ impl AndroidBootSynthesizer {
         }
     }
 
+    fn native_daemon_annotation(name: &str) -> UnitAnnotation<'static> {
+        match name {
+            "servicemanager" | "hwservicemanager" | "vndservicemanager" => {
+                UnitAnnotation::socket("Android Binder IPC context manager")
+            }
+            "ueventd" => UnitAnnotation::service("Kernel uevent & /dev device nodes"),
+            "apexd-bootstrap" | "apexd" => {
+                UnitAnnotation::service("APEX package activation daemon")
+            }
+            "vendor.modprobe" => UnitAnnotation::service("Vendor kernel module loader"),
+            "vold" => UnitAnnotation::service("Storage & encryption manager"),
+            "keystore2" | "vendor.qseecomd" => {
+                UnitAnnotation::service("Hardware keystore & TEE daemon")
+            }
+            "artd" | "odsign" => UnitAnnotation::service("ART boot image verification"),
+            "surfaceflinger" => UnitAnnotation::service("SurfaceFlinger display compositor"),
+            "zygote" | "zygote64" | "zygote32" | "zygote_secondary" => {
+                UnitAnnotation::service("Android runtime app zygote")
+            }
+            "ged_srv" => UnitAnnotation::service("Hardware display composer HAL"),
+            "bootanim" => UnitAnnotation::service("Android boot animation service"),
+            other if other.contains("modprobe") => {
+                UnitAnnotation::service("Vendor kernel module loader")
+            }
+            other if other.contains("keymint") || other.contains("qseecomd") => {
+                UnitAnnotation::service("Hardware keystore & TEE daemon")
+            }
+            other if other.contains("composer") || other.contains(".pq") => {
+                UnitAnnotation::service("Hardware display composer HAL")
+            }
+            _ => UnitAnnotation::service("Android native init daemon"),
+        }
+    }
+
     pub(super) fn handle_native_starting(&mut self, name: &str, at: Duration) -> Vec<BootChange> {
         if self.stage != SynthStage::StageOneInit || !self.is_notable_daemon(name) {
             return Vec::new();
@@ -52,7 +89,7 @@ impl AndroidBootSynthesizer {
         self.start_child_unit(
             &unit,
             name,
-            UnitKind::Service,
+            Self::native_daemon_annotation(name),
             Self::native_parent_target(name),
             at,
             NodeMeta::new(TimeSource::Kmsg, format!("kmsg: init starting '{name}'")),
@@ -146,7 +183,7 @@ impl AndroidBootSynthesizer {
         let mut changes = self.start_child_unit(
             &unit,
             name,
-            UnitKind::Service,
+            Self::native_daemon_annotation(name),
             Self::native_parent_target(name),
             at,
             NodeMeta::new(
@@ -277,9 +314,10 @@ impl AndroidBootSynthesizer {
                 reason = "a service duration longer than monotonic uptime clamps to boot origin"
             )]
             let started_at = at.saturating_sub(duration);
-            return self.record_instant_service(
+            return self.record_instant_unit(
                 &unit,
                 name,
+                Self::native_daemon_annotation(name),
                 Self::native_parent_target(name),
                 started_at,
                 at,
@@ -461,7 +499,7 @@ impl AndroidBootSynthesizer {
         let mut changes = self.start_child_unit(
             &unit,
             name,
-            UnitKind::Service,
+            UnitAnnotation::service(failure_description(&unit, name, &reason)),
             parent,
             started_at,
             NodeMeta::new(TimeSource::Kmsg, log_line.clone()),
@@ -494,7 +532,7 @@ impl AndroidBootSynthesizer {
                 changes.extend(self.start_child_unit(
                     "ksud-post-fs-data.service",
                     "ksud post-fs-data",
-                    UnitKind::Service,
+                    UnitAnnotation::slice("KernelSU stage hook runner"),
                     KSU_MODULES_TARGET,
                     at,
                     NodeMeta::new(
@@ -510,7 +548,7 @@ impl AndroidBootSynthesizer {
                         changes.extend(self.start_child_unit(
                             &mod_unit,
                             &mod_label,
-                            UnitKind::Service,
+                            UnitAnnotation::slice("Enabled Root module script"),
                             "ksud-post-fs-data.service",
                             at,
                             NodeMeta::root_module(
@@ -545,9 +583,10 @@ impl AndroidBootSynthesizer {
                     Some("kmsg: ksud exec #1 -> #2 post-fs-data stage"),
                 ));
                 let done_at = at.checked_add(Duration::from_millis(80)).unwrap_or(at);
-                changes.extend(self.record_instant_service(
+                changes.extend(self.record_instant_unit(
                     "ksud-services.service",
                     "ksud late-start services",
+                    UnitAnnotation::slice("KernelSU stage hook runner"),
                     KSU_MODULES_TARGET,
                     at,
                     done_at,
@@ -579,9 +618,10 @@ impl AndroidBootSynthesizer {
         let finished_at = started_at
             .checked_add(Duration::from_millis(320))
             .unwrap_or(started_at);
-        self.record_instant_service(
+        self.record_instant_unit(
             &unit,
             service,
+            Self::native_daemon_annotation(service),
             Self::native_parent_target(service),
             started_at,
             finished_at,

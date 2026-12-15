@@ -77,10 +77,7 @@ impl Default for SynthesizerOptions {
         Self {
             show_root_modules: true,
             extra_daemons: HashSet::new(),
-            ignored_failures: ["wifisar", "catSuspendMode", "dump_mem_info"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            ignored_failures: HashSet::new(),
         }
     }
 }
@@ -114,6 +111,58 @@ impl NodeMeta {
             is_root_module: true,
             evidence: evidence.into(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UnitAnnotation<'a> {
+    kind: UnitKind,
+    description: &'a str,
+}
+
+impl<'a> UnitAnnotation<'a> {
+    const fn service(description: &'a str) -> Self {
+        Self {
+            kind: UnitKind::Service,
+            description,
+        }
+    }
+
+    const fn scope(description: &'a str) -> Self {
+        Self {
+            kind: UnitKind::Scope,
+            description,
+        }
+    }
+
+    const fn slice(description: &'a str) -> Self {
+        Self {
+            kind: UnitKind::Slice,
+            description,
+        }
+    }
+
+    const fn socket(description: &'a str) -> Self {
+        Self {
+            kind: UnitKind::Socket,
+            description,
+        }
+    }
+
+    const fn mount() -> Self {
+        Self {
+            kind: UnitKind::Mount,
+            description: "",
+        }
+    }
+}
+
+fn failure_description<'a>(unit: &str, short_label: &str, reason: &'a str) -> &'a str {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() || trimmed == unit || trimmed.eq_ignore_ascii_case(short_label) {
+        "Android service failure"
+    } else {
+        trimmed
     }
 }
 
@@ -293,9 +342,10 @@ impl AndroidBootSynthesizer {
                 if self.stage != SynthStage::StageOneInit {
                     return Vec::new();
                 }
-                self.record_instant_service(
+                self.record_instant_unit(
                     "kernelsu-init.service",
                     &format!("KernelSU ({version})"),
+                    UnitAnnotation::scope("KernelSU kernel driver init"),
                     EARLY_MOUNT_TARGET,
                     Duration::ZERO,
                     at,
@@ -313,9 +363,10 @@ impl AndroidBootSynthesizer {
                 let unit = format!("init-{stage}-stage.service");
                 let label = format!("init {stage} stage");
                 let src_tag = source.as_str();
-                self.record_instant_service(
+                self.record_instant_unit(
                     &unit,
                     &label,
+                    UnitAnnotation::scope("Android init early boot stage"),
                     EARLY_MOUNT_TARGET,
                     at,
                     at,
@@ -381,7 +432,7 @@ impl AndroidBootSynthesizer {
         changes.extend(self.start_child_unit(
             "basic-framework-services.service",
             "Android Framework & Launcher",
-            UnitKind::Service,
+            UnitAnnotation::service("Android framework & launcher phase"),
             PHASE_600_TARGET,
             at,
             NodeMeta::new(
@@ -472,7 +523,7 @@ impl AndroidBootSynthesizer {
         &mut self,
         unit: &str,
         short_label: &str,
-        kind: UnitKind,
+        annotation: UnitAnnotation<'_>,
         parent_waiter: &str,
         at: Duration,
         meta: NodeMeta,
@@ -494,15 +545,21 @@ impl AndroidBootSynthesizer {
                 },
             }];
         }
+        let description = if annotation.kind == UnitKind::Mount {
+            UnitDescription::Text(short_label.to_owned())
+        } else {
+            let trimmed = annotation.description.trim();
+            if trimmed.is_empty() || trimmed == unit || trimmed.eq_ignore_ascii_case(short_label) {
+                UnitDescription::Text("Android boot unit".to_owned())
+            } else {
+                UnitDescription::Text(trimmed.to_owned())
+            }
+        };
         let facts = UnitFacts {
             name: unit.to_owned(),
             short_name: short_label.to_owned(),
-            kind,
-            description: if kind == UnitKind::Mount {
-                UnitDescription::Text(short_label.to_owned())
-            } else {
-                UnitDescription::Missing
-            },
+            kind: annotation.kind,
+            description,
             after: Vec::new(),
             before: Vec::new(),
             timeouts: UnitTimeouts::default(),
@@ -602,24 +659,19 @@ impl AndroidBootSynthesizer {
         clippy::too_many_arguments,
         reason = "records both start and completion telemetry for a bounded span"
     )]
-    fn record_instant_service(
+    fn record_instant_unit(
         &mut self,
         unit: &str,
         short_label: &str,
+        annotation: UnitAnnotation<'_>,
         parent: &str,
         started_at: Duration,
         finished_at: Duration,
         meta: NodeMeta,
         confidence: TimeConfidence,
     ) -> Vec<BootChange> {
-        let mut changes = self.start_child_unit(
-            unit,
-            short_label,
-            UnitKind::Service,
-            parent,
-            started_at,
-            meta,
-        );
+        let mut changes =
+            self.start_child_unit(unit, short_label, annotation, parent, started_at, meta);
         changes.extend(self.complete_unit_with(
             unit,
             JobResult::Done,
@@ -648,7 +700,7 @@ impl AndroidBootSynthesizer {
         let mut changes = self.start_child_unit(
             "root-modules-post-fs.service",
             "Root post-fs-data scripts",
-            UnitKind::Service,
+            UnitAnnotation::slice("Root module post-fs-data batch"),
             KSU_MODULES_TARGET,
             start_at,
             NodeMeta::new(
@@ -659,9 +711,10 @@ impl AndroidBootSynthesizer {
         for idx in 0..self.discovered_modules.len() {
             let mod_unit = format!("ksu-mod-{}.service", self.discovered_modules[idx].0);
             let mod_label = format!("mod:{}", self.discovered_modules[idx].1);
-            changes.extend(self.record_instant_service(
+            changes.extend(self.record_instant_unit(
                 &mod_unit,
                 &mod_label,
+                UnitAnnotation::slice("Enabled Root module script"),
                 "root-modules-post-fs.service",
                 start_at,
                 done_at,

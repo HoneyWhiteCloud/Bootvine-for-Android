@@ -19,7 +19,7 @@ hide-kernel-suffix = true
 custom-host = ""
 custom-system = ""
 extra-daemons = []
-ignored-failures = ["wifisar", "catSuspendMode", "dump_mem_info"]
+ignored-failures = []
 
 [display]
 theme = "tokyo-night"

@@ -1,5 +1,5 @@
 use bootvine_screen::boot_model::{
-    BootProgress, BootState, Phase, Root,
+    BootProgress, BootState, Phase, Root, TreeRow,
     boot_origin::{BootOrigin, OriginDetail},
     flatten_forest,
 };
@@ -871,7 +871,7 @@ fn interleaved_timing_and_ssm_closes_underlying_timing_and_enforces_tid_stack_ca
         let _ = synth.start_child_unit(
             &unit,
             &unit,
-            UnitKind::Service,
+            UnitAnnotation::scope("SystemServer timed startup step"),
             PHASE_200_TARGET,
             Duration::from_millis(14_100 + u64::try_from(i).expect("small index")),
             NodeMeta::new(TimeSource::Logcat, "test unfinished step"),
@@ -1241,5 +1241,264 @@ fn build_report_clamped_stage_one_falls_back_to_stage_one_milestones_when_no_nod
             .milestones
             .iter()
             .all(|ms| ms.at_ms <= report.total_ms)
+    );
+}
+
+fn find_tree_row<'a>(rows: &'a [TreeRow], label: &str) -> &'a TreeRow {
+    rows.iter()
+        .find(|row| row.label == label)
+        .unwrap_or_else(|| panic!("expected row {label:?} in tree"))
+}
+
+fn assert_row_annotation(
+    rows: &[TreeRow],
+    label: &str,
+    expected_kind: UnitKind,
+    expected_desc: &str,
+) {
+    let row = find_tree_row(rows, label);
+    assert_eq!(row.kind, expected_kind, "kind mismatch for {label}");
+    assert_eq!(
+        row.description,
+        UnitDescription::Text(expected_desc.to_owned()),
+        "description mismatch for {label}"
+    );
+}
+
+fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootState) {
+    let ms = Duration::from_millis;
+    for ev in [
+        AndroidEvent::ModuleDiscovered {
+            id: "droidspaces".to_owned(),
+            name: "Droidspaces".to_owned(),
+        },
+        AndroidEvent::KernelSuReady {
+            at: ms(350),
+            version: "35285".to_owned(),
+        },
+        AndroidEvent::InitStage {
+            at: ms(410),
+            stage: "first".to_owned(),
+            source: TimeSource::Kmsg,
+        },
+        AndroidEvent::NativeServiceStarting {
+            at: ms(900),
+            name: "ueventd".to_owned(),
+        },
+        AndroidEvent::NativeServiceStarting {
+            at: ms(1_200),
+            name: "servicemanager".to_owned(),
+        },
+        AndroidEvent::NativeServiceStarting {
+            at: ms(1_500),
+            name: "surfaceflinger".to_owned(),
+        },
+        AndroidEvent::KsudExec {
+            at: ms(3_200),
+            pid: 1751,
+        },
+    ] {
+        for change in synth.ingest(ev) {
+            state.apply(change);
+        }
+    }
+    for (at_ms, milestone) in [
+        (2_000, VendorMilestone::MountAllStart),
+        (2_200, VendorMilestone::FsCheckStart),
+        (2_800, VendorMilestone::RestoreconDataStart),
+        (4_000, VendorMilestone::ZygotePreloadStart),
+        (4_300, VendorMilestone::ZygoteGcInitStart),
+    ] {
+        for change in synth.ingest(AndroidEvent::VendorProbe {
+            at: ms(at_ms),
+            milestone,
+            source: ProbeSource::EventLog,
+        }) {
+            state.apply(change);
+        }
+    }
+}
+
+#[test]
+fn stage_one_synthesized_units_carry_semantic_kinds_and_descriptions() {
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    seed_annotated_stage_one(&mut synth, &mut state);
+
+    let rows = flatten_forest(state.waiting_forest(Duration::ZERO));
+    assert!(rows.iter().all(|row| !matches!(
+        row.kind,
+        UnitKind::Device | UnitKind::Swap | UnitKind::Automount
+    )));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.kind == UnitKind::Mount)
+            .count(),
+        1
+    );
+    assert_eq!(
+        find_tree_row(&rows, "Mount Partitions (fstab)").kind,
+        UnitKind::Mount
+    );
+
+    assert_row_annotation(
+        &rows,
+        "KernelSU (35285)",
+        UnitKind::Scope,
+        "KernelSU kernel driver init",
+    );
+    assert_row_annotation(
+        &rows,
+        "init first stage",
+        UnitKind::Scope,
+        "Android init early boot stage",
+    );
+    assert_row_annotation(
+        &rows,
+        "servicemanager",
+        UnitKind::Socket,
+        "Android Binder IPC context manager",
+    );
+    assert_row_annotation(
+        &rows,
+        "ueventd",
+        UnitKind::Service,
+        "Kernel uevent & /dev device nodes",
+    );
+    assert_row_annotation(
+        &rows,
+        "surfaceflinger",
+        UnitKind::Service,
+        "SurfaceFlinger display compositor",
+    );
+    assert_row_annotation(
+        &rows,
+        "Filesystem Check (vold)",
+        UnitKind::Scope,
+        "Filesystem integrity check",
+    );
+    assert_row_annotation(
+        &rows,
+        "SELinux restorecon /data",
+        UnitKind::Scope,
+        "SELinux /data context relabel",
+    );
+    assert_row_annotation(
+        &rows,
+        "ksud post-fs-data",
+        UnitKind::Slice,
+        "KernelSU stage hook runner",
+    );
+    assert_row_annotation(
+        &rows,
+        "mod:Droidspaces",
+        UnitKind::Slice,
+        "Enabled Root module script",
+    );
+    assert_row_annotation(
+        &rows,
+        "Zygote Class Preload",
+        UnitKind::Scope,
+        "Boot classpath & resource preload",
+    );
+    assert_row_annotation(
+        &rows,
+        "ART Zygote GC Init",
+        UnitKind::Scope,
+        "ART runtime heap & GC setup",
+    );
+}
+
+#[test]
+fn stage_two_and_basic_units_carry_semantic_kinds_and_descriptions() {
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    for ev in [
+        AndroidEvent::VendorProbe {
+            at: Duration::from_secs(9),
+            milestone: VendorMilestone::SystemServerStart,
+            source: ProbeSource::EventLog,
+        },
+        AndroidEvent::SystemTimingBegin {
+            at: Duration::from_millis(9_500),
+            tag: "StartPackageManagerService".to_owned(),
+            tid: 3744,
+        },
+        AndroidEvent::SystemServiceStarting {
+            at: Duration::from_millis(9_600),
+            class_name: "com.android.server.am.ActivityManagerService$Lifecycle".to_owned(),
+            tid: 3800,
+        },
+        AndroidEvent::VendorProbe {
+            at: Duration::from_millis(9_700),
+            milestone: VendorMilestone::PmsSystemScanStart,
+            source: ProbeSource::EventLog,
+        },
+        AndroidEvent::SystemFailure {
+            at: Duration::from_millis(9_800),
+            unit: "com.android.server.CrashService".to_owned(),
+            reason: "binder transaction failed".to_owned(),
+            log_line: "E SystemServer: CrashService failed".to_owned(),
+        },
+    ] {
+        for change in synth.ingest(ev) {
+            state.apply(change);
+        }
+    }
+
+    let rows = flatten_forest(state.waiting_forest(Duration::from_secs(9)));
+    for (label, expected_kind, expected_desc) in [
+        (
+            "PackageManagerService",
+            UnitKind::Scope,
+            "SystemServer timed startup step",
+        ),
+        (
+            "ActivityManagerService",
+            UnitKind::Service,
+            "Android system service lifecycle",
+        ),
+        (
+            "APK & APEX Package Scan",
+            UnitKind::Scope,
+            "System & user package scanner",
+        ),
+        (
+            "CrashService",
+            UnitKind::Service,
+            "binder transaction failed",
+        ),
+    ] {
+        let row = find_tree_row(&rows, label);
+        assert_eq!(row.kind, expected_kind, "kind mismatch for {label}");
+        assert_eq!(
+            row.description,
+            UnitDescription::Text(expected_desc.to_owned()),
+            "description mismatch for {label}"
+        );
+    }
+
+    let mut basic_state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut basic_synth = AndroidBootSynthesizer::new();
+    for change in basic_synth.opening_changes() {
+        basic_state.apply(change);
+    }
+    for change in basic_synth.advance_basic_stage_two(Duration::from_secs(8)) {
+        basic_state.apply(change);
+    }
+    let basic_rows = flatten_forest(basic_state.waiting_forest(Duration::from_secs(8)));
+    let basic_row = find_tree_row(&basic_rows, "Android Framework & Launcher");
+    assert_eq!(basic_row.kind, UnitKind::Service);
+    assert_eq!(
+        basic_row.description,
+        UnitDescription::Text("Android framework & launcher phase".to_owned())
     );
 }
