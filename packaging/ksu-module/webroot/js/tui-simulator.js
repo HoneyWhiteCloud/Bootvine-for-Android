@@ -2360,6 +2360,9 @@
     miniDockEl = dock;
 
     const isNarrow = window.innerWidth < 840;
+    if (!isNarrow && panelDisplay.scrollTop !== 0) {
+      panelDisplay.scrollTop = 0;
+    }
     const isDisplayActive =
       panelDisplay.classList.contains("active") && !panelDisplay.classList.contains("leaving");
 
@@ -2542,7 +2545,7 @@
     if (menu) menu.hidden = true;
     if (btn) {
       btn.setAttribute("aria-expanded", "false");
-      if (restoreFocus) btn.focus();
+      if (restoreFocus) btn.focus({ preventScroll: true });
     }
   }
 

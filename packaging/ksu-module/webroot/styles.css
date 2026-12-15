@@ -1955,6 +1955,7 @@ body.has-save-dock .tab-view {
 
 /* Authentic MD3 Switch (52x32 track, morphing thumb) */
 .md-switch-row {
+  position: relative;
   min-height: 58px;
   padding: 12px 0;
   border-top: 1px solid var(--md-sys-color-outline-variant);
@@ -1996,6 +1997,11 @@ body.has-save-dock .tab-view {
 
 .md-switch-row input[type="checkbox"] {
   position: absolute;
+  top: 0;
+  right: 0;
+  width: 52px;
+  height: 32px;
+  margin: 0;
   opacity: 0;
   pointer-events: none;
 }
@@ -2959,12 +2965,13 @@ body.has-save-dock .tab-view {
     align-items: stretch;
     gap: 16px;
     overflow: hidden;
+    overflow: clip;
     padding-bottom: 0;
   }
 
   #panel-display .md-sticky-pane,
   #panel-display .md-col-stack {
-    position: static;
+    position: relative;
     top: auto;
     min-height: 0;
     max-height: 100%;
@@ -2983,6 +2990,10 @@ body.has-save-dock .tab-view {
     align-self: start;
     max-height: calc(100% - 16px);
     margin-bottom: 16px;
+  }
+
+  #panel-display .md-sticky-pane > * {
+    flex-shrink: 0;
   }
 
   body.has-save-dock #panel-display .md-sticky-pane {

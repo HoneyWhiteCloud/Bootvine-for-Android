@@ -923,7 +923,7 @@
         rec.menuEl.hidden = true;
         rec.trigger.setAttribute("aria-expanded", "false");
         if (restoreFocusRecord === rec) {
-          rec.trigger.focus();
+          rec.trigger.focus({ preventScroll: true });
         }
       }
     }
@@ -1045,7 +1045,7 @@
           label.addEventListener("click", (e) => {
             e.preventDefault();
             if (!trigger.disabled) {
-              trigger.focus();
+              trigger.focus({ preventScroll: true });
               openMd3SelectMenu(rec);
             }
           });

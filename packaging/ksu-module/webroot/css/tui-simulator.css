@@ -8,6 +8,8 @@
 }
 
 .tui-sim-btn {
+  position: relative;
+  overflow: hidden;
   min-height: 40px;
   padding: 0 12px;
   border-radius: var(--shape-full);
@@ -26,8 +28,10 @@
   transition-duration: 140ms;
 }
 
-.tui-sim-btn:hover {
-  background-color: var(--md-sys-color-surface-container-high);
+@media (hover: hover) {
+  .tui-sim-btn:hover {
+    background-color: var(--md-sys-color-surface-container-high);
+  }
 }
 
 .tui-sim-btn:active {
@@ -161,6 +165,7 @@
 
 #simSceneSwitch,
 .tui-scene-switch {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -171,6 +176,7 @@
 
 #simSceneSwitch button,
 .tui-scene-switch button {
+  position: relative;
   min-height: 34px;
   padding: 4px 10px;
   border: none;
@@ -194,6 +200,11 @@
 #simSceneSwitch button:last-child,
 .tui-scene-switch button:last-child {
   border-right: none;
+}
+
+#simSceneSwitch button:active,
+.tui-scene-switch button:active {
+  transform: none;
 }
 
 #simSceneSwitch button.active,
@@ -404,6 +415,8 @@
 }
 
 #btnSimMiniToggle {
+  position: relative;
+  overflow: hidden;
   flex: 0 0 auto;
   min-height: 32px;
   padding: 0 12px;
