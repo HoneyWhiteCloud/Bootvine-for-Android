@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.3.2-rc.1
+
+### 架构升级与兼容性加固 / Architecture Modernization & Compatibility Hardening
+- **WebUI 工程化全面重构（`Vite` + `TypeScript` + `Preact` + `@preact/signals`）**：在根目录新建 `webui/` 前端工程，采用零外部 CDN 依赖的 `es2020` 离线打包替换 `packaging/ksu-module/webroot/` 下原有的 15 个手写原生 JS/CSS 脚本，通过细粒度 Signal 单向数据流彻底消除全量手写 DOM 同步，并将生产 `webroot/` 精简为 3 个编译资产文件与运行时 `build-info.js`。
+- **纯 TypeScript Canvas 比例模拟器引擎解耦**：将 `tui-simulator` 拆分为纯 TS 网格布局、模拟与真机快照场景构建、锁屏壁纸探测与 MIME 嗅探、Nerd Font 动态加载及高性能 Canvas 渲染流水线，由 `@preact/signals` `effect()` 驱动按帧节流重绘与边距高亮。
+- **离线 WebView 极限兼容性加固**：将生产包 `app.js` 改为经典自执行闭包格式（`format: "iife"`）并通过 `<script defer src="./app.js">` 加载，移除 `<script type="module">` 与 `crossorigin` 属性，避免在 `file://` 或非标 `shouldInterceptRequest` MIME 管理器下拒载白屏；在 `#app` 内补充三语 `<noscript>` 静态回退提示。
+- **编译期 Demo 剥离、三端溯源对齐与跨平台构建加固**：用 Vite `__ENABLE_BROWSER_DEMO__` + Rollup 摇树剔除（`STRIP_WEBUI_DEMO=1`）替代原 `scripts/strip-webui-demo.py`；将前后端 7 项核心必选清单常量（含 `webroot/app.js` 与 `webroot/index.html`）1:1 对齐至 Rust `build_provenance.rs` 与 TS `constants.ts` / `build-verify.ts`；适配 Windows + WSL2 (`/mnt/*`) 跨文件系统打包与严格 LF 校验，并同步更新三语 `ARCHITECTURE.md`、`BUILD.md` 与 `SECURITY.md`。
+- **WebUI Modernization, Offline IIFE Hardening & Provenance Alignment (EN)**: Replaced the 15 legacy Vanilla JS/CSS files under `packaging/ksu-module/webroot/` with a modular `webui/` workspace (`Vite` + `TypeScript` + `Preact` + `@preact/signals`) targeting `es2020` offline WebViews, emitting 3 static bundle assets plus runtime `build-info.js`. Decoupled the TUI simulator into pure TypeScript layout, scene, wallpaper-probe, Nerd Font, and Canvas rendering modules driven by Signal effects. Bundled `app.js` as a classic IIFE (`format: "iife"`) loaded via `<script defer src="./app.js">` (no `type="module"` or `crossorigin`) with a trilingual `<noscript>` fallback for `file://` and custom WebView asset interceptors. Replaced `scripts/strip-webui-demo.py` with `__ENABLE_BROWSER_DEMO__` compile-time Rollup tree-shaking (`STRIP_WEBUI_DEMO=1`), aligned all 7 `REQUIRED_MANIFEST_FILES` (`webroot/app.js` + `webroot/index.html`) 1:1 across Rust `build_provenance.rs` and TS `constants.ts`/`build-verify.ts`, hardened Windows/WSL2 cross-FS packaging and LF checks, and updated trilingual `ARCHITECTURE.md`, `BUILD.md`, and `SECURITY.md`.
+
+---
+
 ## v0.3.1
 
 ### 性能优化与问题修复 / Performance Optimizations & Bug Fixes
