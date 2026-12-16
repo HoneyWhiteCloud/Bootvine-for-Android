@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/bootvine-poster.svg" width="844" alt="Bootvine for Android — Android 结构化开机依赖树可视化" />
+</p>
+
 # Bootvine for Android
 
 [![CI](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml)
@@ -18,18 +22,18 @@
 
 | 冷启动双阶段依赖树画布 | MD3 莫奈 WebUI · 兼容性看板 | MD3 莫奈 WebUI · 画布与主题 |
 | :---: | :---: | :---: |
-| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine 冷启动双阶段依赖树画布" /><br/><sub>OLED 真黑顶层画布 · 动态折叠等待树 · 慢任务时间轴</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 莫奈 WebUI 兼容性检测看板" /><br/><sub>深色莫奈 · 三档运行规格评估 · 13 项系统与内核探针</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 莫奈 WebUI 主题与画布参数调优" /><br/><sub>真机等比画布模拟器 · `kmscon`/`console` 双风格 · 莫奈动态与 7 套预设</sub> |
+| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine 冷启动双阶段依赖树画布" /><br/><sub>OLED 真黑顶层画布 · 动态折叠等待树 · 慢任务时间轴</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 莫奈 WebUI 兼容性检测看板" /><br/><sub>深色莫奈 · 三档运行规格评估 · 13 项系统与内核探针</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 莫奈 WebUI 主题与画布参数调优" /><br/><sub>真机等比画布模拟器 · 开机快照回放 · 莫奈动态与 7 套预设</sub> |
 
 <p align="center">
   <img src="./docs/assets/webui-report.png" width="844" alt="Bootvine 启动耗时报告与节点时间溯源看板" />
   <br />
-  <sub>启动耗时报告与节点溯源看板 · 双阶段耗时占比与关键里程碑 · 可信慢任务排行与时间来源检索</sub>
+  <sub>启动耗时报告与节点溯源看板 · 基准对比与里程碑 · 可信慢任务排行与节点排序过滤</sub>
 </p>
 
 <p align="center">
   <img src="./docs/assets/webui-workbench.png" width="844" alt="Bootvine 平板与折叠屏宽屏双栏工作台" />
   <br />
-  <sub>平板 / 折叠屏宽屏双栏工作台 · 横屏多列真机等比模拟器 · `kmscon` / `console` 双排版风格 MD3 菜单</sub>
+  <sub>平板 / 折叠屏宽屏双栏工作台 · 横屏多列 Nerd Font 模拟器 · `kmscon` / `console` 菜单与即时撤销保存栏</sub>
 </p>
 
 ---

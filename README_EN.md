@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/bootvine-poster.svg" width="844" alt="Bootvine for Android — Structured Boot Dependency Tree Visualizer" />
+</p>
+
 # Bootvine for Android
 
 [![CI](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml)
@@ -18,18 +22,18 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
 
 | Cold-Boot 2-Stage Dependency Tree | MD3 Monet WebUI · Compatibility | MD3 Monet WebUI · Palettes & Layout |
 | :---: | :---: | :---: |
-| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine cold-boot dependency tree canvas" /><br/><sub>Pure-black OLED overlay · Folding Waiting Tree · Slowest-runs Timeline</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 Monet WebUI compatibility dashboard" /><br/><sub>Dark Monet · 3-tier edition evaluation · 13 system &amp; kernel probes</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 Monet WebUI theme and layout configurator" /><br/><sub>Proportional Canvas TUI Simulator · `kmscon`/`console` styles · Monet + 7 presets</sub> |
+| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine cold-boot dependency tree canvas" /><br/><sub>Pure-black OLED overlay · Folding Waiting Tree · Slowest-runs Timeline</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 Monet WebUI compatibility dashboard" /><br/><sub>Dark Monet · 3-tier edition evaluation · 13 system &amp; kernel probes</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 Monet WebUI theme and layout configurator" /><br/><sub>Proportional Canvas TUI Simulator · Boot Snapshot Playback · Monet + 7 presets</sub> |
 
 <p align="center">
   <img src="./docs/assets/webui-report.png" width="844" alt="Bootvine boot report and node provenance inspector" />
   <br />
-  <sub>Live Boot Report &amp; Node Provenance Inspector · Stage 1/2 Ratio &amp; Milestones · Trusted Slow Tasks &amp; Origin Filtering</sub>
+  <sub>Live Boot Report &amp; Node Provenance Inspector · Baseline Pinning &amp; Milestones · Trusted Slow Tasks &amp; Sorting</sub>
 </p>
 
 <p align="center">
   <img src="./docs/assets/webui-workbench.png" width="844" alt="Bootvine tablet and foldable wide two-pane workbench" />
   <br />
-  <sub>Tablet / Foldable Two-Pane Workbench · Landscape Multi-Column Proportional Simulator · `kmscon` / `console` MD3 Style Menu</sub>
+  <sub>Tablet / Foldable Two-Pane Workbench · Landscape Multi-Column Nerd Font Simulator · `kmscon` / `console` Menu &amp; Undo Dock</sub>
 </p>
 
 ---
