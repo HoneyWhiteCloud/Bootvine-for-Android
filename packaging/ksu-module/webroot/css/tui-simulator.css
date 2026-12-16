@@ -281,6 +281,7 @@
   pointer-events: none;
   visibility: hidden;
   transition:
+    top 220ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),
     opacity 200ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),
     transform 280ms var(--ease-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)),
     visibility 0ms linear 240ms,
@@ -295,6 +296,7 @@
   visibility: visible;
   transition:
     visibility 0ms linear 0ms,
+    top 220ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),
     opacity 200ms var(--ease-standard-decelerate, cubic-bezier(0, 0, 0.2, 1)),
     transform 300ms var(--ease-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)),
     padding 220ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),

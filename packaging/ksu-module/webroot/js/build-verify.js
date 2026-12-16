@@ -351,7 +351,7 @@
 
     let hasVisible = false;
     for (const child of stack.children) {
-      if (!child.classList.contains("hidden") && !child.classList.contains("is-closing")) {
+      if (!child.classList.contains("hidden")) {
         hasVisible = true;
         break;
       }
@@ -443,7 +443,6 @@
     banner.addEventListener("transitionend", bannerCloseTransitionHandler);
     bannerCloseTimer = window.setTimeout(finishClose, 260);
     banner.classList.add("is-closing");
-    syncBannerOffset();
   }
 
   function evaluateInitialSync() {
