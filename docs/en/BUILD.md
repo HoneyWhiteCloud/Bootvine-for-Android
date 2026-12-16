@@ -43,7 +43,7 @@ The build pipeline runs the following stages in order:
 2. Enforces zero-warning workspace lints (`cargo clippy --workspace --all-targets -- -D warnings`);
 3. Runs the full unit test suite (`cargo test --workspace`);
 4. Cross-compiles stripped Release LTO binaries across all four ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`);
-5. Outputs per-ABI packages, the 4-in-1 `universal.zip` module archive, and `SHA256SUMS` under `dist/` (in GitHub Actions or when `STRIP_WEBUI_DEMO=1` is set, `scripts/strip-webui-demo.py` strips browser demo payloads and comments from the staged copy without touching your working tree).
+5. Outputs per-ABI packages, the 4-in-1 `universal.zip` module archive, and `SHA256SUMS` under `dist/` (in GitHub Actions or when `STRIP_WEBUI_DEMO=1` is set, `webui/` compiles with `__ENABLE_BROWSER_DEMO__ = false` so Rollup tree-shakes all browser demo payloads out of the staged `webroot/` without touching your working tree).
 
 > [!TIP]
 > **100% Feature Parity for Local Self-Compiled Builds**: Locally built ZIPs omit the official CI private-key signature and therefore display `"Local self-compiled build (unofficial build signature)"` in the WebUI header, while providing **100% identical features, probes, themes, and configuration capabilities as official releases**. For the security rationale behind anti-tamper verification and SLSA provenance instructions, see **[Security & Provenance Verification](./SECURITY.md)**.

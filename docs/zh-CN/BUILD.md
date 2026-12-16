@@ -43,7 +43,7 @@
 2. `cargo clippy --workspace --all-targets -- -D warnings` 零警告严格静态门禁；
 3. `cargo test --workspace` 全量单元测试；
 4. 四大主流 ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）Release LTO 交叉编译与符号剥离；
-5. 在 `dist/` 目录输出各架构独立包、`universal.zip` 四合一通用刷入包及 `SHA256SUMS` 校验清单（在 GitHub Actions 环境或传入 `STRIP_WEBUI_DEMO=1` 时，`scripts/strip-webui-demo.py` 会自动剔除暂存副本中的浏览器演示数据并精简空白注释，本地日常开发与构建不受影响）。
+5. 在 `dist/` 目录输出各架构独立包、`universal.zip` 四合一通用刷入包及 `SHA256SUMS` 校验清单（在 GitHub Actions 环境或传入 `STRIP_WEBUI_DEMO=1` 时，`webui/` 会以 `__ENABLE_BROWSER_DEMO__ = false` 构建，由 Rollup 在编译期摇树剔除浏览器演示数据并直接写入暂存目录，工作树保持干净）。
 
 > [!TIP]
 > **本地自编译与官方正式版功能 100% 一致**：用户自行克隆仓库在本地编译打包的 ZIP 不包含官方流水线私钥签名，刷入后 WebUI 会如实显示「本地自编译构建（非官方构建签名）」标识，但**所有核心特性、探针与配置能力均与官方 Release 完全一致，无任何功能删减**。关于防篡改校验的设计原因与官方构建 SLSA 溯源验证方法，详见 **[安全校验原因与无恶意代码验证](./SECURITY.md)**。

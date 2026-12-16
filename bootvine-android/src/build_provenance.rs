@@ -1142,4 +1142,81 @@ mod tests {
         missing_html.files.remove("webroot/index.html");
         assert!(!validate_manifest_shape(&missing_html));
     }
+
+    #[test]
+    fn vite_webroot_manifest_and_live_integrity_roundtrip() {
+        use std::process::id as current_pid;
+
+        let tmp = env::temp_dir().join(format!("bootvine-prov-vite-roundtrip-{}", current_pid()));
+        let _ = fs::remove_dir_all(&tmp);
+        for sub in ["bin", "fonts", "webroot/assets", "webroot/js"] {
+            fs::create_dir_all(tmp.join(sub)).expect("create staged subdir");
+        }
+
+        let files_content: &[(&str, &[u8])] = &[
+            (
+                "module.prop",
+                b"id=bootvine\nversion=v0.3.2-alpha.1\nversionCode=311\n",
+            ),
+            ("action.sh", b"#!/system/bin/sh\necho ok\n"),
+            ("post-fs-data.sh", b"#!/system/bin/sh\necho boot\n"),
+            ("bin/bootvine-surface.jar", b"dex-stub-bytes"),
+            ("fonts/bootvine-mono.ttf", b"font-stub-bytes"),
+            (
+                "webroot/index.html",
+                b"<!DOCTYPE html><span id=\"moduleVersionPill\">v0.3.2-alpha.1</span>",
+            ),
+            ("webroot/app.js", b"console.log('bootvine');\n"),
+            ("webroot/assets/style.css", b"body{color:#fff}\n"),
+        ];
+        let bin_bytes = b"elf-arm64-stub-bytes";
+        fs::write(tmp.join("bin/bootvine-android"), bin_bytes).expect("write bin");
+        let bin_sha = encode_hex_lower(&sha256_bytes(bin_bytes));
+
+        let mut json_files = String::new();
+        let mut expected_canon = String::from(
+            "bootvine-build-v1\nchannel=prerelease\nversion=v0.3.2-alpha.1\nversion_code=311\ncommit=abc1234\nbins=",
+        );
+        expected_canon.push_str(&bin_sha);
+
+        let mut sorted: Vec<(&str, String)> = files_content
+            .iter()
+            .map(|(rel, bytes)| {
+                fs::write(tmp.join(rel), bytes).expect("write staged file");
+                (*rel, encode_hex_lower(&sha256_bytes(bytes)))
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.0.cmp(b.0));
+
+        for (idx, (rel, sha)) in sorted.iter().enumerate() {
+            if idx > 0 {
+                json_files.push(',');
+            }
+            let _ = write!(json_files, "\"{rel}\":\"{sha}\"");
+            let _ = write!(expected_canon, "\nfile:{rel}={sha}");
+        }
+
+        let sig_zero = "0".repeat(512);
+        let build_info_js = format!(
+            "window.BootvineBuildInfo={{\"bins\":[\"{bin_sha}\"],\"channel\":\"prerelease\",\"commit\":\"abc1234\",\"files\":{{{json_files}}},\"schema\":1,\"signature\":\"{sig_zero}\",\"version\":\"v0.3.2-alpha.1\",\"versionCode\":311}};\n"
+        );
+        fs::write(tmp.join("webroot/js/build-info.js"), &build_info_js).expect("write build-info");
+
+        let parsed = parse_build_info_js(&build_info_js).expect("parse Vite build-info.js");
+        assert_eq!(parsed.version, "v0.3.2-alpha.1");
+        assert_eq!(parsed.version_code, 311);
+        assert_eq!(parsed.channel, "prerelease");
+        assert!(validate_manifest_shape(&parsed));
+        assert_eq!(
+            build_canonical_manifest_bytes(&parsed),
+            expected_canon.as_bytes()
+        );
+        assert!(verify_live_files_on_disk(&tmp, &parsed, None));
+
+        // Injecting an untracked JS file under webroot/ must fail live integrity.
+        fs::write(tmp.join("webroot/injected.js"), b"alert(1);\n").expect("write injected.js");
+        assert!(!verify_live_files_on_disk(&tmp, &parsed, None));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -63,7 +63,14 @@ fi
 WRAP_DIR="$(mktemp -d /tmp/bootvine-android-linker.XXXXXX)"
 STAGE_BASE="$(mktemp -d /tmp/bootvine-module-base.XXXXXX)"
 PKG_WORK_ROOT="$(mktemp -d /tmp/bootvine-pkg-work.XXXXXX)"
-trap 'rm -rf "$WRAP_DIR" "$STAGE_BASE" "$PKG_WORK_ROOT"' EXIT
+WEBUI_TMP_OUT=""
+cleanup() {
+  rm -rf "$WRAP_DIR" "$STAGE_BASE" "$PKG_WORK_ROOT"
+  if [ -n "${WEBUI_TMP_OUT:-}" ] && [ -e "$WEBUI_TMP_OUT" ]; then
+    rm -rf "$WEBUI_TMP_OUT"
+  fi
+}
+trap cleanup EXIT
 
 printf 'INPUT(-lunwind)\n' > "$WRAP_DIR/libgcc.a"
 INSTALLED_TARGETS="$(rustup target list --installed 2>/dev/null || true)"
@@ -171,16 +178,72 @@ STRIP_DEMO_FLAG="0"
 if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBUI_DEMO:-0}" == "1" ]]; then
   STRIP_DEMO_FLAG="1"
 fi
-if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
-  echo "==> Installing WebUI dependencies..."
-  npm --prefix "$REPO_ROOT/webui" ci
+
+NPM_BIN="$(command -v npm || true)"
+if [ -z "$NPM_BIN" ]; then
+  echo "error: npm not found on PATH; install Node.js 22+ to build WebUI" >&2
+  exit 1
 fi
-echo "==> Building WebUI bundle into staged webroot (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
-STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" npm --prefix "$REPO_ROOT/webui" run build -- --outDir "$STAGE_BASE/webroot" --emptyOutDir
-find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +
+
+if [[ "$NPM_BIN" == /mnt/* ]]; then
+  if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
+    echo "==> Installing WebUI dependencies via Windows npm interop..."
+    (cd "$REPO_ROOT/webui" && npm ci)
+  fi
+  WEBUI_TMP_OUT="$(mktemp -d "$REPO_ROOT/webui/.stage-webroot.XXXXXX")"
+  echo "==> Building WebUI bundle into staged webroot via Windows npm interop (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
+  (
+    cd "$REPO_ROOT/webui"
+    WSLENV="${WSLENV:+${WSLENV}:}STRIP_WEBUI_DEMO" \
+      STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" \
+      npm run build -- --outDir "$(basename "$WEBUI_TMP_OUT")" --emptyOutDir
+  )
+  cp -R -L "$WEBUI_TMP_OUT/." "$STAGE_BASE/webroot/"
+  rm -rf "$WEBUI_TMP_OUT"
+  WEBUI_TMP_OUT=""
+else
+  if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
+    echo "==> Installing WebUI dependencies..."
+    npm --prefix "$REPO_ROOT/webui" ci
+  fi
+  echo "==> Building WebUI bundle into staged webroot (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
+  STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" npm --prefix "$REPO_ROOT/webui" run build -- --outDir "$STAGE_BASE/webroot" --emptyOutDir
+fi
+
+if [ -n "$(find "$STAGE_BASE/webroot" -type l -print -quit)" ]; then
+  echo "error: staged webroot contains symlinks!" >&2
+  exit 1
+fi
+
+while IFS= read -r -d '' wf; do
+  sed -i 's/\r$//' "$wf"
+done < <(find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.json' -o -name '*.svg' -o -name '*.txt' -o -name '*.toml' \) -print0)
+
+verify_no_cr() {
+  local f="$1"
+  if LC_ALL=C grep -q $'\r' "$f"; then
+    echo "error: CR (CRLF) detected in staged module text file: $f" >&2
+    exit 1
+  fi
+}
+
+for f in \
+  "$STAGE_BASE/module.prop" \
+  "$STAGE_BASE/config.toml" \
+  "$STAGE_BASE/customize.sh" \
+  "$STAGE_BASE/post-fs-data.sh" \
+  "$STAGE_BASE/action.sh" \
+  "$STAGE_BASE/META-INF/com/google/android/update-binary" \
+  "$STAGE_BASE/META-INF/com/google/android/updater-script"; do
+  verify_no_cr "$f"
+done
+
+while IFS= read -r -d '' wf; do
+  verify_no_cr "$wf"
+done < <(find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.json' -o -name '*.svg' -o -name '*.txt' -o -name '*.toml' \) -print0)
 
 if [ "$STRIP_DEMO_FLAG" = "1" ]; then
-  if grep -rnEq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner|toast_demo_preview|@DEMO_START|@DEMO_END' "$STAGE_BASE/webroot"; then
+  if grep -rnEq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner|toast_demo_preview|demo-data|@DEMO_START|@DEMO_END' "$STAGE_BASE/webroot"; then
     echo "error: staged webroot still contains browser demo tokens after STRIP_WEBUI_DEMO=1 build!" >&2
     exit 1
   fi
@@ -204,6 +267,7 @@ python3 "$SCRIPT_DIR/generate-build-info.py" \
   --bin "$CARGO_TARGET_DIR/armv7-linux-androideabi/release/bootvine-android" \
   --bin "$CARGO_TARGET_DIR/x86_64-linux-android/release/bootvine-android" \
   --bin "$CARGO_TARGET_DIR/i686-linux-android/release/bootvine-android"
+verify_no_cr "$STAGE_BASE/webroot/js/build-info.js"
 chmod 0755 \
   "$STAGE_BASE/post-fs-data.sh" \
   "$STAGE_BASE/action.sh" \

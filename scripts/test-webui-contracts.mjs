@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
@@ -10,7 +12,6 @@ import { generateKeyPairSync, sign as cryptoSign, webcrypto } from "node:crypto"
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const WEBUI_DIR = path.join(REPO_ROOT, "webui");
-const LEGACY_WEBROOT_DIR = path.join(REPO_ROOT, "packaging", "ksu-module", "webroot");
 
 const webuiRequire = createRequire(path.join(WEBUI_DIR, "package.json"));
 let esbuild;
@@ -29,7 +30,7 @@ function buildTestBundle() {
     'import * as appStore from "./state/appStore";',
     'import * as configStore from "./state/configStore";',
     'import { buildVerifyController } from "./state/buildVerify";',
-    'import { validateManifestShape } from "./core/build-verify";',
+    'import { OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape } from "./core/build-verify";',
     'import * as theme from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
     'import * as overlayHistory from "./core/overlay-history";',
@@ -41,7 +42,7 @@ function buildTestBundle() {
     'import { splitOptionLabel } from "./components/Md3Select";',
     'import * as tuiSim from "./engine/tui-simulator";',
     'import * as simulatorStore from "./state/simulatorStore";',
-    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, startup, splitOptionLabel, tuiSim, simulatorStore };",
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, startup, splitOptionLabel, tuiSim, simulatorStore };",
   ].join("\n");
 
   const res = esbuild.buildSync({
@@ -648,13 +649,7 @@ test("build-verify.ts compensates scrolled .tab-view panels when banner collapse
   assert.equal(panelReport.classList.contains("no-banner-offset-transition"), false);
 });
 
-test("i18n.ts provides reactive langSignal, t() interpolation, and full parity with legacy i18n.js", () => {
-  const legacySrc = fs.readFileSync(path.join(LEGACY_WEBROOT_DIR, "i18n.js"), "utf8");
-  const legacySandbox = { window: {} };
-  vm.createContext(legacySandbox);
-  vm.runInContext(legacySrc, legacySandbox);
-  const legacyDict = legacySandbox.window.BOOTVINE_I18N;
-
+test("i18n.ts provides reactive langSignal, t() interpolation, and complete 3-locale parity", () => {
   const ctx = createWebUiContext();
   const { BOOTVINE_I18N, langSignal, t } = ctx.__testExports;
   const { updateUiPrefs, setCompatReport } = ctx.__testExports.appStore;
@@ -668,15 +663,28 @@ test("i18n.ts provides reactive langSignal, t() interpolation, and full parity w
     "sim_btn_wallpaper",
   ];
   const baseKeys = Object.keys(BOOTVINE_I18N["zh-CN"]).sort();
+  assert.ok(baseKeys.length >= 300, `expected >= 300 i18n keys, got ${baseKeys.length}`);
+
+  const extractPlaceholders = (text) =>
+    Array.from(text.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (m) => m[1]).sort();
+
   for (const locale of ["zh-CN", "zh-TW", "en"]) {
-    const legacyKeys = Object.keys(legacyDict[locale]).sort();
     const tsKeys = Object.keys(BOOTVINE_I18N[locale]).sort();
     assert.deepEqual(tsKeys, baseKeys, `locale key set mismatch between zh-CN and ${locale}`);
-    for (const k of legacyKeys) {
-      assert.equal(BOOTVINE_I18N[locale][k], legacyDict[locale][k]);
-    }
     for (const k of phaseNewKeys) {
       assert.ok(tsKeys.includes(k), `missing new key ${k} in ${locale}`);
+    }
+    for (const k of baseKeys) {
+      const val = BOOTVINE_I18N[locale][k];
+      assert.equal(typeof val, "string", `non-string translation for ${locale}.${k}`);
+      assert.ok(val.trim().length > 0, `empty translation for ${locale}.${k}`);
+      if (locale !== "zh-CN") {
+        assert.deepEqual(
+          extractPlaceholders(val),
+          extractPlaceholders(BOOTVINE_I18N["zh-CN"][k]),
+          `placeholder mismatch for ${k} in ${locale}`
+        );
+      }
     }
   }
 
@@ -1571,4 +1579,168 @@ test("wallpaper-probe.ts sniffImageMime and selectLockscreenWallpaperPath classi
     "    mWallpaperComponent=com.android.systemui/.ImageWallpaper",
   ].join("\n");
   assert.equal(selectLockscreenWallpaperPath(sharedDump), "/data/system/users/0/wallpaper");
+});
+
+function resolvePythonBin() {
+  for (const cand of ["python3", "python"]) {
+    try {
+      execFileSync(cand, ["--version"], { stdio: "ignore" });
+      return cand;
+    } catch {
+      // Try next interpreter candidate.
+    }
+  }
+  return "";
+}
+
+test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus & canonical signing contract", async () => {
+  const ctx = createWebUiContext();
+  const {
+    OFFICIAL_PUBLIC_MODULUS_HEX: tsModulusHex,
+    buildCanonicalBytes,
+    buildVerifyController,
+    validateManifestShape,
+  } = ctx.__testExports;
+
+  const pySrc = fs.readFileSync(path.join(REPO_ROOT, "scripts", "generate-build-info.py"), "utf8");
+  const rsSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "bootvine-android", "src", "build_provenance.rs"),
+    "utf8"
+  );
+
+  const extractConcatHex = (src, ident) => {
+    const re = new RegExp(`${ident}[\\s\\S]*?((?:"[0-9a-f]+"\\s*[,)]?[\\s\\S]*?)+);?\\n`, "m");
+    const blockMatch = src.match(
+      new RegExp(`${ident}[^=]*=\\s*(?:concat!)?\\(([\\s\\S]*?)\\)`, "m")
+    );
+    assert.ok(blockMatch, `unable to extract ${ident}`);
+    const hex = Array.from(blockMatch[1].matchAll(/"([0-9a-f]{32,128})"/g), (m) => m[1]).join("");
+    assert.match(hex, /^[0-9a-f]{512}$/, `${ident} must be 512 lower hex chars`);
+    return hex;
+  };
+
+  const pyModulusHex = extractConcatHex(pySrc, "EXPECTED_PUBLIC_MODULUS_HEX");
+  const rsModulusHex = extractConcatHex(rsSrc, "OFFICIAL_PUBLIC_MODULUS_HEX");
+  assert.match(tsModulusHex, /^[0-9a-f]{512}$/);
+  assert.equal(pyModulusHex, tsModulusHex, "Python and TS RSA-2048 moduli must match");
+  assert.equal(rsModulusHex, tsModulusHex, "Rust and TS RSA-2048 moduli must match");
+
+  const sample = makeSampleManifest({
+    channel: "prerelease",
+    version: "v0.3.2-alpha.1",
+    versionCode: 311,
+    commit: "deadbee",
+  });
+  sample.files["webroot/assets/style.css"] = "c".repeat(64);
+  const tsCanonical = Buffer.from(buildCanonicalBytes(sample));
+  assert.deepEqual(tsCanonical, buildCanonicalMessage(sample));
+
+  const pythonBin = resolvePythonBin();
+  assert.ok(pythonBin, "python3 or python must be available to verify generate-build-info.py");
+
+  const stageTmp = fs.mkdtempSync(path.join(os.tmpdir(), "bootvine-provenance-stage-"));
+  try {
+    for (const dir of ["bin", "fonts", "webroot/assets", "webroot/js"]) {
+      fs.mkdirSync(path.join(stageTmp, dir), { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(stageTmp, "module.prop"),
+      "id=bootvine\nversion=v0.3.2-alpha.1\nversionCode=311\n",
+      "utf8"
+    );
+    fs.writeFileSync(path.join(stageTmp, "post-fs-data.sh"), "#!/system/bin/sh\n", "utf8");
+    fs.writeFileSync(path.join(stageTmp, "action.sh"), "#!/system/bin/sh\n", "utf8");
+    fs.writeFileSync(path.join(stageTmp, "bin/bootvine-surface.jar"), "dex-stub");
+    fs.writeFileSync(path.join(stageTmp, "bin/bootvine-android-arm64"), "elf-arm64-stub");
+    fs.writeFileSync(path.join(stageTmp, "fonts/bootvine-mono.ttf"), "ttf-stub");
+    fs.writeFileSync(
+      path.join(stageTmp, "webroot/index.html"),
+      '<span id="moduleVersionPill">v0.3.2-alpha.1</span>\n',
+      "utf8"
+    );
+    fs.writeFileSync(path.join(stageTmp, "webroot/app.js"), "console.log('bootvine');\n", "utf8");
+    fs.writeFileSync(path.join(stageTmp, "webroot/assets/style.css"), "body{}\n", "utf8");
+
+    execFileSync(
+      pythonBin,
+      [
+        path.join(REPO_ROOT, "scripts", "generate-build-info.py"),
+        "--stage-dir",
+        stageTmp,
+        "--repo-root",
+        REPO_ROOT,
+        "--bin",
+        path.join(stageTmp, "bin/bootvine-android-arm64"),
+      ],
+      {
+        env: {
+          ...process.env,
+          BOOTVINE_BUILD_CHANNEL: "prerelease",
+          BOOTVINE_BUILD_COMMIT: "abc1234",
+        },
+        stdio: "pipe",
+      }
+    );
+
+    const emittedJs = fs.readFileSync(path.join(stageTmp, "webroot/js/build-info.js"), "utf8");
+    assert.equal(emittedJs.includes("\r"), false, "build-info.js must use LF endings");
+
+    const infoSandbox = { window: {} };
+    vm.createContext(infoSandbox);
+    vm.runInContext(emittedJs, infoSandbox);
+    const parsedInfo = JSON.parse(JSON.stringify(infoSandbox.window.BootvineBuildInfo));
+    assert.equal(parsedInfo.version, "v0.3.2-alpha.1");
+    assert.equal(parsedInfo.versionCode, 311);
+    assert.equal(parsedInfo.channel, "prerelease");
+    assert.ok(parsedInfo.files["webroot/index.html"]);
+    assert.ok(parsedInfo.files["webroot/app.js"]);
+    assert.ok(parsedInfo.files["webroot/assets/style.css"]);
+    assert.equal("webroot/js/build-info.js" in parsedInfo.files, false);
+
+    // Fetch exact Python build_canonical_message output via importlib and compare byte-for-byte with TS.
+    const pyCanonBase64 = execFileSync(
+      pythonBin,
+      [
+        "-c",
+        [
+          "import base64, importlib.util, json, sys",
+          "spec = importlib.util.spec_from_file_location('gen_bi', sys.argv[1])",
+          "mod = importlib.util.module_from_spec(spec)",
+          "spec.loader.exec_module(mod)",
+          "d = json.loads(sys.argv[2])",
+          "raw = mod.build_canonical_message(d['channel'], d['version'], d['versionCode'], d['commit'], d['bins'], d['files'])",
+          "print(base64.b64encode(raw).decode('ascii'))",
+        ].join("; "),
+        path.join(REPO_ROOT, "scripts", "generate-build-info.py"),
+        JSON.stringify(parsedInfo),
+      ],
+      { encoding: "utf8" }
+    ).trim();
+    const pyCanonBuf = Buffer.from(pyCanonBase64, "base64");
+    assert.deepEqual(Buffer.from(buildCanonicalBytes(parsedInfo)), pyCanonBuf);
+
+    // Sign Python's exact canonical message with ephemeral RSA-2048 keypair and verify in TS (BigInt + WebCrypto).
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicExponent: 0x10001,
+    });
+    const testModHex = Buffer.from(publicKey.export({ format: "jwk" }).n, "base64url").toString("hex");
+    parsedInfo.signature = cryptoSign("sha256", pyCanonBuf, privateKey).toString("hex");
+
+    assert.equal(validateManifestShape(parsedInfo), true);
+    assert.equal(buildVerifyController.verifyManifestSignature(parsedInfo, testModHex), true);
+    assert.equal(
+      await buildVerifyController.verifyManifestSignatureAsync(parsedInfo, testModHex),
+      true
+    );
+
+    const tampered = { ...parsedInfo, files: { ...parsedInfo.files, "webroot/app.js": "f".repeat(64) } };
+    assert.equal(buildVerifyController.verifyManifestSignature(tampered, testModHex), false);
+    assert.equal(
+      await buildVerifyController.verifyManifestSignatureAsync(tampered, testModHex),
+      false
+    );
+  } finally {
+    fs.rmSync(stageTmp, { recursive: true, force: true });
+  }
 });

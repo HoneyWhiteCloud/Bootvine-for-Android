@@ -52,8 +52,26 @@ $wslSdkRoot = "$wslSdkRoot".Trim()
 $quotedPrepScript = ConvertTo-BashSingleQuoted "$wslRepoRoot/scripts/prepare-ci-assets.sh"
 $quotedBuildScript = ConvertTo-BashSingleQuoted "$wslRepoRoot/scripts/build-android-module.sh"
 $quotedSdkRoot = ConvertTo-BashSingleQuoted $wslSdkRoot
+$buildEnvParts = @("ANDROID_SDK_ROOT=$quotedSdkRoot")
+if (-not [string]::IsNullOrWhiteSpace($env:STRIP_WEBUI_DEMO)) {
+    $buildEnvParts += "STRIP_WEBUI_DEMO=$(ConvertTo-BashSingleQuoted $env:STRIP_WEBUI_DEMO)"
+}
+if (-not [string]::IsNullOrWhiteSpace($env:BOOTVINE_BUILD_CHANNEL)) {
+    $buildEnvParts += "BOOTVINE_BUILD_CHANNEL=$(ConvertTo-BashSingleQuoted $env:BOOTVINE_BUILD_CHANNEL)"
+}
+if (-not [string]::IsNullOrWhiteSpace($env:BOOTVINE_BUILD_COMMIT)) {
+    $buildEnvParts += "BOOTVINE_BUILD_COMMIT=$(ConvertTo-BashSingleQuoted $env:BOOTVINE_BUILD_COMMIT)"
+}
+if (-not [string]::IsNullOrWhiteSpace($env:BOOTVINE_BUILD_SIGN_KEY_FILE)) {
+    $wslKeyFile = & wsl -e wslpath -a $env:BOOTVINE_BUILD_SIGN_KEY_FILE
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($wslKeyFile)) {
+        throw "wslpath failed for BOOTVINE_BUILD_SIGN_KEY_FILE with exit code $LASTEXITCODE"
+    }
+    $buildEnvParts += "BOOTVINE_BUILD_SIGN_KEY_FILE=$(ConvertTo-BashSingleQuoted ("$wslKeyFile".Trim()))"
+}
+$buildEnvPrefix = $buildEnvParts -join " "
 $forwardArgs = ($args | ForEach-Object { ConvertTo-BashSingleQuoted ([string]$_) }) -join " "
-$wslCmd = "SKIP_SURFACE_HOST_BUILD=1 bash $quotedPrepScript && ANDROID_SDK_ROOT=$quotedSdkRoot bash $quotedBuildScript"
+$wslCmd = "SKIP_SURFACE_HOST_BUILD=1 bash $quotedPrepScript && $buildEnvPrefix bash $quotedBuildScript"
 if ($forwardArgs) {
     $wslCmd = "$wslCmd $forwardArgs"
 }

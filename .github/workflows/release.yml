@@ -132,9 +132,6 @@ jobs:
               #    runtime so WebUI-only tag bumps keep deterministic ELF SHA-256 hashes
               #    for zero-reboot hot upgrades.)
               html_targets = [pathlib.Path("webui/index.html")]
-              legacy_html = pathlib.Path("packaging/ksu-module/webroot/index.html")
-              if legacy_html.is_file():
-                  html_targets.append(legacy_html)
               for html_path in html_targets:
                   html_text = html_path.read_text(encoding="utf-8")
                   html_text, html_count = re.subn(

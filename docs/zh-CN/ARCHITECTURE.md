@@ -57,8 +57,8 @@ flowchart LR
 | `bootvine-android/` | Android 核心守护进程与探针引擎（纯安全 Rust）：多源启动日志解析、多厂商探针合成、开机报告与节点耗时溯源（`boot_report.rs`）、三档版本评估与分辨率探测（`compat_probe.rs`）、RSA-2048 构建签名与完整性核验（`build_provenance.rs`）、莫奈种子色提取、开机中途时钟跳变重校准（`MonotonicLogcatRebaser`）及 `SurfaceHost` 调度；运行时按职责拆分为 `runtime/{surface_host,watchers,renderer,live_boot,replay}`，合成器拆分为 `synthesizer/{native,vendor,framework,report}` |
 | `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–17 顶层图层创建（`BLASTBufferQueue` / Legacy `Surface`）、多源原生分辨率实时追踪、CJK 双宽字符跨格居中渲染、背景不透明度控制、开机方向（跟随设备 / 锁定横竖屏，`[display] orientation`）与横屏脏行旋转缓存及余弦平滑淡出 |
 | `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的纯函数状态机与 TUI 视图渲染核心：保持平台无关性，支持 `kmscon` / `console` 双套字形与色板、`PanelOptions` 子面板显隐控制及 `TreeColumnMode` 直屏精简双列适配，以及 `pin_timeline` 底部耗时条形图高度预留（核心默认 `false` 保持上游一致，Android 端默认开启） |
-| `packaging/ksu-module/` | 免挂载（`skip_mount`）通用模块包模板：含多语言窄屏预检与免重启热更新 `customize.sh`、模块化 5 分栏 MD3 `webroot/`、`module.prop`、`config.toml`、`post-fs-data.sh` 与 `action.sh` |
-| `scripts/` | 自动化 `javac`/`d8` 编译、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、RSA-2048 构建清单签名（`generate-build-info.py`）、演示代码剥离（`strip-webui-demo.py`）与模块 ZIP 打包脚本 |
+| `packaging/ksu-module/` | 免挂载（`skip_mount`）通用模块包模板：含多语言窄屏预检与免重启热更新 `customize.sh`、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` 及接收 Vite 构建产物的 `webroot/` 占位目录 |
+| `scripts/` | 自动化 `javac`/`d8` 编译、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、Vite WebUI 生产打包（`STRIP_WEBUI_DEMO=1` 编译期演示代码摇树剔除）、RSA-2048 构建清单签名（`generate-build-info.py`）与模块 ZIP 打包脚本 |
 
 ---
 
