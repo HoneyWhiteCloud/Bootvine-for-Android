@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { normalizeHexColor } from "../core/bridge";
-import { computeEffectiveTierForConfig, subtitleTierLabel } from "../core/compat-helpers";
+import { effectiveTierComputed, subtitleTierLabel } from "../core/compat-helpers";
 import { MODULE_VERSION } from "../core/constants";
 import { langSignal, t } from "../core/i18n";
 import { triggerLivePreview } from "../core/live-preview";
@@ -14,7 +14,7 @@ import {
   updateUiPrefs,
   wallpaperSeedHexSignal,
 } from "../state/appStore";
-import { draftConfigSignal, isDirtyComputed } from "../state/configStore";
+import { isDirtyComputed } from "../state/configStore";
 import { Md3Select } from "./Md3Select";
 
 const SEED_PRESETS = [
@@ -26,6 +26,19 @@ const SEED_PRESETS = [
   { seed: "#8b5d1e", title: "Amber" },
 ] as const;
 
+function UnsavedTopBadge() {
+  void langSignal.value;
+  const isDirty = isDirtyComputed.value;
+  return (
+    <span
+      class={isDirty ? "unsaved-dot-badge" : "unsaved-dot-badge hidden"}
+      id="unsavedTopBadge"
+    >
+      {t("badge_unsaved")}
+    </span>
+  );
+}
+
 export function TopAppBar() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -35,18 +48,12 @@ export function TopAppBar() {
   void langSignal.value;
   const scrolled = topBarScrolledSignal.value;
   const report = compatReportSignal.value;
-  const draft = draftConfigSignal.value;
-  const isDirty = isDirtyComputed.value;
   const prefs = uiPrefsSignal.value;
   const wallpaperHex = wallpaperSeedHexSignal.value;
   const previewRunning = previewRunningSignal.value;
 
   const meta = report?.meta || {};
-  const effectiveTier = report
-    ? isDirty
-      ? computeEffectiveTierForConfig(report.hardware_tier || "full", draft)
-      : report.effective_tier || "full"
-    : null;
+  const effectiveTier = effectiveTierComputed.value;
   const subtitle =
     report && effectiveTier
       ? `${meta.host_label || "Android"} · ${subtitleTierLabel(effectiveTier)}`
@@ -156,12 +163,7 @@ export function TopAppBar() {
         </div>
 
         <div class="top-actions">
-          <span
-            class={isDirty ? "unsaved-dot-badge" : "unsaved-dot-badge hidden"}
-            id="unsavedTopBadge"
-          >
-            {t("badge_unsaved")}
-          </span>
+          <UnsavedTopBadge />
           <button
             ref={toggleBtnRef}
             type="button"

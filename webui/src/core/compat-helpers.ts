@@ -1,3 +1,4 @@
+import { computed } from "@preact/signals";
 import {
   buildVerdictSignal,
   compatReportSignal,
@@ -8,7 +9,7 @@ import {
   wallpaperSeedHexSignal,
 } from "../state/appStore";
 import { buildVerifyController } from "../state/buildVerify";
-import { savedConfigSignal } from "../state/configStore";
+import { draftConfigSignal, isDirtyComputed, savedConfigSignal } from "../state/configStore";
 import { copyTextToClipboard, normalizeHexColor } from "./bridge";
 import { t } from "./i18n";
 import { applyMd3DynamicTheme } from "./overlay-history";
@@ -166,6 +167,34 @@ export function computeEffectiveTierForConfig(
   }
   return RANK_TO_TIER[capRank] || "basic";
 }
+
+function normalizeTierId(raw: unknown): TierId {
+  if (raw === "unsupported" || raw === "basic" || raw === "advanced" || raw === "full") {
+    return raw;
+  }
+  return "full";
+}
+
+const tierConfigKeyComputed = computed<string>(() => {
+  const cfg = draftConfigSignal.value;
+  return `${cfg.edition_mode}|${cfg.enable_vendor_probe ? 1 : 0}|${cfg.enable_kmsg ? 1 : 0}|${cfg.enable_logcat ? 1 : 0}`;
+});
+
+export const effectiveTierComputed = computed<TierId | null>(() => {
+  const report = compatReportSignal.value;
+  if (!report) return null;
+  if (!isDirtyComputed.value) {
+    return normalizeTierId(report.effective_tier);
+  }
+  void tierConfigKeyComputed.value;
+  const cfg = draftConfigSignal.peek();
+  return computeEffectiveTierForConfig(report.hardware_tier || "full", {
+    edition_mode: cfg.edition_mode,
+    enable_vendor_probe: cfg.enable_vendor_probe,
+    enable_kmsg: cfg.enable_kmsg,
+    enable_logcat: cfg.enable_logcat,
+  });
+});
 
 function checkSortRank(item: CompatCheck): number {
   if (!item.supported && item.required) return 0;

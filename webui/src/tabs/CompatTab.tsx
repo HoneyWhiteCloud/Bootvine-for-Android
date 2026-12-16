@@ -57,13 +57,13 @@ function CheckCategoryCard({
   checks,
   meta,
 }: CheckCategoryCardProps) {
-  const [userCollapse, setUserCollapse] = useState<boolean | null>(null);
+  const [userCollapsed, setUserCollapsed] = useState<boolean>(false);
   const { items, supportedCount, allSupported } = sortCategoryChecks(checks, category);
-  const isCollapsed = allSupported ? (userCollapse !== null ? userCollapse : true) : false;
+  const isCollapsed = allSupported && userCollapsed;
 
   const toggleCollapse = () => {
     if (!allSupported) return;
-    setUserCollapse(!isCollapsed);
+    setUserCollapsed((prev) => !prev);
   };
 
   const cardClass = [

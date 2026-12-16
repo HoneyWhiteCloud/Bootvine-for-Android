@@ -355,6 +355,164 @@ impl Heights {
     }
 }
 
+#[doc(hidden)]
+pub mod layout_parity {
+    use std::time::Duration;
+
+    use super::{Heights, TimelineRetention, failure_panel::FailurePanel, run_timeline::TimeAxis};
+    use crate::{
+        boot_model::{
+            FailedUnit, FailureCause, FailureExplanation, FailureKind, JournalExcerpt, JournalLine,
+            LineSeverity,
+        },
+        screen_settings::{color_scheme::FailureColors, font_glyphs::Glyphs},
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct HeightsShareSnapshot {
+        pub tree: u16,
+        pub failures: u16,
+        pub timeline: u16,
+    }
+
+    #[must_use]
+    pub fn compute_heights_share(
+        free: u16,
+        tree_need: u16,
+        failures_need: u16,
+        timeline_need: u16,
+        pin_timeline: bool,
+    ) -> HeightsShareSnapshot {
+        let retention = if pin_timeline {
+            TimelineRetention::Pinned
+        } else {
+            TimelineRetention::OverflowOnly
+        };
+        let heights = Heights::share(free, tree_need, failures_need, timeline_need, retention);
+        HeightsShareSnapshot {
+            tree: heights.tree,
+            failures: heights.failures,
+            timeline: heights.timeline,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct TimeAxisSnapshot {
+        pub step_secs: u64,
+        pub span_secs: u64,
+    }
+
+    #[must_use]
+    pub fn compute_time_axis(now_secs: u64, bar_cols: u16) -> TimeAxisSnapshot {
+        let axis = TimeAxis::new(Duration::ZERO, Duration::from_secs(now_secs), bar_cols);
+        TimeAxisSnapshot {
+            step_secs: axis.step.as_secs(),
+            span_secs: axis.span.as_secs(),
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct JournalClassifiedSnapshot {
+        pub severity: &'static str,
+        pub text: String,
+    }
+
+    fn parse_severity(raw: &str) -> LineSeverity {
+        match raw.to_ascii_lowercase().as_str() {
+            "error" => LineSeverity::Error,
+            "warning" => LineSeverity::Warning,
+            _ => LineSeverity::Other,
+        }
+    }
+
+    const fn severity_label(sev: LineSeverity) -> &'static str {
+        match sev {
+            LineSeverity::Error => "error",
+            LineSeverity::Warning => "warning",
+            LineSeverity::Other => "other",
+        }
+    }
+
+    #[must_use]
+    pub fn classify_journal_line(text: &str, reported: &str) -> JournalClassifiedSnapshot {
+        let line = JournalLine::classified(text, parse_severity(reported));
+        JournalClassifiedSnapshot {
+            severity: severity_label(line.severity),
+            text: line.text,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct FailureWidthInput<'a> {
+        pub label: &'a str,
+        pub reason: &'a str,
+        pub journal_unreadable: bool,
+        pub logs: &'a [(&'a str, &'a str)],
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FailureColumnWidthsSnapshot {
+        pub marker: u16,
+        pub label: u16,
+        pub telling: u16,
+        pub reason: u16,
+    }
+
+    #[must_use]
+    pub fn compute_failure_column_widths(
+        items: &[FailureWidthInput<'_>],
+        width: u16,
+    ) -> FailureColumnWidthsSnapshot {
+        let built: Vec<FailedUnit> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let explanation = if item.journal_unreadable {
+                    FailureExplanation::Explained(FailureCause {
+                        reason: item.reason.to_owned(),
+                        journal_excerpt: JournalExcerpt::Unreadable,
+                    })
+                } else if !item.logs.is_empty() {
+                    let lines = item
+                        .logs
+                        .iter()
+                        .map(|(text, sev)| JournalLine::classified(text, parse_severity(sev)))
+                        .collect();
+                    FailureExplanation::Explained(FailureCause {
+                        reason: item.reason.to_owned(),
+                        journal_excerpt: JournalExcerpt::Lines(lines),
+                    })
+                } else if !item.reason.is_empty() {
+                    FailureExplanation::Reasoned(item.reason.to_owned())
+                } else {
+                    FailureExplanation::Unexplained
+                };
+                FailedUnit {
+                    unit: format!("unit-{idx}.service"),
+                    label: item.label.to_owned(),
+                    kind: FailureKind::Broke,
+                    explanation,
+                }
+            })
+            .collect();
+        let refs: Vec<&FailedUnit> = built.iter().collect();
+        let colors = FailureColors::default();
+        let glyphs = Glyphs::default();
+        let panel = FailurePanel {
+            newest_first: refs.clone(),
+            colors: &colors,
+            glyphs: &glyphs,
+        };
+        let widths = panel.column_widths(&refs, width);
+        FailureColumnWidthsSnapshot {
+            marker: widths.marker,
+            label: widths.label,
+            telling: widths.telling_line,
+            reason: widths.reason,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BootProjection {
     pub forest: Vec<TreeNode>,

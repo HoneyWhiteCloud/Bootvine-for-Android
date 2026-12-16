@@ -51,11 +51,11 @@ struct ShownFailures<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ColumnWidths {
-    marker: u16,
-    label: u16,
-    telling_line: u16,
-    reason: u16,
+pub(super) struct ColumnWidths {
+    pub(super) marker: u16,
+    pub(super) label: u16,
+    pub(super) telling_line: u16,
+    pub(super) reason: u16,
 }
 
 impl ColumnWidths {
@@ -148,7 +148,7 @@ impl<'a> FailurePanel<'a> {
         }
     }
 
-    fn column_widths(&self, shown: &[&FailedUnit], width: u16) -> ColumnWidths {
+    pub(super) fn column_widths(&self, shown: &[&FailedUnit], width: u16) -> ColumnWidths {
         let marker = self.marker_width();
         let gap = COLUMN_GAP_WIDTH;
         let Some(after_marker) = marker

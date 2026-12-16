@@ -10,7 +10,7 @@ export const PINNED_TIMELINE_MIN_HEIGHT = RULED_ROW_HEIGHT + TEXT_ROW_HEIGHT;
 export const ANNOTATION_COLUMN_WIDTH = 9;
 export const COLUMN_GAP_WIDTH = 1;
 export const TIMELINE_LABEL_WIDTH = 28;
-export const AXIS_STEPS_SEC = [1, 2, 5, 10, 15, 30, 60] as const;
+export const AXIS_STEPS_SEC = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600] as const;
 
 export interface DisplayResolution {
   width: number;
@@ -495,12 +495,25 @@ export function computeTreeColumnLayout(
 }
 
 export function computeTimeAxis(nowSec: number, barCols: number): TimeAxisSpec {
-  const elapsed = Math.max(AXIS_STEPS_SEC[0], nowSec);
-  const maxLabels = Math.max(1, Math.floor(barCols / ANNOTATION_COLUMN_WIDTH));
-  const stepSec =
-    AXIS_STEPS_SEC.find((step) => Math.ceil(elapsed / step) <= maxLabels) ||
-    AXIS_STEPS_SEC[AXIS_STEPS_SEC.length - 1];
-  const steps = Math.max(1, Math.ceil(elapsed / stepSec));
+  const safeNow = Number.isFinite(nowSec) ? Math.max(0, nowSec) : 0;
+  const elapsed = Math.max(AXIS_STEPS_SEC[0], safeNow);
+  const maxLabels = Math.max(1, Math.floor(Math.max(0, barCols) / ANNOTATION_COLUMN_WIDTH));
+  let stepSec: number | undefined = AXIS_STEPS_SEC.find(
+    (step) => Math.ceil(elapsed / step) <= maxLabels
+  );
+  if (stepSec === undefined) {
+    let scaled: number = AXIS_STEPS_SEC[AXIS_STEPS_SEC.length - 1];
+    while (Math.ceil(elapsed / scaled) > maxLabels) {
+      const doubled = scaled * 2;
+      if (!Number.isFinite(doubled) || doubled <= scaled) {
+        scaled = elapsed;
+        break;
+      }
+      scaled = doubled;
+    }
+    stepSec = scaled;
+  }
+  const steps = Math.max(1, Math.min(maxLabels, Math.ceil(elapsed / stepSec)));
   return {
     stepSec,
     spanSec: stepSec * steps,

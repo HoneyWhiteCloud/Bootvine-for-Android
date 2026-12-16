@@ -37,12 +37,14 @@ function buildTestBundle() {
     'import * as chipUtils from "./core/chip-utils";',
     'import * as bootReportSvc from "./core/boot-report-service";',
     'import * as compatHelpers from "./core/compat-helpers";',
+    'import { effect as signalsEffect } from "@preact/signals";',
     'import * as logsSvc from "./core/logs-service";',
     'import * as startup from "./core/startup";',
+    'import { selectNextDeferredTab } from "./components/AppShell";',
     'import { splitOptionLabel } from "./components/Md3Select";',
     'import * as tuiSim from "./engine/tui-simulator";',
     'import * as simulatorStore from "./state/simulatorStore";',
-    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, startup, splitOptionLabel, tuiSim, simulatorStore };",
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
   ].join("\n");
 
   const res = esbuild.buildSync({
@@ -1758,5 +1760,139 @@ test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus &
     );
   } finally {
     fs.rmSync(stageTmp, { recursive: true, force: true });
+  }
+});
+
+test("AppShell selectNextDeferredTab yields remaining tabs in order without repeats", () => {
+  const ctx = createWebUiContext();
+  const { selectNextDeferredTab } = ctx.__testExports;
+  const mounted = new Set(["panel-display"]);
+  const sequence = [];
+  for (let next = selectNextDeferredTab(mounted); next; next = selectNextDeferredTab(mounted)) {
+    sequence.push(next);
+    mounted.add(next);
+  }
+  assert.deepEqual(sequence, ["panel-report", "panel-compat", "panel-runtime", "panel-logs"]);
+  assert.equal(selectNextDeferredTab(mounted), null);
+});
+
+test("effectiveTierComputed ignores unrelated DisplayTab slider drags and recomputes on tier toggles", () => {
+  const ctx = createWebUiContext();
+  const { appStore, configStore, compatHelpers, signalsEffect } = ctx.__testExports;
+  appStore.setCompatReport({
+    hardware_tier: "full",
+    effective_tier: "full",
+    meta: { host_label: "Android" },
+    checks: [],
+  });
+
+  let notifications = 0;
+  let currentTier = null;
+  const dispose = signalsEffect(() => {
+    currentTier = compatHelpers.effectiveTierComputed.value;
+    notifications += 1;
+  });
+
+  try {
+    assert.equal(currentTier, "full");
+    assert.equal(notifications, 1);
+
+    configStore.updateConfigField("columns", 72, "cols");
+    const baselineCount = notifications;
+    configStore.updateConfigField("columns", 76, "cols");
+    configStore.updateConfigField("columns", 80, "cols");
+    configStore.updateConfigField("pad_top", 120, "pad_top");
+    configStore.updateConfigField("fade_out_ms", 250, "fade_out");
+    configStore.updateConfigField("bg_opacity", 80, "bg_opacity");
+    configStore.updateConfigField("line_height_percent", 116, "line_h");
+    assert.equal(currentTier, "full");
+    assert.equal(
+      notifications,
+      baselineCount,
+      "dragging unrelated DisplayTab sliders must not notify TopAppBar effectiveTier subscribers"
+    );
+
+    configStore.updateConfigField("enable_vendor_probe", false);
+    assert.equal(currentTier, "advanced");
+    assert.equal(notifications, baselineCount + 1);
+
+    configStore.updateConfigField("edition_mode", "basic");
+    assert.equal(currentTier, "basic");
+    assert.equal(notifications, baselineCount + 2);
+  } finally {
+    dispose();
+  }
+});
+
+test("Rust bootvine-screen / bootvine-android golden layout vectors match TS tui-layout.ts 1-to-1", () => {
+  const goldenPath =
+    process.env.BOOTVINE_GOLDEN_JSON ||
+    path.join(REPO_ROOT, "scripts", "fixtures", "rust-layout-golden.json");
+  const golden = JSON.parse(fs.readFileSync(goldenPath, "utf8"));
+
+  const ctx = createWebUiContext();
+  const {
+    computeHeightsShare,
+    computeTimeAxis,
+    classifyJournalLine,
+    selectFailureTelling,
+    computeFailureColumnWidths,
+    computeEffectiveColumns,
+  } = ctx.__testExports.tuiSim;
+
+  for (const row of golden.heights_share) {
+    const got = computeHeightsShare(
+      row.input.free,
+      row.input.tree_need,
+      row.input.failures_need,
+      row.input.timeline_need,
+      row.input.pin_timeline
+    );
+    assert.deepEqual(
+      { tree: got.tree, failures: got.failures, timeline: got.timeline },
+      row.expected,
+      `heights_share mismatch for ${JSON.stringify(row.input)}`
+    );
+  }
+
+  for (const row of golden.time_axis) {
+    const got = computeTimeAxis(row.input.now_secs, row.input.bar_cols);
+    assert.deepEqual(
+      { step_secs: got.stepSec, span_secs: got.spanSec },
+      row.expected,
+      `time_axis mismatch for ${JSON.stringify(row.input)}`
+    );
+  }
+
+  for (const row of golden.journal_classification) {
+    const got = classifyJournalLine(row.input.text, row.input.reported);
+    assert.deepEqual(
+      { severity: got.severity, text: got.text },
+      row.expected,
+      `journal_classification mismatch for ${JSON.stringify(row.input)}`
+    );
+  }
+
+  for (const row of golden.failure_column_widths) {
+    const shown = row.items.map((item) => ({
+      label: item.label,
+      telling: selectFailureTelling({
+        name: item.label,
+        reason: item.reason,
+        journalUnreadable: item.journal_unreadable,
+        logs: item.logs,
+      }),
+    }));
+    const got = computeFailureColumnWidths(shown, row.width, 1);
+    assert.deepEqual(
+      { marker: got.marker, label: got.label, telling: got.telling, reason: got.reason },
+      row.expected,
+      `failure_column_widths mismatch for case ${row.case}`
+    );
+  }
+
+  for (const row of golden.effective_columns) {
+    const got = computeEffectiveColumns(row.input.width, row.input.height, row.input.target_cols);
+    assert.equal(got, row.expected, `effective_columns mismatch for ${JSON.stringify(row.input)}`);
   }
 });

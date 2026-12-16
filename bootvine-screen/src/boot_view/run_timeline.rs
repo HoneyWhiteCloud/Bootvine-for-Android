@@ -329,16 +329,16 @@ struct Segment {
     color: Color,
 }
 
-struct TimeAxis {
+pub(super) struct TimeAxis {
     origin: Duration,
-    span: Duration,
-    step: Duration,
+    pub(super) span: Duration,
+    pub(super) step: Duration,
     steps: u32,
     width: u16,
 }
 
 impl TimeAxis {
-    fn new(origin: Duration, now: Duration, width: u16) -> Self {
+    pub(super) fn new(origin: Duration, now: Duration, width: u16) -> Self {
         #[expect(
             clippy::disallowed_methods,
             reason = "boot timestamps mix systemd samples with this process's clock reads and can \

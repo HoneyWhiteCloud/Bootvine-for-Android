@@ -1,6 +1,6 @@
 import { effect } from "@preact/signals";
 import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { applyCompatReportSideEffects } from "../core/compat-helpers";
 import { langSignal } from "../core/i18n";
 import { abortLivePreview } from "../core/live-preview";
@@ -19,6 +19,7 @@ import {
   bootReportSignal,
   compatReportSignal,
   hostMonetTokensSignal,
+  startupOverlayPhaseSignal,
   tabReselectSeqSignal,
   topBarScrolledSignal,
   uiPrefsSignal,
@@ -48,6 +49,16 @@ const TAB_ORDER: readonly TabId[] = [
   "panel-runtime",
   "panel-logs",
 ];
+
+export function selectNextDeferredTab(
+  mounted: ReadonlySet<TabId>,
+  order: readonly TabId[] = TAB_ORDER
+): TabId | null {
+  for (const tab of order) {
+    if (!mounted.has(tab)) return tab;
+  }
+  return null;
+}
 
 function readTransformState(panel: HTMLElement): { x: number; y: number; scale: number } {
   const raw = getComputedStyle(panel).transform;
@@ -98,6 +109,69 @@ interface ActiveTransition {
 export function AppShell() {
   const mainRef = useRef<HTMLElement | null>(null);
   const panelRefs = useRef<Array<HTMLElement | null>>([null, null, null, null, null]);
+  const [mountedTabs, setMountedTabs] = useState<Set<TabId>>(
+    () => new Set<TabId>([activeTabSignal.peek()])
+  );
+
+  const markTabMounted = useCallback((tab: TabId) => {
+    setMountedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let idleKind: "idle" | "timeout" | null = null;
+    let idleHandle = 0;
+
+    const clearScheduled = () => {
+      if (
+        idleKind === "idle" &&
+        typeof window !== "undefined" &&
+        typeof window.cancelIdleCallback === "function"
+      ) {
+        window.cancelIdleCallback(idleHandle);
+      } else if (idleKind === "timeout") {
+        clearTimeout(idleHandle);
+      }
+      idleKind = null;
+      idleHandle = 0;
+    };
+
+    const disposeOverlay = effect(() => {
+      const hidden = startupOverlayPhaseSignal.value === "hidden";
+      clearScheduled();
+      if (!hidden || cancelled) return;
+
+      const nextTab = selectNextDeferredTab(mountedTabs);
+      if (!nextTab) return;
+
+      const mountOne = () => {
+        idleKind = null;
+        idleHandle = 0;
+        if (!cancelled) {
+          markTabMounted(nextTab);
+        }
+      };
+
+      if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+        idleKind = "idle";
+        idleHandle = window.requestIdleCallback(mountOne, { timeout: 1000 });
+      } else {
+        idleKind = "timeout";
+        idleHandle = Number(setTimeout(mountOne, 50));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      disposeOverlay();
+      clearScheduled();
+    };
+  }, [mountedTabs, markTabMounted]);
 
   useLayoutEffect(() => {
     const panels = panelRefs.current;
@@ -186,19 +260,23 @@ export function AppShell() {
       topBarScrolledSignal.value = isScrolled;
     };
 
-    const scrollCleanupFns: Array<() => void> = [];
-    panels.forEach((panel, idx) => {
-      if (!panel) return;
-      const onPaneScroll = () => {
-        if (idx === activeIndex) syncTopBarScrolled();
-      };
-      panel.addEventListener("scroll", onPaneScroll, { passive: true });
-      scrollCleanupFns.push(() => panel.removeEventListener("scroll", onPaneScroll));
-      getInnerScrollPanes(panel).forEach((pane) => {
-        pane.addEventListener("scroll", onPaneScroll, { passive: true });
-        scrollCleanupFns.push(() => pane.removeEventListener("scroll", onPaneScroll));
-      });
-    });
+    const onAnyScroll = (e: Event) => {
+      const activePanel = panels[activeIndex];
+      if (!activePanel) return;
+      const target = e.target;
+      if (
+        target === activePanel ||
+        (typeof Element !== "undefined" &&
+          target instanceof Element &&
+          activePanel.contains(target) &&
+          target.matches(".md-sticky-pane, .md-col-stack"))
+      ) {
+        syncTopBarScrolled();
+      }
+    };
+    if (mainEl) {
+      mainEl.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
+    }
     syncTopBarScrolled();
 
     const activateTab = (index: number) => {
@@ -466,6 +544,7 @@ export function AppShell() {
 
     const disposeTabSwitch = effect(() => {
       const nextTab = activeTabSignal.value;
+      markTabMounted(nextTab);
       const idx = TAB_ORDER.indexOf(nextTab);
       if (idx >= 0 && idx !== activeIndex) {
         activateTab(idx);
@@ -501,7 +580,9 @@ export function AppShell() {
         colorSchemeMq.removeEventListener("change", onColorSchemeChange);
       }
       window.removeEventListener("resize", onResize);
-      scrollCleanupFns.forEach((fn) => fn());
+      if (mainEl) {
+        mainEl.removeEventListener("scroll", onAnyScroll, { capture: true });
+      }
       if (currentTransition) {
         currentTransition.anims.forEach((anim) => anim.cancel());
         currentTransition = null;
@@ -510,7 +591,7 @@ export function AppShell() {
       unbindKeyboard();
       unbindHistory();
     };
-  }, []);
+  }, [markTabMounted]);
 
   return (
     <Fragment>
@@ -529,7 +610,7 @@ export function AppShell() {
             panelRefs.current[0] = el;
           }}
         >
-          <ReportTab />
+          {mountedTabs.has("panel-report") ? <ReportTab /> : null}
         </section>
 
         <section
@@ -540,7 +621,7 @@ export function AppShell() {
             panelRefs.current[1] = el;
           }}
         >
-          <CompatTab />
+          {mountedTabs.has("panel-compat") ? <CompatTab /> : null}
         </section>
 
         <section
@@ -551,7 +632,7 @@ export function AppShell() {
             panelRefs.current[2] = el;
           }}
         >
-          <DisplayTab />
+          {mountedTabs.has("panel-display") ? <DisplayTab /> : null}
         </section>
 
         <section
@@ -562,7 +643,7 @@ export function AppShell() {
             panelRefs.current[3] = el;
           }}
         >
-          <RuntimeTab />
+          {mountedTabs.has("panel-runtime") ? <RuntimeTab /> : null}
         </section>
 
         <section
@@ -573,7 +654,7 @@ export function AppShell() {
             panelRefs.current[4] = el;
           }}
         >
-          <LogsTab />
+          {mountedTabs.has("panel-logs") ? <LogsTab /> : null}
         </section>
       </main>
 

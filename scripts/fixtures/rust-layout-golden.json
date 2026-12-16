@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "heights_share": [
+    {"input":{"free":30,"tree_need":10,"failures_need":4,"timeline_need":8,"pin_timeline":false},"expected":{"tree":18,"failures":4,"timeline":8}},
+    {"input":{"free":30,"tree_need":10,"failures_need":4,"timeline_need":8,"pin_timeline":true},"expected":{"tree":18,"failures":4,"timeline":8}},
+    {"input":{"free":24,"tree_need":20,"failures_need":6,"timeline_need":8,"pin_timeline":false},"expected":{"tree":20,"failures":4,"timeline":0}},
+    {"input":{"free":24,"tree_need":20,"failures_need":6,"timeline_need":8,"pin_timeline":true},"expected":{"tree":12,"failures":4,"timeline":8}},
+    {"input":{"free":16,"tree_need":15,"failures_need":8,"timeline_need":8,"pin_timeline":true},"expected":{"tree":6,"failures":4,"timeline":6}},
+    {"input":{"free":12,"tree_need":10,"failures_need":5,"timeline_need":5,"pin_timeline":false},"expected":{"tree":8,"failures":4,"timeline":0}},
+    {"input":{"free":12,"tree_need":10,"failures_need":5,"timeline_need":5,"pin_timeline":true},"expected":{"tree":4,"failures":4,"timeline":4}},
+    {"input":{"free":8,"tree_need":20,"failures_need":5,"timeline_need":5,"pin_timeline":false},"expected":{"tree":4,"failures":4,"timeline":0}},
+    {"input":{"free":8,"tree_need":20,"failures_need":5,"timeline_need":5,"pin_timeline":true},"expected":{"tree":4,"failures":4,"timeline":0}},
+    {"input":{"free":6,"tree_need":10,"failures_need":3,"timeline_need":4,"pin_timeline":true},"expected":{"tree":4,"failures":2,"timeline":0}},
+    {"input":{"free":3,"tree_need":10,"failures_need":3,"timeline_need":4,"pin_timeline":true},"expected":{"tree":3,"failures":0,"timeline":0}},
+    {"input":{"free":20,"tree_need":5,"failures_need":0,"timeline_need":10,"pin_timeline":false},"expected":{"tree":10,"failures":0,"timeline":10}},
+    {"input":{"free":20,"tree_need":5,"failures_need":0,"timeline_need":10,"pin_timeline":true},"expected":{"tree":10,"failures":0,"timeline":10}}
+  ],
+  "time_axis": [
+    {"input":{"now_secs":0,"bar_cols":45},"expected":{"step_secs":1,"span_secs":1}},
+    {"input":{"now_secs":5,"bar_cols":45},"expected":{"step_secs":1,"span_secs":5}},
+    {"input":{"now_secs":18,"bar_cols":45},"expected":{"step_secs":5,"span_secs":20}},
+    {"input":{"now_secs":25,"bar_cols":27},"expected":{"step_secs":10,"span_secs":30}},
+    {"input":{"now_secs":45,"bar_cols":45},"expected":{"step_secs":10,"span_secs":50}},
+    {"input":{"now_secs":95,"bar_cols":45},"expected":{"step_secs":30,"span_secs":120}},
+    {"input":{"now_secs":180,"bar_cols":45},"expected":{"step_secs":60,"span_secs":180}},
+    {"input":{"now_secs":420,"bar_cols":45},"expected":{"step_secs":120,"span_secs":480}},
+    {"input":{"now_secs":900,"bar_cols":45},"expected":{"step_secs":300,"span_secs":900}},
+    {"input":{"now_secs":2400,"bar_cols":45},"expected":{"step_secs":600,"span_secs":2400}},
+    {"input":{"now_secs":5000,"bar_cols":45},"expected":{"step_secs":1800,"span_secs":5400}},
+    {"input":{"now_secs":15000,"bar_cols":36},"expected":{"step_secs":7200,"span_secs":21600}},
+    {"input":{"now_secs":40000,"bar_cols":18},"expected":{"step_secs":28800,"span_secs":57600}},
+    {"input":{"now_secs":72,"bar_cols":9},"expected":{"step_secs":120,"span_secs":120}},
+    {"input":{"now_secs":72,"bar_cols":90},"expected":{"step_secs":10,"span_secs":80}}
+  ],
+  "journal_classification": [
+    {"input":{"text":"ERROR! Failed to mount /vendor","reported":"other"},"expected":{"severity":"error","text":"Failed to mount /vendor"}},
+    {"input":{"text":"[WARN] thermal zone degraded","reported":"other"},"expected":{"severity":"warning","text":"thermal zone degraded"}},
+    {"input":{"text":"<CRIT> watchdog tripped","reported":"other"},"expected":{"severity":"error","text":"watchdog tripped"}},
+    {"input":{"text":"error: missing property","reported":"warning"},"expected":{"severity":"error","text":"missing property"}},
+    {"input":{"text":"WARN retrying in 5s","reported":"other"},"expected":{"severity":"warning","text":"retrying in 5s"}},
+    {"input":{"text":"warn lower-case needs delimiter","reported":"other"},"expected":{"severity":"other","text":"warn lower-case needs delimiter"}},
+    {"input":{"text":"FATAL:","reported":"warning"},"expected":{"severity":"warning","text":"FATAL:"}},
+    {"input":{"text":"   ERROR: trailing content missing no","reported":"other"},"expected":{"severity":"other","text":"   ERROR: trailing content missing no"}},
+    {"input":{"text":"plain daemon message","reported":"error"},"expected":{"severity":"error","text":"plain daemon message"}},
+    {"input":{"text":"plain daemon message","reported":"warning"},"expected":{"severity":"warning","text":"plain daemon message"}},
+    {"input":{"text":"plain daemon message","reported":"other"},"expected":{"severity":"other","text":"plain daemon message"}}
+  ],
+  "failure_column_widths": [
+    {"case":"wide_explained_with_reason","width":100,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]},{"label":"wifisar","reason":"timeout","journal_unreadable":false,"logs":[{"text":"WARN: retrying sensor probe","severity":"other"}]}],"expected":{"marker":1,"label":16,"telling":69,"reason":11}},
+    {"case":"medium_explained_drops_reason","width":42,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]},{"label":"wifisar","reason":"timeout","journal_unreadable":false,"logs":[{"text":"WARN: retrying sensor probe","severity":"other"}]}],"expected":{"marker":1,"label":16,"telling":23,"reason":0}},
+    {"case":"narrow_reserves_telling","width":24,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]}],"expected":{"marker":1,"label":16,"telling":5,"reason":0}},
+    {"case":"very_narrow_label_only","width":10,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]}],"expected":{"marker":1,"label":8,"telling":0,"reason":0}},
+    {"case":"tiny_marker_only","width":2,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]}],"expected":{"marker":1,"label":0,"telling":0,"reason":0}},
+    {"case":"zero_width","width":0,"items":[{"label":"vendor.qti.media","reason":"exit code 1","journal_unreadable":false,"logs":[{"text":"starting daemon","severity":"other"},{"text":"WARN: slow init","severity":"warning"},{"text":"[ERROR] Failed to bind control socket","severity":"other"}]}],"expected":{"marker":0,"label":0,"telling":0,"reason":0}},
+    {"case":"unreadable_journal_wide","width":80,"items":[{"label":"keystore2","reason":"exit status 2","journal_unreadable":true,"logs":[]}],"expected":{"marker":1,"label":9,"telling":54,"reason":13}},
+    {"case":"unexplained_no_telling","width":30,"items":[{"label":"very_long_daemon_name","reason":"","journal_unreadable":false,"logs":[]}],"expected":{"marker":1,"label":21,"telling":0,"reason":0}}
+  ],
+  "effective_columns": [
+    {"input":{"width":1080,"height":2376,"target_cols":68},"expected":68},
+    {"input":{"width":1440,"height":3168,"target_cols":68},"expected":68},
+    {"input":{"width":1220,"height":2712,"target_cols":72},"expected":72},
+    {"input":{"width":1800,"height":1920,"target_cols":68},"expected":76},
+    {"input":{"width":2560,"height":1600,"target_cols":68},"expected":106},
+    {"input":{"width":3008,"height":2128,"target_cols":72},"expected":103},
+    {"input":{"width":2376,"height":1080,"target_cols":68},"expected":110},
+    {"input":{"width":3168,"height":1440,"target_cols":80},"expected":130},
+    {"input":{"width":1920,"height":1080,"target_cols":128},"expected":168},
+    {"input":{"width":1080,"height":2376,"target_cols":20},"expected":44},
+    {"input":{"width":1080,"height":2376,"target_cols":200},"expected":128},
+    {"input":{"width":0,"height":0,"target_cols":68},"expected":68}
+  ]
+}

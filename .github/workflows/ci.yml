@@ -81,7 +81,9 @@ jobs:
       - name: Run Cargo Clippy (strict workspace lints, zero warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run workspace unit tests
+      - name: Run workspace unit tests (and export golden layout vectors)
+        env:
+          BOOTVINE_EXPORT_GOLDEN_JSON: /tmp/bootvine-layout-golden.json
         run: cargo test --workspace
 
       - name: Set up Node.js 22 for WebUI
@@ -106,7 +108,9 @@ jobs:
             exit 1
           fi
 
-      - name: Run WebUI contract tests (Node.js)
+      - name: Run WebUI contract tests (Node.js + Rust golden layout parity)
+        env:
+          BOOTVINE_GOLDEN_JSON: /tmp/bootvine-layout-golden.json
         run: node --test scripts/test-webui-contracts.mjs
 
   # ============================================================================
