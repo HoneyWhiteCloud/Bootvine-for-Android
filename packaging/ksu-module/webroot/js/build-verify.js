@@ -164,23 +164,75 @@
     return new TextEncoder().encode(lines.join("\n"));
   }
 
+  function validateManifestShape(info) {
+    if (!info || typeof info !== "object" || info.schema !== 1) return false;
+    if (!["release", "prerelease", "ci", "local"].includes(info.channel)) return false;
+    if (typeof info.version !== "string" || !info.version) return false;
+    if (!Number.isInteger(info.versionCode) || info.versionCode <= 0) return false;
+    if (typeof info.commit !== "string" || !info.commit) return false;
+    if (!Array.isArray(info.bins) || info.bins.length === 0 || !info.bins.every(isHex64)) return false;
+    if (!info.files || typeof info.files !== "object") return false;
+    const fileKeys = Object.keys(info.files);
+    if (fileKeys.length < 10) return false;
+    for (const k of fileKeys) {
+      if (!isSafeRelPath(k) || !isHex64(info.files[k])) return false;
+    }
+    if (typeof info.signature !== "string" || !/^[0-9a-f]{512}$/.test(info.signature)) {
+      return false;
+    }
+    return true;
+  }
+
+  function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+
+  function bytesToBase64Url(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  let cachedWebCryptoSubtle = null;
+  let cachedWebCryptoKeyPromise = null;
+
+  function getWebCryptoPublicKey(subtle) {
+    if (cachedWebCryptoSubtle === subtle && cachedWebCryptoKeyPromise) {
+      return cachedWebCryptoKeyPromise;
+    }
+    const jwk = {
+      kty: "RSA",
+      n: bytesToBase64Url(hexToBytes(OFFICIAL_PUBLIC_MODULUS_HEX)),
+      e: "AQAB",
+      alg: "RS256",
+      ext: false,
+    };
+    cachedWebCryptoSubtle = subtle;
+    cachedWebCryptoKeyPromise = subtle
+      .importKey(
+        "jwk",
+        jwk,
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        false,
+        ["verify"]
+      )
+      .catch((err) => {
+        cachedWebCryptoSubtle = null;
+        cachedWebCryptoKeyPromise = null;
+        throw err;
+      });
+    return cachedWebCryptoKeyPromise;
+  }
+
   function verifyManifestSignature(info) {
     try {
-      if (!info || typeof info !== "object" || info.schema !== 1) return false;
-      if (!["release", "prerelease", "ci", "local"].includes(info.channel)) return false;
-      if (typeof info.version !== "string" || !info.version) return false;
-      if (!Number.isInteger(info.versionCode) || info.versionCode <= 0) return false;
-      if (typeof info.commit !== "string" || !info.commit) return false;
-      if (!Array.isArray(info.bins) || info.bins.length === 0 || !info.bins.every(isHex64)) return false;
-      if (!info.files || typeof info.files !== "object") return false;
-      const fileKeys = Object.keys(info.files);
-      if (fileKeys.length < 10) return false;
-      for (const k of fileKeys) {
-        if (!isSafeRelPath(k) || !isHex64(info.files[k])) return false;
-      }
-      if (typeof info.signature !== "string" || !/^[0-9a-f]{512}$/.test(info.signature)) {
-        return false;
-      }
+      if (!validateManifestShape(info)) return false;
 
       const nBig = BigInt(`0x${OFFICIAL_PUBLIC_MODULUS_HEX}`);
       const sBig = BigInt(`0x${info.signature}`);
@@ -218,6 +270,39 @@
     } catch (_) {
       return false;
     }
+  }
+
+  async function verifyManifestSignatureAsync(info) {
+    if (!validateManifestShape(info)) return false;
+    const cryptoObj =
+      typeof globalThis !== "undefined" && globalThis.crypto
+        ? globalThis.crypto
+        : typeof window !== "undefined" && window.crypto
+          ? window.crypto
+          : null;
+    const subtle = cryptoObj && cryptoObj.subtle ? cryptoObj.subtle : null;
+    if (
+      subtle &&
+      typeof subtle.importKey === "function" &&
+      typeof subtle.verify === "function"
+    ) {
+      try {
+        const key = await getWebCryptoPublicKey(subtle);
+        const sigBytes = hexToBytes(info.signature);
+        const payload = buildCanonicalBytes(info);
+        return Boolean(
+          await subtle.verify(
+            { name: "RSASSA-PKCS1-v1_5" },
+            key,
+            sigBytes,
+            payload
+          )
+        );
+      } catch (_) {
+        return verifyManifestSignature(info);
+      }
+    }
+    return verifyManifestSignature(info);
   }
 
   function formatMetaLabel(info) {
@@ -316,6 +401,44 @@
 
   let bannerResizeObserver = null;
   let lastBannerOffsetPx = -1;
+  let bannerTransitionRestoreHandle = 0;
+  let bannerTransitionRestoreUsesRaf = false;
+  let bannerTransitionLockedPanels = [];
+
+  function clearBannerTransitionLock() {
+    if (bannerTransitionRestoreHandle) {
+      if (bannerTransitionRestoreUsesRaf && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(bannerTransitionRestoreHandle);
+      } else {
+        clearTimeout(bannerTransitionRestoreHandle);
+      }
+      bannerTransitionRestoreHandle = 0;
+      bannerTransitionRestoreUsesRaf = false;
+    }
+    for (let i = 0; i < bannerTransitionLockedPanels.length; i += 1) {
+      bannerTransitionLockedPanels[i].classList.remove("no-banner-offset-transition");
+    }
+    bannerTransitionLockedPanels = [];
+  }
+
+  function scheduleBannerTransitionRestore(panels) {
+    bannerTransitionLockedPanels = panels.slice();
+    const restore = () => {
+      bannerTransitionRestoreHandle = 0;
+      bannerTransitionRestoreUsesRaf = false;
+      for (let i = 0; i < bannerTransitionLockedPanels.length; i += 1) {
+        bannerTransitionLockedPanels[i].classList.remove("no-banner-offset-transition");
+      }
+      bannerTransitionLockedPanels = [];
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      bannerTransitionRestoreUsesRaf = true;
+      bannerTransitionRestoreHandle = window.requestAnimationFrame(restore);
+    } else {
+      bannerTransitionRestoreUsesRaf = false;
+      bannerTransitionRestoreHandle = window.setTimeout(restore, 0);
+    }
+  }
 
   function ensureBannerObserver() {
     if (bannerResizeObserver || typeof ResizeObserver !== "function") return;
@@ -361,10 +484,42 @@
     const rectH = hasVisible ? Math.ceil(stack.getBoundingClientRect().height) : 0;
     const nextPx = hasVisible ? rectH : 0;
     if (nextPx !== lastBannerOffsetPx) {
+      const prevPx = lastBannerOffsetPx;
       lastBannerOffsetPx = nextPx;
+      const delta = prevPx >= 0 ? nextPx - prevPx : 0;
+      const compensated = [];
+
+      if (delta !== 0 && typeof document.querySelectorAll === "function") {
+        clearBannerTransitionLock();
+        const panels = document.querySelectorAll(".tab-view");
+        for (let i = 0; i < panels.length; i += 1) {
+          const panel = panels[i];
+          if (panel && typeof panel.scrollTop === "number" && panel.scrollTop > 0) {
+            const targetScrollTop = Math.max(0, panel.scrollTop + delta);
+            if (panel.classList && typeof panel.classList.add === "function") {
+              panel.classList.add("no-banner-offset-transition");
+            }
+            compensated.push({ panel, targetScrollTop });
+          }
+        }
+      }
+
       if (document.documentElement && document.documentElement.style) {
         document.documentElement.style.setProperty("--banner-offset", `${nextPx}px`);
       }
+
+      if (compensated.length > 0) {
+        const locked = [];
+        for (let i = 0; i < compensated.length; i += 1) {
+          const item = compensated[i];
+          // Flush style/layout before writing scrollTop so padding-top updates in the same frame.
+          void item.panel.offsetTop;
+          item.panel.scrollTop = item.targetScrollTop;
+          locked.push(item.panel);
+        }
+        scheduleBannerTransitionRestore(locked);
+      }
+
       if (UI.sim && typeof UI.sim.syncStickyColumns === "function") {
         UI.sim.syncStickyColumns(false);
       }
@@ -489,7 +644,7 @@
 
   async function runLiveVerify() {
     const info = window.BootvineBuildInfo || null;
-    const sigValid = verifyManifestSignature(info);
+    const sigValid = await verifyManifestSignatureAsync(info);
     if (!sigValid) {
       liveVerifyDone = true;
       jsVerdict = classifyBuildStatus(info, false, false);
@@ -549,6 +704,7 @@
 
   UI.buildVerify = {
     verifyManifestSignature,
+    verifyManifestSignatureAsync,
     classifyBuildStatus,
     classifyNativeReportMeta,
     evaluateInitialSync,

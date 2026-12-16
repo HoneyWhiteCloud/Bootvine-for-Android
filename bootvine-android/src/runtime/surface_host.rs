@@ -3,6 +3,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, ErrorKind, Write},
+    mem::take,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     str::from_utf8,
@@ -11,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bootvine_android::android_config::{FullAndroidConfig, IconMode, decode_utf8_lenient};
+use bootvine_android::{
+    android_config::{FullAndroidConfig, IconMode, decode_utf8_lenient},
+    monotonic_clock::monotonic_now,
+};
 
 use super::is_sys_boot_completed;
 
@@ -128,12 +132,22 @@ impl Drop for SurfaceHostProcess {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SurfaceBootState {
+    pub(super) boot_completed: bool,
+    pub(super) bootanim_exited: bool,
+    pub(super) received_any: bool,
+}
+
 pub(super) struct SurfaceSession {
     proc: SurfaceHostProcess,
     line_rx: Receiver<String>,
     pub(super) cols: u16,
     pub(super) rows: u16,
     pub(super) nerd_icons: bool,
+    connected_at: Duration,
+    boot_state: SurfaceBootState,
+    pending_grid_changed: bool,
 }
 
 #[derive(Default)]
@@ -574,11 +588,13 @@ impl SurfaceSession {
             cols,
             rows,
             nerd_icons,
+            connected_at: monotonic_now(),
+            boot_state: SurfaceBootState::default(),
+            pending_grid_changed: false,
         })
     }
 
-    pub(super) fn poll_grid_resize(&mut self, icon_mode: IconMode) -> bool {
-        let mut changed = false;
+    pub(super) fn drain_messages(&mut self, icon_mode: IconMode) {
         while let Ok(line) = self.line_rx.try_recv() {
             if let Some((cols, rows, surface_nerd)) = parse_grid_handshake(&line) {
                 let nerd_icons = icon_mode.resolve(surface_nerd);
@@ -586,11 +602,27 @@ impl SurfaceSession {
                     self.cols = cols;
                     self.rows = rows;
                     self.nerd_icons = nerd_icons;
-                    changed = true;
+                    self.pending_grid_changed = true;
                 }
+            } else if let Some((boot_completed, bootanim_exited)) = parse_state_line(&line) {
+                self.boot_state.boot_completed = boot_completed;
+                self.boot_state.bootanim_exited = bootanim_exited;
+                self.boot_state.received_any = true;
             }
         }
-        changed
+    }
+
+    pub(super) fn poll_grid_resize(&mut self, icon_mode: IconMode) -> bool {
+        self.drain_messages(icon_mode);
+        take(&mut self.pending_grid_changed)
+    }
+
+    pub(super) const fn boot_state(&self) -> SurfaceBootState {
+        self.boot_state
+    }
+
+    pub(super) const fn connected_at(&self) -> Duration {
+        self.connected_at
     }
 
     pub(super) fn send_frame(&mut self, packet: &[u8]) -> io::Result<()> {
@@ -615,4 +647,23 @@ pub(super) fn parse_grid_handshake(line: &str) -> Option<(u16, u16, bool)> {
     let rows: u16 = parts.next()?.parse().inspect_err(|_| ()).ok()?;
     let nerd = parts.next()? == "1";
     Some((cols.max(40), rows.max(20), nerd))
+}
+
+pub(super) fn parse_state_line(line: &str) -> Option<(bool, bool)> {
+    let rest = line.trim().strip_prefix("STATE ")?;
+    let mut parts = rest.split_whitespace();
+    let boot_completed = match parts.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let bootanim_exited = match parts.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((boot_completed, bootanim_exited))
 }

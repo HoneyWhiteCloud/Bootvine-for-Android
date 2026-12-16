@@ -84,12 +84,17 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace
 
+      - name: Run WebUI contract tests (Node.js)
+        run: node --test scripts/test-webui-contracts.mjs
+
   # ============================================================================
   # Job 2: Multi-ABI Android NDK Cross-Compilation & Module Packaging Smoke Test
   # ============================================================================
   build-android:
     name: Android Cross-Compile & Package
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -144,6 +149,9 @@ jobs:
 
       - name: Prepare Nerd Font & compile SurfaceHost DEX jar
         run: bash ./scripts/prepare-ci-assets.sh
+
+      - name: Run SurfaceHost Host JVM unit tests
+        run: bash ./scripts/test-surface-host-jvm.sh
 
       - name: Build multi-ABI binaries & flashable KSU/Magisk module ZIPs
         env:

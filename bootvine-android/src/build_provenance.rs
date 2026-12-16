@@ -420,43 +420,130 @@ fn shl1_mod_2048(a: &mut [u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) {
     }
 }
 
-fn add_mod_2048(a: &mut [u64; RSA_LIMBS], b: &[u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) {
-    let mut carry = false;
-    for idx in 0..RSA_LIMBS {
-        let (sum1, c1) = a[idx].overflowing_add(b[idx]);
-        let (sum2, c2) = sum1.overflowing_add(u64::from(carry));
-        a[idx] = sum2;
-        carry = c1 || c2;
-    }
-    if carry || cmp_2048(a, modulus) != Ordering::Less {
-        sub_assign_2048(a, modulus);
-    }
+const fn split_u128(val: u128) -> (u64, u64) {
+    let bytes = val.to_le_bytes();
+    let lo = u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    let hi = u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    (lo, hi)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Montgomery n0' = -N^{-1} mod 2^64 is defined by 64-bit modular arithmetic modulo 2^64"
+)]
+fn mont_n0_prime(n0: u64) -> u64 {
+    let mut inv = 1_u64;
+    for _ in 0..6 {
+        let prod = n0.wrapping_mul(inv);
+        inv = inv.wrapping_mul(2_u64.wrapping_sub(prod));
+    }
+    inv.wrapping_neg()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Montgomery reduction quotient m = t[0] * n0' mod 2^64 is defined by 64-bit modular multiplication"
+)]
+fn mont_mul_2048(
+    a: &[u64; RSA_LIMBS],
+    b: &[u64; RSA_LIMBS],
+    modulus: &[u64; RSA_LIMBS],
+    n0_prime: u64,
+) -> [u64; RSA_LIMBS] {
+    let mut t = [0_u64; RSA_LIMBS + 2];
+    for &ai in a {
+        let ai_wide = u128::from(ai);
+        let mut carry = 0_u64;
+        for j in 0..RSA_LIMBS {
+            let prod = ai_wide * u128::from(b[j]) + u128::from(t[j]) + u128::from(carry);
+            let (lo, hi) = split_u128(prod);
+            t[j] = lo;
+            carry = hi;
+        }
+        let top_sum = u128::from(t[RSA_LIMBS]) + u128::from(carry);
+        let (top_lo, top_hi) = split_u128(top_sum);
+        t[RSA_LIMBS] = top_lo;
+        t[RSA_LIMBS + 1] = top_hi;
+
+        let m = t[0].wrapping_mul(n0_prime);
+        let m_wide = u128::from(m);
+        let (_, mut red_carry) = split_u128(u128::from(t[0]) + m_wide * u128::from(modulus[0]));
+        for j in 1..RSA_LIMBS {
+            let prod = m_wide * u128::from(modulus[j]) + u128::from(t[j]) + u128::from(red_carry);
+            let (lo, hi) = split_u128(prod);
+            t[j - 1] = lo;
+            red_carry = hi;
+        }
+        let red_top = u128::from(t[RSA_LIMBS]) + u128::from(red_carry);
+        let (red_lo, red_hi) = split_u128(red_top);
+        t[RSA_LIMBS - 1] = red_lo;
+        t[RSA_LIMBS] = t[RSA_LIMBS + 1]
+            .checked_add(red_hi)
+            .expect("Montgomery carry <= 2");
+        t[RSA_LIMBS + 1] = 0;
+    }
+
+    let mut out = [0_u64; RSA_LIMBS];
+    out.copy_from_slice(&t[..RSA_LIMBS]);
+    if t[RSA_LIMBS] != 0 || cmp_2048(&out, modulus) != Ordering::Less {
+        sub_assign_2048(&mut out, modulus);
+    }
+    out
+}
+
+fn mont_r2_mod_2048(modulus: &[u64; RSA_LIMBS], n0_prime: u64) -> [u64; RSA_LIMBS] {
+    let mut x = [0_u64; RSA_LIMBS];
+    if modulus[RSA_LIMBS - 1] >= (1_u64 << 63) {
+        let mut borrow = false;
+        for idx in 0..RSA_LIMBS {
+            let (diff1, b1) = 0_u64.overflowing_sub(modulus[idx]);
+            let (diff2, b2) = diff1.overflowing_sub(u64::from(borrow));
+            x[idx] = diff2;
+            borrow = b1 || b2;
+        }
+    } else {
+        x[0] = 1;
+        for _ in 0..2048 {
+            shl1_mod_2048(&mut x, modulus);
+        }
+    }
+    for _ in 0..64 {
+        shl1_mod_2048(&mut x, modulus);
+    }
+    for _ in 0..5 {
+        x = mont_mul_2048(&x, &x, modulus, n0_prime);
+    }
+    x
+}
+
+#[cfg(test)]
 fn mul_mod_2048(
     a: &[u64; RSA_LIMBS],
     b: &[u64; RSA_LIMBS],
     modulus: &[u64; RSA_LIMBS],
 ) -> [u64; RSA_LIMBS] {
-    let mut acc = [0u64; RSA_LIMBS];
-    for limb_idx in (0..RSA_LIMBS).rev() {
-        let word = a[limb_idx];
-        for bit in (0..64).rev() {
-            shl1_mod_2048(&mut acc, modulus);
-            if ((word >> bit) & 1) == 1 {
-                add_mod_2048(&mut acc, b, modulus);
-            }
-        }
-    }
-    acc
+    let n0_prime = mont_n0_prime(modulus[0]);
+    let r2 = mont_r2_mod_2048(modulus, n0_prime);
+    let a_mont = mont_mul_2048(a, &r2, modulus, n0_prime);
+    mont_mul_2048(&a_mont, b, modulus, n0_prime)
 }
 
 fn pow_65537_mod_2048(sig: &[u64; RSA_LIMBS], modulus: &[u64; RSA_LIMBS]) -> [u64; RSA_LIMBS] {
-    let mut cur = *sig;
+    let n0_prime = mont_n0_prime(modulus[0]);
+    let r2 = mont_r2_mod_2048(modulus, n0_prime);
+    let sig_mont = mont_mul_2048(sig, &r2, modulus, n0_prime);
+    let mut cur = sig_mont;
     for _ in 0..16 {
-        cur = mul_mod_2048(&cur, &cur, modulus);
+        cur = mont_mul_2048(&cur, &cur, modulus, n0_prime);
     }
-    mul_mod_2048(&cur, sig, modulus)
+    let res_mont = mont_mul_2048(&cur, &sig_mont, modulus, n0_prime);
+    let mut one = [0_u64; RSA_LIMBS];
+    one[0] = 1;
+    mont_mul_2048(&res_mont, &one, modulus, n0_prime)
 }
 
 #[must_use]
@@ -464,6 +551,9 @@ pub fn verify_rsa2048_pkcs1_v15_sha256(message: &[u8], sig_hex: &str) -> bool {
     let Some(modulus) = parse_lower_hex_2048(OFFICIAL_PUBLIC_MODULUS_HEX) else {
         return false;
     };
+    if (modulus[0] & 1) == 0 {
+        return false;
+    }
     let Some(sig) = parse_lower_hex_2048(sig_hex) else {
         return false;
     };
@@ -986,5 +1076,44 @@ mod tests {
             b"bootvine-rsa2048-selftest-v1",
             &flipped
         ));
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verifies 64-bit modular arithmetic identity N * (-N^{-1}) + 1 == 0 mod 2^64"
+    )]
+    fn montgomery_n0_prime_and_mul_mod_2048_match_exact_identities() {
+        let modulus = parse_lower_hex_2048(OFFICIAL_PUBLIC_MODULUS_HEX).expect("valid modulus");
+        let n0_prime = mont_n0_prime(modulus[0]);
+        assert_eq!(modulus[0].wrapping_mul(n0_prime).wrapping_add(1), 0);
+
+        let mut one = [0_u64; RSA_LIMBS];
+        one[0] = 1;
+        let mut a = [0_u64; RSA_LIMBS];
+        a[0] = 0x1234_5678_9abc_def0;
+        a[1] = 0x0fed_cba9_8765_4321;
+        let mut b = [0_u64; RSA_LIMBS];
+        b[0] = 0x0000_0001_0000_0003;
+
+        assert_eq!(mul_mod_2048(&a, &one, &modulus), a);
+        assert_eq!(
+            mul_mod_2048(&a, &b, &modulus),
+            mul_mod_2048(&b, &a, &modulus)
+        );
+
+        let mut mod_minus_one = modulus;
+        mod_minus_one[0] -= 1;
+        assert_eq!(mul_mod_2048(&mod_minus_one, &mod_minus_one, &modulus), one);
+
+        let mut small_odd_mod = [0_u64; RSA_LIMBS];
+        small_odd_mod[0] = 97;
+        let mut x = [0_u64; RSA_LIMBS];
+        x[0] = 13;
+        let mut y = [0_u64; RSA_LIMBS];
+        y[0] = 19;
+        let mut expected = [0_u64; RSA_LIMBS];
+        expected[0] = (13 * 19) % 97;
+        assert_eq!(mul_mod_2048(&x, &y, &small_odd_mod), expected);
     }
 }

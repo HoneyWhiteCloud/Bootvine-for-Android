@@ -22,7 +22,7 @@ use bootvine_android::{
     monotonic_clock::monotonic_now,
     synthesizer::SynthesizerOptions,
 };
-use bootvine_screen::boot_model::boot_origin::BootOrigin;
+use bootvine_screen::boot_model::{BootChange, BootState, boot_origin::BootOrigin};
 
 pub(super) use self::{
     live_boot::run_live_boot,
@@ -31,10 +31,11 @@ pub(super) use self::{
 #[cfg(test)]
 use self::{
     live_boot::{
-        SurfaceWait, is_bootanim_exited_in_props, is_bootanim_started_or_finished_in_props,
-        is_sys_boot_completed_in_props, is_zygote_running_in_props,
-        should_exit_after_boot_finished, should_exit_live_loop_after_render,
-        should_persist_live_report, wait_for_surfaceflinger_ready_with,
+        StageTwoPropPollMode, SurfaceWait, decide_stage_two_prop_poll, is_bootanim_exited_in_props,
+        is_bootanim_started_or_finished_in_props, is_sys_boot_completed_in_props,
+        is_zygote_running_in_props, should_exit_after_boot_finished,
+        should_exit_live_loop_after_render, should_persist_live_report,
+        wait_for_surfaceflinger_ready_with,
     },
     renderer::{
         CachedRenderState, advance_frame_deadline, glyphs_for, render_frame_buffer,
@@ -45,9 +46,10 @@ use self::{
         pump_preview_events, resolve_dump_text_dimensions,
     },
     surface_host::{
-        SurfaceHostProcess, ZygoteRuntimeEnv, await_surface_handshake, build_surface_host_command,
-        is_matching_running_zygote, parse_grid_handshake, parse_init_environ_exports,
-        parse_zygote_rc_setenv, sanitize_preload_entries, spawn_surface_stdout_reader,
+        SurfaceBootState, SurfaceHostProcess, ZygoteRuntimeEnv, await_surface_handshake,
+        build_surface_host_command, is_matching_running_zygote, parse_grid_handshake,
+        parse_init_environ_exports, parse_state_line, parse_zygote_rc_setenv,
+        sanitize_preload_entries, spawn_surface_stdout_reader,
     },
     watchers::{
         SingleInstanceGuard, VendorProbeCursor, poll_incremental_file,
@@ -58,6 +60,15 @@ use self::{
 const LIVE_REPORT_PATH: &str = "/dev/bootvine-report.json";
 const INSTANCE_LOCK_PATH: &str = "/dev/.bootvine.flock";
 const INSTANCE_PID_PATH: &str = "/dev/bootvine.pid";
+
+pub(super) fn apply_state_change(
+    state: &mut BootState,
+    state_generation: &mut u64,
+    change: BootChange,
+) {
+    state.apply(change);
+    *state_generation = state_generation.checked_add(1).unwrap_or(1);
+}
 
 fn build_synth_options(cfg: &FullAndroidConfig) -> SynthesizerOptions {
     let mut opts = SynthesizerOptions {

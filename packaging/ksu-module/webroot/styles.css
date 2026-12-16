@@ -795,6 +795,11 @@ p {
   transform-origin: 50% 38%;
 }
 
+.tab-view.no-banner-offset-transition {
+  transition: none;
+  overflow-anchor: none;
+}
+
 .md-col-stack {
   display: contents;
 }

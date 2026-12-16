@@ -71,7 +71,7 @@ if [ -n "${ANDROID_PLATFORM_VERSION:-}" ] && [ -f "$SDK_ROOT/platforms/${ANDROID
   ANDROID_JAR="$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}/android.jar"
 fi
 if [ -z "$ANDROID_JAR" ]; then
-  for api in 37.0 37 36.1 36 35 34 33 31 30 29; do
+  for api in 38.0 38 37.1 37.0 37 36.1 36 35 34 33 31 30 29; do
     candidate="$SDK_ROOT/platforms/android-${api}/android.jar"
     if [ -f "$candidate" ]; then
       ANDROID_JAR="$candidate"

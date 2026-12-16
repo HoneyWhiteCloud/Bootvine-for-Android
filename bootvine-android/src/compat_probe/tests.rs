@@ -4,8 +4,11 @@ use super::*;
 fn resolves_sdk_preferring_supported_levels_over_masked_fallbacks() {
     for (installer, build_prop, system, build, dump, level, source) in [
         ("37", "37", "21", "21", "21", 37, "installer_api"),
+        ("38", "38", "21", "21", "21", 38, "installer_api"),
         ("21", "37", "21", "21", "21", 37, "system_build_prop"),
+        ("21", "38", "21", "21", "21", 38, "system_build_prop"),
         ("", "", "37", "21", "21", 37, "ro.system.build.version.sdk"),
+        ("", "", "38", "21", "21", 38, "ro.system.build.version.sdk"),
         ("invalid", "", "0", "29\n", "21", 29, "ro.build.version.sdk"),
         ("", "", "", "", "29", 29, "getprop_dump_sdk"),
         ("28", "28", "28", "28", "28", 28, "installer_api"),
@@ -174,6 +177,8 @@ fn blast_layer_threshold_starts_at_android_12_sdk_31() {
     assert_eq!(graphics_layer_tag(31), "BLAST");
     assert_eq!(graphics_layer_tag(33), "BLAST");
     assert_eq!(graphics_layer_tag(36), "BLAST");
+    assert_eq!(graphics_layer_tag(37), "BLAST");
+    assert_eq!(graphics_layer_tag(38), "BLAST");
 }
 
 #[test]
@@ -289,6 +294,39 @@ fn android_release_anti_spoofing_rejects_masked_6_0_1_on_modern_sdk() {
 
     let legacy_resolved = resolve_android_release(masked_props, 23, |_| None);
     assert_eq!(legacy_resolved, "6.0.1");
+}
+
+#[test]
+fn android_release_resolves_android_17_and_18_with_and_without_masking() {
+    let direct_17 = "[ro.system.build.version.release]: [17]\n";
+    assert_eq!(resolve_android_release(direct_17, 37, |_| None), "17");
+
+    let direct_18 = "[ro.system.build.version.release]: [18]\n";
+    assert_eq!(resolve_android_release(direct_18, 38, |_| None), "18");
+
+    let masked_props =
+        "[ro.system.build.version.release]: [6.0.1]\n[ro.build.version.release]: [6.0.1]\n";
+    for (sdk, rel) in [(37_u32, "17"), (38_u32, "18")] {
+        let resolved = resolve_android_release(masked_props, sdk, |key| {
+            if key == "ro.system.build.version.release" {
+                Some(format!("{rel}\n"))
+            } else {
+                Some("6.0.1\n".to_owned())
+            }
+        });
+        assert_eq!(resolved, rel);
+    }
+
+    let partial_masked =
+        "[ro.system.build.version.release]: [6.0.1]\n[ro.build.version.release]: [18]\n";
+    assert_eq!(resolve_android_release(partial_masked, 38, |_| None), "18");
+
+    let both_masked =
+        "[ro.system.build.version.release]: [6.0.1]\n[ro.build.version.release]: [6.0.1]\n";
+    assert_eq!(
+        resolve_android_release(both_masked, 38, |_| Some("6.0.1\n".to_owned())),
+        "unknown"
+    );
 }
 
 #[test]

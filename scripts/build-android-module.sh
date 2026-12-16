@@ -71,7 +71,7 @@ INSTALLED_TARGETS="$(rustup target list --installed 2>/dev/null || true)"
 resolve_target_api() {
   local sysroot_subdir="$1"
   local api=""
-  for candidate_api in 29 30 31 32 33 34 35 36 37; do
+  for candidate_api in 29 30 31 32 33 34 35 36 37 38; do
     if [ -d "$SYSROOT/usr/lib/$sysroot_subdir/$candidate_api" ]; then
       api="$candidate_api"
       break
@@ -98,7 +98,7 @@ build_android_target() {
   local clang_triple="${clang_prefix}${target_api}"
   local wrapper_bin="$WRAP_DIR/${clang_triple}-clang"
 
-  echo "==> Compiling $abi_label ($rust_target) against Bionic API $target_api (Android 10–17)..."
+  echo "==> Compiling $abi_label ($rust_target) against Bionic API $target_api (Android 10–18)..."
   cat > "$wrapper_bin" <<EOF
 #!/usr/bin/env bash
 exec "$CLANG_BIN" \\

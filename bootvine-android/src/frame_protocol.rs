@@ -103,15 +103,26 @@ fn is_skip_cell(cell: &Cell) -> bool {
     cell.diff_option == CellDiffOption::Skip
 }
 
-fn collect_dirty_mask(previous: Option<&Buffer>, current: &Buffer, full_clear: bool) -> Vec<bool> {
+fn fill_dirty_mask(
+    previous: Option<&Buffer>,
+    current: &Buffer,
+    full_clear: bool,
+    base_dirty: &mut Vec<bool>,
+    expanded: &mut Vec<bool>,
+) -> usize {
     let total = current.content.len();
     if full_clear {
-        return vec![true; total];
+        expanded.clear();
+        expanded.resize(total, true);
+        return total;
     }
     let Some(prev) = previous else {
-        return vec![true; total];
+        expanded.clear();
+        expanded.resize(total, true);
+        return total;
     };
-    let mut base_dirty = vec![false; total];
+    base_dirty.clear();
+    base_dirty.resize(total, false);
     let mut any_dirty = false;
     for (index, cell) in current.content.iter().enumerate() {
         let unchanged = prev
@@ -123,9 +134,11 @@ fn collect_dirty_mask(previous: Option<&Buffer>, current: &Buffer, full_clear: b
     }
     if !any_dirty {
         // Idle frame: nothing to expand for wide/skip neighbours.
-        return base_dirty;
+        expanded.clear();
+        return 0;
     }
-    let mut expanded = base_dirty.clone();
+    expanded.clear();
+    expanded.extend_from_slice(base_dirty);
     let width = usize::from(current.area.width);
     if width > 0 {
         for (index, &is_dirty) in base_dirty.iter().enumerate() {
@@ -157,31 +170,50 @@ fn collect_dirty_mask(previous: Option<&Buffer>, current: &Buffer, full_clear: b
             }
         }
     }
-    expanded
+    expanded.iter().filter(|&&dirty| dirty).count()
 }
 
-#[must_use]
-pub fn encode_frame_diff(previous: Option<&Buffer>, current: &Buffer) -> Vec<u8> {
+pub fn encode_unchanged_header_into(cols: u16, rows: u16, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(13);
+    out.extend_from_slice(&FRAME_MAGIC);
+    out.extend_from_slice(&cols.to_be_bytes());
+    out.extend_from_slice(&rows.to_be_bytes());
+    out.push(0);
+    out.extend_from_slice(&0_u32.to_be_bytes());
+}
+
+pub fn encode_frame_diff_into(
+    previous: Option<&Buffer>,
+    current: &Buffer,
+    base_dirty: &mut Vec<bool>,
+    expanded: &mut Vec<bool>,
+    out: &mut Vec<u8>,
+) {
     let cols = current.area.width;
     let rows = current.area.height;
     let full_clear = previous.is_none_or(|prev| prev.area != current.area);
-    let dirty_mask = collect_dirty_mask(previous, current, full_clear);
-    let estimated_dirty = if full_clear {
-        current.content.len()
-    } else {
-        dirty_mask.iter().filter(|&&dirty| dirty).count()
-    };
+    let estimated_dirty = fill_dirty_mask(previous, current, full_clear, base_dirty, expanded);
 
-    let mut out = Vec::with_capacity(13 + estimated_dirty * 14);
+    out.clear();
+    let reserve_bytes = estimated_dirty
+        .checked_mul(14)
+        .and_then(|n| n.checked_add(13))
+        .unwrap_or(13);
+    out.reserve(reserve_bytes);
     out.extend_from_slice(&FRAME_MAGIC);
     out.extend_from_slice(&cols.to_be_bytes());
     out.extend_from_slice(&rows.to_be_bytes());
     out.push(u8::from(full_clear));
     out.extend_from_slice(&0_u32.to_be_bytes());
 
+    if estimated_dirty == 0 {
+        return;
+    }
+
     let mut count = 0_u32;
     for (index, cell) in current.content.iter().enumerate() {
-        if !dirty_mask[index] {
+        if !expanded[index] {
             continue;
         }
         let (col, row) = current.pos_of(index);
@@ -223,6 +255,14 @@ pub fn encode_frame_diff(previous: Option<&Buffer>, current: &Buffer) -> Vec<u8>
         count = count.checked_add(1).expect("frame cell count fits in u32");
     }
     out[9..13].copy_from_slice(&count.to_be_bytes());
+}
+
+#[must_use]
+pub fn encode_frame_diff(previous: Option<&Buffer>, current: &Buffer) -> Vec<u8> {
+    let mut base_dirty = Vec::new();
+    let mut expanded = Vec::new();
+    let mut out = Vec::new();
+    encode_frame_diff_into(previous, current, &mut base_dirty, &mut expanded, &mut out);
     out
 }
 
@@ -483,5 +523,48 @@ mod tests {
         oob_row[13..15].copy_from_slice(&0u16.to_be_bytes()); // col == 0
         oob_row[15..17].copy_from_slice(&2u16.to_be_bytes()); // row == rows
         assert_eq!(decode_frame_packet(&oob_row), None);
+    }
+
+    #[test]
+    fn encode_frame_diff_into_matches_wrapper_and_reuses_buffers() {
+        let area = Rect::new(0, 0, 6, 2);
+        let mut first = Buffer::empty(area);
+        first.set_string(0, 0, "中a", Style::new().fg(Color::Green).bold());
+
+        let mut base_dirty = Vec::new();
+        let mut expanded = Vec::new();
+        let mut out = Vec::new();
+
+        encode_frame_diff_into(None, &first, &mut base_dirty, &mut expanded, &mut out);
+        assert_eq!(out, encode_frame_diff(None, &first));
+        let cap_after_first = out.capacity();
+        let dirty_cap = expanded.capacity();
+
+        let mut second = first.clone();
+        second.set_string(2, 0, "bc", Style::new().fg(Color::Yellow));
+        encode_frame_diff_into(
+            Some(&first),
+            &second,
+            &mut base_dirty,
+            &mut expanded,
+            &mut out,
+        );
+        assert_eq!(out, encode_frame_diff(Some(&first), &second));
+        assert_eq!(out.capacity(), cap_after_first);
+        assert_eq!(expanded.capacity(), dirty_cap);
+
+        encode_frame_diff_into(
+            Some(&second),
+            &second,
+            &mut base_dirty,
+            &mut expanded,
+            &mut out,
+        );
+        assert_eq!(out.len(), 13);
+        assert_eq!(out, encode_frame_diff(Some(&second), &second));
+
+        let mut unchanged_header = Vec::new();
+        encode_unchanged_header_into(6, 2, &mut unchanged_header);
+        assert_eq!(out, unchanged_header);
     }
 }

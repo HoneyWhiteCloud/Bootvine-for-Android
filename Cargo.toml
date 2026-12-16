@@ -18,4 +18,5 @@ pedantic = { priority = -1, level = "warn" }
 codegen-units = 1
 lto = "fat"
 opt-level = "z"
+panic = "abort"
 strip = true

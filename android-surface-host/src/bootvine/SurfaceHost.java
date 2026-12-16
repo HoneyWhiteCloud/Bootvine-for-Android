@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.Matrix;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
 import android.graphics.fonts.FontFamily;
@@ -56,6 +57,8 @@ public final class SurfaceHost {
     private static final int SYMBOL_CACHE_SIZE = 256;
     private static final int SYMBOL_CACHE_MASK = SYMBOL_CACHE_SIZE - 1;
     private static final int WIDE_WIDTH_CACHE_LIMIT = 512;
+    static final int PARTIAL_COMMIT_WARMUP_FRAMES = 4;
+    static final int DIRTY_RECT_PAD_PX = 2;
 
     private static final String[] ASCII_STRINGS = new String[128];
     static {
@@ -92,6 +95,26 @@ public final class SurfaceHost {
     private static Method cachedModeHeightGetter = null;
     private static boolean txApplyBoolLookedUp = false;
     private static Method txApplyBoolMethod = null;
+    private static boolean txMethodsLookedUp = false;
+    private static Method txSetOpaqueMethod = null;
+    private static Method txSetLayerStackMethod = null;
+    private static Method txSetLayerMethod = null;
+    private static Method txSetPositionMethod = null;
+    private static Method txSetMatrixMethod = null;
+    private static Method txSetBufferSizeMethod = null;
+    private static Method txShowMethod = null;
+    private static Method txHideMethod = null;
+    private static Method txRemoveMethod = null;
+    private static Method txSetDisplayLayerStackMethod = null;
+    private static boolean sysPropsLookedUp = false;
+    private static Method sysPropsGetMethod = null;
+    private static boolean bbqMethodsLookedUp = false;
+    private static Method builderSetBlastLayerMethod = null;
+    private static Constructor<?> bbqFiveArgCtor = null;
+    private static Constructor<?> bbqTwoArgCtor = null;
+    private static Method bbqUpdateMethod = null;
+    private static Method bbqCreateSurfaceMethod = null;
+    private static Method bbqDestroyMethod = null;
     private static boolean dmMethodsLookedUp = false;
     private static Method smCheckServiceMethod = null;
     private static Method dmStubAsInterfaceMethod = null;
@@ -309,13 +332,12 @@ public final class SurfaceHost {
                             return;
                         }
                         if (i == 1) {
-                            try {
-                                invokeMethod(
-                                        tx,
-                                        "setOpaque",
-                                        new Class<?>[]{SurfaceControl.class, boolean.class},
-                                        new Object[]{surfaceControl, false});
-                            } catch (Throwable ignored) {
+                            ensureTransactionMethods();
+                            if (txSetOpaqueMethod != null) {
+                                try {
+                                    txSetOpaqueMethod.invoke(tx, surfaceControl, false);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
                         tx.setAlpha(surfaceControl, alpha);
@@ -338,18 +360,31 @@ public final class SurfaceHost {
                 }
                 try {
                     if (surfaceControl != null) {
+                        ensureTransactionMethods();
                         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                            try {
-                                invokeMethod(tx, "hide", new Class<?>[]{SurfaceControl.class}, new Object[]{surfaceControl});
-                            } catch (Throwable hideUnavailable) {
+                            boolean hidden = false;
+                            if (txHideMethod != null) {
+                                try {
+                                    txHideMethod.invoke(tx, surfaceControl);
+                                    hidden = true;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!hidden) {
                                 try {
                                     tx.setVisibility(surfaceControl, false);
                                 } catch (Throwable ignored) {
                                 }
                             }
-                            try {
-                                invokeMethod(tx, "remove", new Class<?>[]{SurfaceControl.class}, new Object[]{surfaceControl});
-                            } catch (Throwable removeErr) {
+                            boolean removed = false;
+                            if (txRemoveMethod != null) {
+                                try {
+                                    txRemoveMethod.invoke(tx, surfaceControl);
+                                    removed = true;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!removed) {
                                 tx.reparent(surfaceControl, null);
                             }
                             applyTransaction(tx, true);
@@ -365,7 +400,10 @@ public final class SurfaceHost {
                 }
                 try {
                     if (blastBufferQueue != null) {
-                        invokeMethod(blastBufferQueue, "destroy", new Class<?>[]{}, new Object[]{});
+                        ensureBlastMethods();
+                        if (bbqDestroyMethod != null) {
+                            bbqDestroyMethod.invoke(blastBufferQueue);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -422,6 +460,92 @@ public final class SurfaceHost {
             lens[slot] = len;
             vals[slot] = decoded;
             return decoded;
+        }
+    }
+
+    private static void ensureTransactionMethods() {
+        if (txMethodsLookedUp) {
+            return;
+        }
+        txMethodsLookedUp = true;
+        Class<?> txClass = SurfaceControl.Transaction.class;
+        try {
+            txSetOpaqueMethod = findMethod(txClass, "setOpaque", SurfaceControl.class, boolean.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetLayerStackMethod = findMethod(txClass, "setLayerStack", SurfaceControl.class, int.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetLayerMethod = findMethod(txClass, "setLayer", SurfaceControl.class, int.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetPositionMethod = findMethod(txClass, "setPosition", SurfaceControl.class, float.class, float.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetMatrixMethod = findMethod(
+                    txClass, "setMatrix", SurfaceControl.class, float.class, float.class, float.class, float.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetBufferSizeMethod = findMethod(txClass, "setBufferSize", SurfaceControl.class, int.class, int.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txShowMethod = findMethod(txClass, "show", SurfaceControl.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txHideMethod = findMethod(txClass, "hide", SurfaceControl.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txRemoveMethod = findMethod(txClass, "remove", SurfaceControl.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            txSetDisplayLayerStackMethod = findMethod(txClass, "setDisplayLayerStack", IBinder.class, int.class);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensureBlastMethods() {
+        if (bbqMethodsLookedUp) {
+            return;
+        }
+        bbqMethodsLookedUp = true;
+        try {
+            builderSetBlastLayerMethod = findMethod(SurfaceControl.Builder.class, "setBLASTLayer");
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
+            try {
+                bbqCreateSurfaceMethod = findMethod(bbqClass, "createSurface");
+            } catch (Throwable ignored) {
+            }
+            try {
+                bbqUpdateMethod = findMethod(
+                        bbqClass, "update", SurfaceControl.class, int.class, int.class, int.class);
+            } catch (Throwable ignored) {
+            }
+            try {
+                bbqDestroyMethod = findMethod(bbqClass, "destroy");
+            } catch (Throwable ignored) {
+            }
+            try {
+                bbqFiveArgCtor = findConstructor(
+                        bbqClass, String.class, SurfaceControl.class, int.class, int.class, int.class);
+            } catch (Throwable ignored) {
+            }
+            try {
+                bbqTwoArgCtor = findConstructor(bbqClass, String.class, boolean.class);
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1098,13 +1222,50 @@ public final class SurfaceHost {
     }
 
     private static String readSystemProperty(String key) {
+        if (!sysPropsLookedUp) {
+            sysPropsLookedUp = true;
+            try {
+                Class<?> spClass = Class.forName("android.os.SystemProperties");
+                sysPropsGetMethod = findMethod(spClass, "get", String.class, String.class);
+            } catch (Throwable ignored) {
+                sysPropsGetMethod = null;
+            }
+        }
+        if (sysPropsGetMethod == null) {
+            return "";
+        }
         try {
-            Class<?> spClass = Class.forName("android.os.SystemProperties");
-            Method getMethod = findMethod(spClass, "get", String.class, String.class);
-            Object res = getMethod.invoke(null, key, "");
+            Object res = sysPropsGetMethod.invoke(null, key, "");
             return (res != null) ? res.toString().trim() : "";
         } catch (Throwable ignored) {
             return "";
+        }
+    }
+
+    static boolean isBootCompletedState(String sysBootCompleted, String devBootComplete, String bootanimExit) {
+        return "1".equals(sysBootCompleted)
+                || ("1".equals(devBootComplete) && "1".equals(bootanimExit));
+    }
+
+    static boolean isBootanimExitedState(String initSvcBootanim, String bootanimExit) {
+        return "stopped".equals(initSvcBootanim) || "1".equals(bootanimExit);
+    }
+
+    private static void emitBootStateIfChanged(int[] lastState) {
+        String sysBootCompleted = readSystemProperty("sys.boot_completed");
+        String bootanimExit = readSystemProperty("service.bootanim.exit");
+        String initSvcBootanim = readSystemProperty("init.svc.bootanim");
+        String devBootComplete = "";
+        if (!"1".equals(sysBootCompleted) && "1".equals(bootanimExit)) {
+            devBootComplete = readSystemProperty("dev.bootcomplete");
+        }
+        int bootDone = isBootCompletedState(sysBootCompleted, devBootComplete, bootanimExit) ? 1 : 0;
+        int animExit = isBootanimExitedState(initSvcBootanim, bootanimExit) ? 1 : 0;
+        if (bootDone != lastState[0] || animExit != lastState[1]) {
+            lastState[0] = bootDone;
+            lastState[1] = animExit;
+            System.out.println("STATE " + bootDone + " " + animExit);
+            System.out.flush();
         }
     }
 
@@ -1352,6 +1513,21 @@ public final class SurfaceHost {
 
     private static OverlayResources createTopOverlay(
             int width, int height, int layerStack, boolean isOpaque, boolean lockedOrientation) throws Exception {
+        boolean tryBlast = resolveEffectiveSdkInt() >= 31;
+        if (tryBlast) {
+            try {
+                return createTopOverlayInternal(width, height, layerStack, isOpaque, lockedOrientation, true);
+            } catch (Throwable blastErr) {
+                System.err.println("[SurfaceHost] BLAST unavailable, using legacy Surface buffer: " + blastErr);
+            }
+        }
+        return createTopOverlayInternal(width, height, layerStack, isOpaque, lockedOrientation, false);
+    }
+
+    private static OverlayResources createTopOverlayInternal(
+            int width, int height, int layerStack, boolean isOpaque, boolean lockedOrientation, boolean allowBlast)
+            throws Exception {
+        ensureTransactionMethods();
         SurfaceControl.Builder builder = new SurfaceControl.Builder()
                 .setName("BootvineOverlay");
         try {
@@ -1360,29 +1536,19 @@ public final class SurfaceHost {
         }
 
         boolean useBlast = false;
-        Class<?> bbqClass = null;
-        Constructor<?> bbqFiveArgCtor = null;
-        Constructor<?> bbqTwoArgCtor = null;
-        Method bbqUpdateMethod = null;
-        Method bbqCreateSurfaceMethod = null;
-        if (resolveEffectiveSdkInt() >= 31) {
-            try {
-                findMethod(builder.getClass(), "setBLASTLayer");
-                bbqClass = Class.forName("android.graphics.BLASTBufferQueue");
-                bbqCreateSurfaceMethod = findMethod(bbqClass, "createSurface");
+        if (allowBlast) {
+            ensureBlastMethods();
+            if (builderSetBlastLayerMethod != null
+                    && bbqCreateSurfaceMethod != null
+                    && (bbqFiveArgCtor != null || (bbqTwoArgCtor != null && bbqUpdateMethod != null))) {
                 try {
-                    bbqFiveArgCtor = findConstructor(
-                            bbqClass, String.class, SurfaceControl.class, int.class, int.class, int.class);
-                } catch (NoSuchMethodException missingCombinedConstructor) {
-                    bbqTwoArgCtor = findConstructor(bbqClass, String.class, boolean.class);
-                    bbqUpdateMethod = findMethod(
-                            bbqClass, "update", SurfaceControl.class, int.class, int.class, int.class);
+                    builderSetBlastLayerMethod.invoke(builder);
+                    useBlast = true;
+                } catch (Throwable blastUnavailable) {
+                    System.err.println("[SurfaceHost] setBLASTLayer unavailable, using legacy Surface buffer: "
+                            + blastUnavailable);
+                    useBlast = false;
                 }
-                invokeMethod(builder, "setBLASTLayer", new Class<?>[]{}, new Object[]{});
-                useBlast = true;
-            } catch (Throwable legacyFallback) {
-                System.err.println("[SurfaceHost] BLAST unavailable, using legacy Surface buffer: " + legacyFallback);
-                useBlast = false;
             }
         }
         if (!useBlast) {
@@ -1404,13 +1570,9 @@ public final class SurfaceHost {
             sc = builder.build();
 
             IBinder displayToken = lockedOrientation ? null : queryPrimaryDisplayToken();
-            if (displayToken != null) {
+            if (displayToken != null && txSetDisplayLayerStackMethod != null) {
                 try (SurfaceControl.Transaction dtx = new SurfaceControl.Transaction()) {
-                    invokeMethod(
-                            dtx,
-                            "setDisplayLayerStack",
-                            new Class<?>[]{IBinder.class, int.class},
-                            new Object[]{displayToken, layerStack});
+                    txSetDisplayLayerStackMethod.invoke(dtx, displayToken, layerStack);
                     applyTransaction(dtx, false);
                 } catch (Throwable ignored) {
                 }
@@ -1443,28 +1605,38 @@ public final class SurfaceHost {
             }
 
             try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                try {
-                    invokeMethod(tx, "setLayerStack", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, layerStack});
-                } catch (NoSuchMethodException missingSetLayerStack) {
+                if (txSetLayerStackMethod != null) {
+                    txSetLayerStackMethod.invoke(tx, sc, layerStack);
+                } else if (layerStack != 0) {
                     // Stack 0 is the default stack a new layer already joins.
-                    if (layerStack != 0) {
-                        throw missingSetLayerStack;
-                    }
-                }                invokeMethod(tx, "setLayer", new Class<?>[]{SurfaceControl.class, int.class}, new Object[]{sc, BOOTVINE_LAYER});
-                invokeMethod(
-                        tx,
-                        "setPosition",
-                        new Class<?>[]{SurfaceControl.class, float.class, float.class},
-                        new Object[]{sc, 0f, 0f});
-                try {
-                    invokeMethod(tx, "setOpaque", new Class<?>[]{SurfaceControl.class, boolean.class}, new Object[]{sc, isOpaque});
-                } catch (Throwable ignored) {
+                    throw new NoSuchMethodException("SurfaceControl.Transaction.setLayerStack");
                 }
-                try {
-                    invokeMethod(tx, "show", new Class<?>[]{SurfaceControl.class}, new Object[]{sc});
-                } catch (Throwable showUnavailable) {
+                if (txSetLayerMethod == null) {
+                    throw new NoSuchMethodException("SurfaceControl.Transaction.setLayer");
+                }
+                txSetLayerMethod.invoke(tx, sc, BOOTVINE_LAYER);
+                if (txSetPositionMethod == null) {
+                    throw new NoSuchMethodException("SurfaceControl.Transaction.setPosition");
+                }
+                txSetPositionMethod.invoke(tx, sc, 0f, 0f);
+                if (txSetOpaqueMethod != null) {
+                    try {
+                        txSetOpaqueMethod.invoke(tx, sc, isOpaque);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                boolean shown = false;
+                if (txShowMethod != null) {
+                    try {
+                        txShowMethod.invoke(tx, sc);
+                        shown = true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!shown) {
                     tx.setVisibility(sc, true);
-                }                applyTransaction(tx, true);
+                }
+                applyTransaction(tx, true);
             }
 
             return new OverlayResources(sc, bbq, surface);
@@ -1482,19 +1654,15 @@ public final class SurfaceHost {
 
     private static boolean applyDisplayScaleMatrix(
             SurfaceControl sc, int srcWidth, int srcHeight, int targetWidth, int targetHeight) {
+        ensureTransactionMethods();
+        if (txSetMatrixMethod == null || txSetPositionMethod == null) {
+            return false;
+        }
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
             float sx = (float) targetWidth / (float) srcWidth;
             float sy = (float) targetHeight / (float) srcHeight;
-            invokeMethod(
-                tx,
-                "setMatrix",
-                new Class<?>[]{SurfaceControl.class, float.class, float.class, float.class, float.class},
-                new Object[]{sc, sx, 0f, 0f, sy});
-            invokeMethod(
-                tx,
-                "setPosition",
-                new Class<?>[]{SurfaceControl.class, float.class, float.class},
-                new Object[]{sc, 0f, 0f});
+            txSetMatrixMethod.invoke(tx, sc, sx, 0f, 0f, sy);
+            txSetPositionMethod.invoke(tx, sc, 0f, 0f);
             applyTransaction(tx, false);
             System.err.println("[SurfaceHost] display resized -> " + targetWidth + "x" + targetHeight
                     + " (scale " + sx + "x" + sy + " from " + srcWidth + "x" + srcHeight + ")");
@@ -1506,17 +1674,13 @@ public final class SurfaceHost {
     }
 
     private static void resetDisplayScaleMatrix(SurfaceControl sc) {
+        ensureTransactionMethods();
+        if (txSetMatrixMethod == null || txSetPositionMethod == null) {
+            return;
+        }
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-            invokeMethod(
-                tx,
-                "setMatrix",
-                new Class<?>[]{SurfaceControl.class, float.class, float.class, float.class, float.class},
-                new Object[]{sc, 1f, 0f, 0f, 1f});
-            invokeMethod(
-                tx,
-                "setPosition",
-                new Class<?>[]{SurfaceControl.class, float.class, float.class},
-                new Object[]{sc, 0f, 0f});
+            txSetMatrixMethod.invoke(tx, sc, 1f, 0f, 0f, 1f);
+            txSetPositionMethod.invoke(tx, sc, 0f, 0f);
             applyTransaction(tx, false);
         } catch (Throwable t) {
             System.err.println("[SurfaceHost] resetDisplayScaleMatrix failed: " + t);
@@ -1963,6 +2127,56 @@ public final class SurfaceHost {
         return true;
     }
 
+    static boolean canUsePartialCommit(
+            int turns,
+            boolean layerScaled,
+            boolean lockedOrientation,
+            boolean needsFullBackdropClear,
+            boolean resized,
+            int fullCommittedFrames,
+            int minDirtyRow,
+            int maxDirtyRow) {
+        return turns == 0
+                && !layerScaled
+                && !lockedOrientation
+                && !needsFullBackdropClear
+                && !resized
+                && fullCommittedFrames >= PARTIAL_COMMIT_WARMUP_FRAMES
+                && minDirtyRow >= 0
+                && maxDirtyRow >= minDirtyRow;
+    }
+
+    static int[] computeDirtyPixelBounds(
+            int minDirtyRow, int maxDirtyRow, int originY, int cellH, int surfaceW, int surfaceH) {
+        if (minDirtyRow < 0
+                || maxDirtyRow < minDirtyRow
+                || cellH <= 0
+                || surfaceW <= 0
+                || surfaceH <= 0) {
+            return null;
+        }
+        long rawTop = (long) originY + (long) minDirtyRow * (long) cellH - DIRTY_RECT_PAD_PX;
+        long rawBottom = (long) originY + (long) (maxDirtyRow + 1) * (long) cellH + DIRTY_RECT_PAD_PX;
+        int top = (int) Math.max(0L, Math.min(surfaceH, rawTop));
+        int bottom = (int) Math.max(0L, Math.min(surfaceH, rawBottom));
+        if (bottom <= top) {
+            return null;
+        }
+        return new int[]{0, top, surfaceW, bottom};
+    }
+
+    static boolean isValidDirtyRectBounds(
+            int left, int top, int right, int bottom, int surfaceW, int surfaceH) {
+        return surfaceW > 0
+                && surfaceH > 0
+                && left >= 0
+                && top >= 0
+                && right > left
+                && bottom > top
+                && right <= surfaceW
+                && bottom <= surfaceH;
+    }
+
     // Store the dirty-row cache in surface orientation. A timer update then rotates
     // only the rows being painted, leaving the final software blit axis-aligned.
     static final class RasterFrame {
@@ -2101,6 +2315,8 @@ public final class SurfaceHost {
 
             System.out.println("GRID " + layout.cols + " " + layout.rows + " " + (layout.nerdSupported ? "1" : "0"));
             System.out.flush();
+            int[] lastBootState = new int[]{-1, -1};
+            emitBootStateIfChanged(lastBootState);
 
             DataInputStream in = new DataInputStream(new BufferedInputStream(System.in, 65536));
             byte[] magicBuf = new byte[4];
@@ -2111,7 +2327,9 @@ public final class SurfaceHost {
             char[] textRunBuf = new char[layout.cols];
             final Matrix blitMatrix = new Matrix();
             final float[] blitValues = new float[9];
+            final Rect inOutDirty = new Rect();
             int lastCanvasW = -1, lastCanvasH = -1, lastTurns = -1;
+            int fullCommittedFrames = 0;
             int totalCells = layout.cols * layout.rows;
             int[] gridFg = new int[totalCells];
             int[] gridBg = new int[totalCells];
@@ -2236,6 +2454,7 @@ public final class SurfaceHost {
                 long nowPollNs = System.nanoTime();
                 if (frameCount == 1 || (nowPollNs - lastDisplayPollNs) >= DISPLAY_POLL_INTERVAL_NS) {
                     lastDisplayPollNs = nowPollNs;
+                    emitBootStateIfChanged(lastBootState);
                     DisplayMetricsInfo curDisplay = queryActiveDisplaySize(false);
                     boolean hasLogicalRect = curDisplay != null && "display-manager".equals(displaySource);
                     BootProjection next = probe == null || (lockedOrientation && hasLogicalRect) ? null
@@ -2268,13 +2487,9 @@ public final class SurfaceHost {
                             }
                             resized = nextTurns != bootTurns;
                             bootTurns = nextTurns;
-                            if (newStack != activeLayerStack) {
+                            if (newStack != activeLayerStack && txSetLayerStackMethod != null) {
                                 try (SurfaceControl.Transaction stx = new SurfaceControl.Transaction()) {
-                                    invokeMethod(
-                                            stx,
-                                            "setLayerStack",
-                                            new Class<?>[]{SurfaceControl.class, int.class},
-                                            new Object[]{overlay.surfaceControl, newStack});
+                                    txSetLayerStackMethod.invoke(stx, overlay.surfaceControl, newStack);
                                     applyTransaction(stx, false);
                                     activeLayerStack = newStack;
                                 } catch (Throwable ignored) {
@@ -2282,12 +2497,17 @@ public final class SurfaceHost {
                             }
                             if (newViewW != viewportWidth || newViewH != viewportHeight) {
                                 if (overlay.blastBufferQueue != null) {
+                                    ensureBlastMethods();
                                     try {
-                                        invokeMethod(
+                                        if (bbqUpdateMethod == null) {
+                                            throw new NoSuchMethodException("BLASTBufferQueue.update");
+                                        }
+                                        bbqUpdateMethod.invoke(
                                                 overlay.blastBufferQueue,
-                                                "update",
-                                                new Class<?>[]{SurfaceControl.class, int.class, int.class, int.class},
-                                                new Object[]{overlay.surfaceControl, newViewW, newViewH, PixelFormat.RGBA_8888});
+                                                overlay.surfaceControl,
+                                                newViewW,
+                                                newViewH,
+                                                PixelFormat.RGBA_8888);
                                         resetDisplayScaleMatrix(overlay.surfaceControl);
                                         layerScaled = false;
                                         surfaceBufWidth = newViewW;
@@ -2303,19 +2523,18 @@ public final class SurfaceHost {
                                     }
                                 } else {
                                     boolean resizedLegacyBuf = false;
-                                    try (SurfaceControl.Transaction btx = new SurfaceControl.Transaction()) {
-                                        invokeMethod(
-                                                btx,
-                                                "setBufferSize",
-                                                new Class<?>[]{SurfaceControl.class, int.class, int.class},
-                                                new Object[]{overlay.surfaceControl, newViewW, newViewH});
-                                        applyTransaction(btx, false);
-                                        resetDisplayScaleMatrix(overlay.surfaceControl);
-                                        layerScaled = false;
-                                        surfaceBufWidth = newViewW;
-                                        surfaceBufHeight = newViewH;
-                                        resizedLegacyBuf = true;
-                                    } catch (Throwable ignored) {
+                                    if (txSetBufferSizeMethod != null) {
+                                        try (SurfaceControl.Transaction btx = new SurfaceControl.Transaction()) {
+                                            txSetBufferSizeMethod.invoke(
+                                                    btx, overlay.surfaceControl, newViewW, newViewH);
+                                            applyTransaction(btx, false);
+                                            resetDisplayScaleMatrix(overlay.surfaceControl);
+                                            layerScaled = false;
+                                            surfaceBufWidth = newViewW;
+                                            surfaceBufHeight = newViewH;
+                                            resizedLegacyBuf = true;
+                                        } catch (Throwable ignored) {
+                                        }
                                     }
                                     if (!resizedLegacyBuf) {
                                         layerScaled = applyDisplayScaleMatrix(
@@ -2349,6 +2568,7 @@ public final class SurfaceHost {
                                     logicalHeight = newLogical.height;
                                     regularWideWidthCache.clear();
                                     boldWideWidthCache.clear();
+                                    fullCommittedFrames = 0;
 
                                     if (newLayout.cols != layout.cols || newLayout.rows != layout.rows) {
                                         layout = newLayout;
@@ -2390,6 +2610,8 @@ public final class SurfaceHost {
                 }
 
                 long rasterStartNs = System.nanoTime();
+                int minDirtyRow = -1;
+                int maxDirtyRow = -1;
                 if (anyDirty) {
                     int colsNow = layout.cols;
                     int rowsNow = layout.rows;
@@ -2417,6 +2639,10 @@ public final class SurfaceHost {
                             row++;
                         }
                         int spanEnd = row;
+                        if (minDirtyRow < 0) {
+                            minDirtyRow = spanStart;
+                        }
+                        maxDirtyRow = spanEnd - 1;
 
                         if (!needsFullBackdropClear) {
                             offscreenCanvas.save();
@@ -2543,6 +2769,9 @@ public final class SurfaceHost {
                     Arrays.fill(dirtyRows, false);
                 }
 
+                if (resized || needsFullBackdropClear) {
+                    fullCommittedFrames = 0;
+                }
                 long postStartNs = System.nanoTime();
                 synchronized (overlay.lock) {
                     if (overlay.isStoppedOrDestroyed()
@@ -2550,7 +2779,54 @@ public final class SurfaceHost {
                             || !overlay.surface.isValid()) {
                         break;
                     }
-                    Canvas surfaceCanvas = overlay.surface.lockCanvas(null);
+                    int predictedTurns = (lastCanvasW > 0 && lastCanvasH > 0)
+                            ? ((contentTurns(
+                                            opts.orientationMode,
+                                            layerScaled ? viewportWidth : lastCanvasW,
+                                            layerScaled ? viewportHeight : lastCanvasH,
+                                            bootTurns)
+                                    - raster.turns)
+                                    & 3)
+                            : -1;
+                    int[] dirtyBounds = null;
+                    if (lastCanvasW > 0
+                            && lastCanvasH > 0
+                            && lastCanvasW == raster.bitmap.getWidth()
+                            && lastCanvasH == raster.bitmap.getHeight()
+                            && canUsePartialCommit(
+                                    predictedTurns,
+                                    layerScaled,
+                                    lockedOrientation,
+                                    needsFullBackdropClear,
+                                    resized,
+                                    fullCommittedFrames,
+                                    minDirtyRow,
+                                    maxDirtyRow)) {
+                        dirtyBounds = computeDirtyPixelBounds(
+                                minDirtyRow,
+                                maxDirtyRow,
+                                layout.originY,
+                                layout.cellH,
+                                lastCanvasW,
+                                lastCanvasH);
+                    }
+
+                    Canvas surfaceCanvas = null;
+                    boolean usedPartialLock = false;
+                    if (dirtyBounds != null) {
+                        inOutDirty.set(dirtyBounds[0], dirtyBounds[1], dirtyBounds[2], dirtyBounds[3]);
+                        try {
+                            surfaceCanvas = overlay.surface.lockCanvas(inOutDirty);
+                            usedPartialLock = (surfaceCanvas != null);
+                        } catch (Throwable partialLockErr) {
+                            fullCommittedFrames = 0;
+                            usedPartialLock = false;
+                            surfaceCanvas = overlay.surface.lockCanvas(null);
+                        }
+                    } else {
+                        surfaceCanvas = overlay.surface.lockCanvas(null);
+                    }
+
                     if (surfaceCanvas != null) {
                         try {
                             int w = surfaceCanvas.getWidth(), h = surfaceCanvas.getHeight();
@@ -2566,17 +2842,48 @@ public final class SurfaceHost {
                                 lastCanvasW = w;
                                 lastCanvasH = h;
                                 lastTurns = turns;
+                                fullCommittedFrames = 0;
                             }
-                            if (lockedOrientation) {
-                                if (fitLockedFrame(blitValues, turns, raster.bitmap.getWidth(), raster.bitmap.getHeight(),
-                                        w, h, visibleW, visibleH)) {
-                                    surfaceCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+
+                            boolean partialDrawn = false;
+                            if (usedPartialLock
+                                    && turns == 0
+                                    && w == raster.bitmap.getWidth()
+                                    && h == raster.bitmap.getHeight()
+                                    && isValidDirtyRectBounds(
+                                            inOutDirty.left, inOutDirty.top, inOutDirty.right, inOutDirty.bottom, w, h)) {
+                                try {
+                                    surfaceCanvas.save();
+                                    try {
+                                        surfaceCanvas.clipRect(inOutDirty);
+                                        surfaceCanvas.drawBitmap(raster.bitmap, inOutDirty, inOutDirty, bitmapPaint);
+                                        partialDrawn = true;
+                                    } finally {
+                                        surfaceCanvas.restore();
+                                    }
+                                } catch (Throwable partialDrawErr) {
+                                    partialDrawn = false;
+                                    fullCommittedFrames = 0;
                                 }
-                            } else {
-                                setBlitValues(blitValues, turns, w, h, raster.bitmap.getWidth(), raster.bitmap.getHeight());
                             }
-                            blitMatrix.setValues(blitValues);
-                            surfaceCanvas.drawBitmap(raster.bitmap, blitMatrix, bitmapPaint);
+
+                            if (!partialDrawn) {
+                                if (lockedOrientation) {
+                                    if (fitLockedFrame(blitValues, turns, raster.bitmap.getWidth(), raster.bitmap.getHeight(),
+                                            w, h, visibleW, visibleH)) {
+                                        surfaceCanvas.drawColor(backdropArgb, PorterDuff.Mode.SRC);
+                                    }
+                                } else {
+                                    setBlitValues(blitValues, turns, w, h, raster.bitmap.getWidth(), raster.bitmap.getHeight());
+                                }
+                                blitMatrix.setValues(blitValues);
+                                surfaceCanvas.drawBitmap(raster.bitmap, blitMatrix, bitmapPaint);
+                                if (usedPartialLock) {
+                                    fullCommittedFrames = 0;
+                                } else if (fullCommittedFrames < PARTIAL_COMMIT_WARMUP_FRAMES) {
+                                    fullCommittedFrames++;
+                                }
+                            }
                         } finally {
                             overlay.surface.unlockCanvasAndPost(surfaceCanvas);
                         }

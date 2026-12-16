@@ -1,6 +1,6 @@
 use std::{
-    fs,
-    io::{BufRead, BufReader, ErrorKind},
+    fs::{self, File},
+    io::{BufRead, BufReader, ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio, id as current_pid},
     sync::{
@@ -21,9 +21,15 @@ use bootvine_android::{
     monotonic_clock::monotonic_now,
 };
 use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
     fs::{FlockOperation, Mode, OFlags, flock, open},
     io::{Errno, read},
+};
+
+const KMSG_POLL_TIMEOUT: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 120_000_000,
 };
 
 #[derive(Default)]
@@ -32,6 +38,7 @@ pub(super) struct VendorProbeCursor {
     pub(super) missing: bool,
     /// Length of an unterminated trailing line seen on the previous poll (0 if none).
     pub(super) pending_tail_len: usize,
+    read_buf: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -49,6 +56,7 @@ pub(super) struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     pub(super) fn try_acquire(lock_path: &Path, pid_path: &Path) -> Option<Self> {
+        let expected_pid = current_pid().to_string();
         let lock_fd = match open(
             lock_path,
             OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC,
@@ -59,15 +67,35 @@ impl SingleInstanceGuard {
                     Ok(()) => break Some(fd),
                     Err(Errno::INTR) => {}
                     Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => return None,
-                    Err(_) => break None,
+                    Err(err) => {
+                        eprintln!(
+                            "[bootvine] flock unavailable on {} ({err}); proceeding without flock",
+                            lock_path.display()
+                        );
+                        break None;
+                    }
                 }
             },
-            Err(_) => None,
+            Err(err) => {
+                eprintln!(
+                    "[bootvine] failed to open lock {} ({err}); proceeding without flock",
+                    lock_path.display()
+                );
+                None
+            }
         };
+        if lock_fd.is_some()
+            && let Err(err) = fs::write(pid_path, format!("{expected_pid}\n"))
+        {
+            eprintln!(
+                "[bootvine] failed to write pid file {}: {err}",
+                pid_path.display()
+            );
+        }
         Some(Self {
             lock_fd,
             pid_path: pid_path.to_path_buf(),
-            expected_pid: current_pid().to_string(),
+            expected_pid,
         })
     }
 }
@@ -164,7 +192,24 @@ fn spawn_live_kmsg_watcher(
                     }
                 }
                 Err(Errno::PIPE | Errno::INTR) => {}
-                Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(25)),
+                Err(Errno::AGAIN) => {
+                    let mut fds = [PollFd::new(&fd, PollFlags::IN | PollFlags::PRI)];
+                    match poll(&mut fds, Some(&KMSG_POLL_TIMEOUT)) {
+                        Ok(_) => {
+                            let revents = fds[0].revents();
+                            if revents.contains(PollFlags::NVAL)
+                                || (revents.contains(PollFlags::HUP)
+                                    && !revents.intersects(
+                                        PollFlags::IN | PollFlags::PRI | PollFlags::ERR,
+                                    ))
+                            {
+                                break;
+                            }
+                        }
+                        Err(Errno::INTR) => {}
+                        Err(_) => break,
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -336,19 +381,32 @@ pub(super) fn poll_incremental_file(
     if cursor.missing {
         return Vec::new();
     }
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let VendorProbeCursor {
+        byte_offset,
+        missing,
+        pending_tail_len,
+        read_buf,
+    } = cursor;
+    read_buf.clear();
+    let mut file = match File::open(path) {
+        Ok(file) => file,
         Err(err) => {
             if err.kind() == ErrorKind::NotFound {
-                cursor.missing = true;
+                *missing = true;
             }
             return Vec::new();
         }
     };
-    if bytes.len() <= cursor.byte_offset {
+    if let Err(err) = file.read_to_end(read_buf) {
+        if err.kind() == ErrorKind::NotFound {
+            *missing = true;
+        }
         return Vec::new();
     }
-    let unread = &bytes[cursor.byte_offset..];
+    if read_buf.len() <= *byte_offset {
+        return Vec::new();
+    }
+    let unread = &read_buf[*byte_offset..];
     // Hold back an unterminated trailing line for one poll so a line that is still
     // being written is not parsed (and permanently skipped) half-way; if the tail is
     // unchanged on the next poll the file simply has no trailing newline, so consume it.
@@ -357,18 +415,18 @@ pub(super) fn poll_incremental_file(
         .rposition(|&b| b == b'\n')
         .map_or(0, |pos| pos + 1);
     let tail_len = unread.len() - complete_len;
-    let take = if tail_len == 0 || tail_len == cursor.pending_tail_len {
-        cursor.pending_tail_len = 0;
+    let take = if tail_len == 0 || tail_len == *pending_tail_len {
+        *pending_tail_len = 0;
         unread.len()
     } else {
-        cursor.pending_tail_len = tail_len;
+        *pending_tail_len = tail_len;
         complete_len
     };
     if take == 0 {
         return Vec::new();
     }
     let delta = decode_utf8_lenient_cow(&unread[..take]);
-    cursor.byte_offset += take;
+    *byte_offset += take;
     let mut events = Vec::new();
     for line in delta.lines() {
         if let Some(event) = parser(line) {

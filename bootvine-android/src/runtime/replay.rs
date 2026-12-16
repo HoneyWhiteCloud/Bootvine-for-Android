@@ -23,7 +23,7 @@ use bootvine_android::{
 use bootvine_screen::boot_model::{BootProgress, BootState, Phase, boot_origin::BootOrigin};
 
 use super::{
-    INSTANCE_LOCK_PATH, INSTANCE_PID_PATH, LIVE_REPORT_PATH, boot_event_window,
+    INSTANCE_LOCK_PATH, INSTANCE_PID_PATH, LIVE_REPORT_PATH, apply_state_change, boot_event_window,
     build_synth_options, log_live_milestone, read_kernel_boot_id_for, read_recorded_log_text,
     read_text_lenient,
     renderer::{
@@ -228,6 +228,7 @@ pub(super) fn pump_preview_events(
     end_boot_ts: Duration,
     synth: &mut AndroidBootSynthesizer,
     state: &mut BootState,
+    state_generation: &mut u64,
 ) {
     while *cursor < events.len() {
         let ev_ts = events[*cursor].timestamp().unwrap_or(Duration::ZERO);
@@ -239,24 +240,24 @@ pub(super) fn pump_preview_events(
         // cannot collapse Stage 2 to zero length.
         if matches!(events[*cursor], AndroidEvent::BootCompleted { .. }) && synth.is_stage_one() {
             for change in synth.advance_basic_stage_two(end_boot_ts / 2) {
-                state.apply(change);
+                apply_state_change(state, state_generation, change);
             }
         }
         for change in synth.ingest(events[*cursor].clone()) {
-            state.apply(change);
+            apply_state_change(state, state_generation, change);
         }
         *cursor += 1;
     }
 
     if synth.is_stage_one() && simulated_now >= end_boot_ts / 2 {
         for change in synth.advance_basic_stage_two(simulated_now.min(end_boot_ts)) {
-            state.apply(change);
+            apply_state_change(state, state_generation, change);
         }
     }
 
     if simulated_now >= end_boot_ts && state.progress() != BootProgress::Finished {
         for change in synth.finish_boot(end_boot_ts) {
-            state.apply(change);
+            apply_state_change(state, state_generation, change);
         }
     }
 }
@@ -295,9 +296,10 @@ pub(crate) fn run_preview(
     let mut last_frame_sent: Option<Duration> = None;
 
     let mut cursor = 0usize;
+    let mut state_generation = 0_u64;
     while cursor < events.len() && events[cursor].timestamp().is_none() {
         for change in synth.ingest(events[cursor].clone()) {
-            state.apply(change);
+            apply_state_change(&mut state, &mut state_generation, change);
         }
         cursor += 1;
     }
@@ -330,25 +332,29 @@ pub(crate) fn run_preview(
             end_boot_ts,
             &mut synth,
             &mut state,
+            &mut state_generation,
         );
 
         let display_now = simulated_now.min(end_boot_ts);
-        apply_polled_grid_resize(
+        if apply_polled_grid_resize(
             &mut surface,
             &mut render_state,
             &origin,
             &cfg.display,
             &mut last_frame_sent,
             false,
-        );
-        let packet = render_state.render_diff(&state, cfg, colors, display_now);
+        ) {
+            state_generation = state_generation.checked_add(1).unwrap_or(1);
+        }
+        render_state.render_diff_for(&state, cfg, colors, display_now, state_generation);
+        let packet = render_state.packet();
         if should_send_frame_packet(
             render_state.has_previous,
-            &packet,
+            packet,
             real_elapsed,
             last_frame_sent,
         ) {
-            if surface.send_frame(&packet).is_err() {
+            if surface.send_frame(packet).is_err() {
                 break;
             }
             last_frame_sent = Some(real_elapsed);

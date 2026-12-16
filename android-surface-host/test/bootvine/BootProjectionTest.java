@@ -131,6 +131,54 @@ public final class BootProjectionTest {
         float[] fit = new float[9];
         check(SurfaceHost.fitLockedFrame(fit, 0, 1600, 900, 1200, 900, 1200, 900)
                 && fit[0] == 0.75f && fit[4] == 0.75f && fit[5] == 112.5f, "center changed aspect ratio");
+
+        // Dirty-rect partial commit bounds and warmup gate checks.
+        int[] midBounds = SurfaceHost.computeDirtyPixelBounds(10, 10, 100, 40, 1080, 2376);
+        check(midBounds != null && midBounds[0] == 0 && midBounds[1] == 498
+                && midBounds[2] == 1080 && midBounds[3] == 542, "single row dirty rect with 2px pad");
+        int[] spanBounds = SurfaceHost.computeDirtyPixelBounds(2, 5, 80, 36, 1080, 2376);
+        check(spanBounds != null && spanBounds[0] == 0 && spanBounds[1] == 150
+                && spanBounds[2] == 1080 && spanBounds[3] == 298, "multi row dirty rect span");
+        int[] clampedTop = SurfaceHost.computeDirtyPixelBounds(0, 0, 0, 40, 1080, 2376);
+        check(clampedTop != null && clampedTop[1] == 0 && clampedTop[3] == 42, "clamp top dirty bound to 0");
+        int[] clampedBottom = SurfaceHost.computeDirtyPixelBounds(9, 9, 0, 40, 1080, 400);
+        check(clampedBottom != null && clampedBottom[1] == 358 && clampedBottom[3] == 400,
+                "clamp bottom dirty bound to surface height");
+        check(SurfaceHost.computeDirtyPixelBounds(-1, 0, 0, 40, 1080, 400) == null, "reject negative row");
+        check(SurfaceHost.computeDirtyPixelBounds(3, 2, 0, 40, 1080, 400) == null, "reject inverted row range");
+        check(SurfaceHost.computeDirtyPixelBounds(0, 0, 402, 40, 1080, 400) == null, "reject out-of-surface dirty rect");
+        check(SurfaceHost.computeDirtyPixelBounds(0, 0, 0, 0, 1080, 400) == null, "reject zero cellH");
+
+        for (int warmup = 0; warmup < SurfaceHost.PARTIAL_COMMIT_WARMUP_FRAMES; warmup++) {
+            check(!SurfaceHost.canUsePartialCommit(0, false, false, false, false, warmup, 0, 0),
+                    "must hold full commits during warmup frame " + warmup);
+        }
+        check(SurfaceHost.canUsePartialCommit(0, false, false, false, false, 4, 0, 0),
+                "partial commit enabled after 4 full frames");
+        check(SurfaceHost.canUsePartialCommit(0, false, false, false, false, 5, 1, 3),
+                "partial commit enabled past warmup");
+        check(!SurfaceHost.canUsePartialCommit(1, false, false, false, false, 4, 0, 0), "disqualify non-zero turns");
+        check(!SurfaceHost.canUsePartialCommit(0, true, false, false, false, 4, 0, 0), "disqualify layerScaled");
+        check(!SurfaceHost.canUsePartialCommit(0, false, true, false, false, 4, 0, 0), "disqualify lockedOrientation");
+        check(!SurfaceHost.canUsePartialCommit(0, false, false, true, false, 4, 0, 0), "disqualify fullClear");
+        check(!SurfaceHost.canUsePartialCommit(0, false, false, false, true, 4, 0, 0), "disqualify resized");
+        check(!SurfaceHost.canUsePartialCommit(0, false, false, false, false, 4, -1, 0), "disqualify empty dirty rows");
+
+        check(SurfaceHost.isValidDirtyRectBounds(0, 10, 1080, 50, 1080, 2376), "valid partial rect");
+        check(SurfaceHost.isValidDirtyRectBounds(0, 0, 1080, 2376, 1080, 2376), "valid full rect");
+        check(!SurfaceHost.isValidDirtyRectBounds(0, 10, 1080, 10, 1080, 2376), "reject empty rect");
+        check(!SurfaceHost.isValidDirtyRectBounds(-1, 0, 1080, 100, 1080, 2376), "reject negative left");
+        check(!SurfaceHost.isValidDirtyRectBounds(0, 0, 1081, 100, 1080, 2376), "reject overflowing right");
+        check(!SurfaceHost.isValidDirtyRectBounds(0, 0, 1080, 2377, 1080, 2376), "reject overflowing bottom");
+
+        // Boot state helpers for SurfaceHost STATE emission.
+        check(SurfaceHost.isBootCompletedState("1", "", ""), "sys.boot_completed=1");
+        check(SurfaceHost.isBootCompletedState("0", "1", "1"), "dev.bootcomplete && bootanim exit");
+        check(!SurfaceHost.isBootCompletedState("0", "1", "0"), "dev.bootcomplete alone insufficient");
+        check(SurfaceHost.isBootanimExitedState("stopped", ""), "init.svc.bootanim=stopped");
+        check(SurfaceHost.isBootanimExitedState("running", "1"), "service.bootanim.exit=1");
+        check(!SurfaceHost.isBootanimExitedState("running", "0"), "bootanim still running");
+
         System.out.println("BootProjectionTest passed");
     }
 }

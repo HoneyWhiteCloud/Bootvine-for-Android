@@ -5,7 +5,6 @@ use bootvine_android::{
     android_vocabulary::android_vocabulary,
     boot_events::{AndroidEvent, parse_boottime_properties},
     boot_report::{CaptureMode, Snapshot, format_snapshot_json},
-    build_provenance::verify_module_provenance,
     monotonic_clock::monotonic_now,
     synthesizer::AndroidBootSynthesizer,
 };
@@ -16,7 +15,7 @@ use bootvine_screen::{
 use rustix::fd::OwnedFd;
 
 use super::{
-    INSTANCE_LOCK_PATH, INSTANCE_PID_PATH, LIVE_REPORT_PATH, boot_event_window,
+    INSTANCE_LOCK_PATH, INSTANCE_PID_PATH, LIVE_REPORT_PATH, apply_state_change, boot_event_window,
     build_synth_options, is_sys_boot_completed, log_live_milestone, read_kernel_boot_id_for,
     read_origin_from_system,
     renderer::{
@@ -24,7 +23,9 @@ use super::{
         should_send_frame_packet, sleep_until_next_frame, sync_render_cache,
     },
     run_command_stdout,
-    surface_host::{SurfaceSession, ZygoteRuntimeEnv, discover_zygote_runtime_env},
+    surface_host::{
+        SurfaceBootState, SurfaceSession, ZygoteRuntimeEnv, discover_zygote_runtime_env,
+    },
     watchers::{
         ProbeCursors, SingleInstanceGuard, discover_enabled_ksu_modules, drain_dev_kmsg_backlog,
         poll_new_vendor_probe_events, spawn_live_watchers,
@@ -34,6 +35,7 @@ use super::{
 const SURFACEFLINGER_POLL: Duration = Duration::from_millis(80);
 const SURFACEFLINGER_FALLBACK_SETTLE: Duration = Duration::from_millis(2500);
 const SURFACE_RETRY_DELAY: Duration = Duration::from_millis(200);
+const SURFACE_STATE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_SURFACE_RETRIES: u32 = 15;
 
@@ -121,13 +123,12 @@ pub(crate) fn wait_for_surfaceflinger_ready_with(
             && art_ready()
         {
             let running_mark = *sf_running_since.get_or_insert(now);
-            if sf_binder_registered() {
-                let settle_elapsed = now.checked_sub(running_mark).unwrap_or(Duration::ZERO);
-                if is_bootanim_started_or_finished_in_props(&props_text)
-                    || settle_elapsed >= SURFACEFLINGER_FALLBACK_SETTLE
-                {
-                    return SurfaceWait::Ready;
-                }
+            if is_bootanim_started_or_finished_in_props(&props_text) {
+                return SurfaceWait::Ready;
+            }
+            let settle_elapsed = now.checked_sub(running_mark).unwrap_or(Duration::ZERO);
+            if settle_elapsed >= SURFACEFLINGER_FALLBACK_SETTLE && sf_binder_registered() {
+                return SurfaceWait::Ready;
             }
         } else {
             sf_running_since = None;
@@ -214,7 +215,53 @@ fn initialize_live_boot_state(cfg: &FullAndroidConfig) -> LiveBootInit {
 struct LivePollState {
     offsets: ProbeCursors,
     last_prop_poll: Duration,
+    last_fallback_prop_poll: Duration,
     bootanim_exited: bool,
+    state_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StageTwoPropPollMode {
+    UseSurfaceState,
+    SkipWaitingForSurfaceState,
+    FallbackSingleKeyProps,
+}
+
+pub(crate) fn decide_stage_two_prop_poll(
+    surface_state: Option<(SurfaceBootState, Duration)>,
+    last_fallback_poll: Duration,
+    now: Duration,
+) -> StageTwoPropPollMode {
+    match surface_state {
+        Some((boot_state, _)) if boot_state.received_any => StageTwoPropPollMode::UseSurfaceState,
+        Some((_, connected_at)) => {
+            let since_connect = now.checked_sub(connected_at).unwrap_or(Duration::ZERO);
+            let since_fallback = now
+                .checked_sub(last_fallback_poll)
+                .unwrap_or(Duration::ZERO);
+            if since_connect >= SURFACE_STATE_FALLBACK_TIMEOUT
+                && since_fallback >= SURFACE_STATE_FALLBACK_TIMEOUT
+            {
+                StageTwoPropPollMode::FallbackSingleKeyProps
+            } else {
+                StageTwoPropPollMode::SkipWaitingForSurfaceState
+            }
+        }
+        None => StageTwoPropPollMode::FallbackSingleKeyProps,
+    }
+}
+
+fn query_stage_two_boot_state_fallback() -> (bool, bool) {
+    let sys_completed =
+        run_command_stdout("/system/bin/getprop", &["sys.boot_completed"]).trim() == "1";
+    let bootanim_exit = run_command_stdout("/system/bin/getprop", &["service.bootanim.exit"]);
+    let bootanim_exit_one = bootanim_exit.trim() == "1";
+    let boot_completed = sys_completed
+        || (bootanim_exit_one
+            && run_command_stdout("/system/bin/getprop", &["dev.bootcomplete"]).trim() == "1");
+    let bootanim_exited = bootanim_exit_one
+        || run_command_stdout("/system/bin/getprop", &["init.svc.bootanim"]).trim() == "stopped";
+    (boot_completed, bootanim_exited)
 }
 
 fn pump_live_boot_events(
@@ -222,17 +269,37 @@ fn pump_live_boot_events(
     synth: &mut AndroidBootSynthesizer,
     state: &mut BootState,
     poll_state: &mut LivePollState,
+    surface: Option<&mut SurfaceSession>,
     cfg: &FullAndroidConfig,
     now: Duration,
 ) {
     while let Ok(event) = rx.try_recv() {
         for change in synth.ingest(event) {
-            state.apply(change);
+            apply_state_change(state, &mut poll_state.state_generation, change);
+        }
+    }
+
+    let surface_info = surface.map(|session| {
+        session.drain_messages(cfg.display.nerd_icons);
+        (session.boot_state(), session.connected_at())
+    });
+
+    if let Some((boot_state, _)) = surface_info
+        && boot_state.received_any
+    {
+        if boot_state.bootanim_exited {
+            poll_state.bootanim_exited = true;
+        }
+        if boot_state.boot_completed && state.progress() != BootProgress::Finished {
+            log_live_milestone("detected boot completion via SurfaceHost");
+            for change in synth.finish_boot(now) {
+                apply_state_change(state, &mut poll_state.state_generation, change);
+            }
         }
     }
 
     // Boot already reported finished and the boot animation is gone: nothing left to
-    // learn from `getprop` / vendor probes, so stop forking `getprop` every 160ms.
+    // learn from `getprop` / vendor probes, so stop polling.
     if state.progress() == BootProgress::Finished && poll_state.bootanim_exited {
         return;
     }
@@ -247,49 +314,64 @@ fn pump_live_boot_events(
         if sources.enable_vendor_probe {
             for probe_event in poll_new_vendor_probe_events(&mut poll_state.offsets) {
                 for change in synth.ingest(probe_event) {
-                    state.apply(change);
+                    apply_state_change(state, &mut poll_state.state_generation, change);
                 }
             }
         }
 
-        let props_text = run_command_stdout("/system/bin/getprop", &[]);
-        if is_bootanim_exited_in_props(&props_text) {
-            poll_state.bootanim_exited = true;
-        }
         if synth.is_stage_one() {
+            let props_text = run_command_stdout("/system/bin/getprop", &[]);
+            if is_bootanim_exited_in_props(&props_text) {
+                poll_state.bootanim_exited = true;
+            }
             for prop_event in parse_boottime_properties(&props_text, boot_event_window(cfg)) {
                 for change in synth.ingest(prop_event) {
-                    state.apply(change);
+                    apply_state_change(state, &mut poll_state.state_generation, change);
                 }
             }
-        }
 
-        let zygote_running = is_zygote_running_in_props(&props_text);
-        if synth.is_stage_one()
-            && !sources.enable_logcat
-            && now >= Duration::from_secs(8)
-            && zygote_running
-        {
-            log_live_milestone("advancing to Stage 2 via Basic Edition property fallback");
-            for change in synth.advance_basic_stage_two(now) {
-                state.apply(change);
+            let zygote_running = is_zygote_running_in_props(&props_text);
+            if !sources.enable_logcat && now >= Duration::from_secs(8) && zygote_running {
+                log_live_milestone("advancing to Stage 2 via Basic Edition property fallback");
+                for change in synth.advance_basic_stage_two(now) {
+                    apply_state_change(state, &mut poll_state.state_generation, change);
+                }
+            } else if now >= Duration::from_secs(14)
+                && zygote_running
+                && is_bootanim_started_or_finished_in_props(&props_text)
+            {
+                log_live_milestone("advancing to Stage 2 via silent-logcat fallback");
+                for change in synth.advance_basic_stage_two(now) {
+                    apply_state_change(state, &mut poll_state.state_generation, change);
+                }
             }
-        } else if synth.is_stage_one()
-            && now >= Duration::from_secs(14)
-            && zygote_running
-            && is_bootanim_started_or_finished_in_props(&props_text)
-        {
-            log_live_milestone("advancing to Stage 2 via silent-logcat fallback");
-            for change in synth.advance_basic_stage_two(now) {
-                state.apply(change);
-            }
-        }
 
-        if state.progress() != BootProgress::Finished && is_sys_boot_completed_in_props(&props_text)
-        {
-            log_live_milestone("detected sys.boot_completed=1");
-            for change in synth.finish_boot(now) {
-                state.apply(change);
+            if state.progress() != BootProgress::Finished
+                && is_sys_boot_completed_in_props(&props_text)
+            {
+                log_live_milestone("detected sys.boot_completed=1");
+                for change in synth.finish_boot(now) {
+                    apply_state_change(state, &mut poll_state.state_generation, change);
+                }
+            }
+        } else {
+            match decide_stage_two_prop_poll(surface_info, poll_state.last_fallback_prop_poll, now)
+            {
+                StageTwoPropPollMode::UseSurfaceState
+                | StageTwoPropPollMode::SkipWaitingForSurfaceState => {}
+                StageTwoPropPollMode::FallbackSingleKeyProps => {
+                    poll_state.last_fallback_prop_poll = now;
+                    let (boot_completed, bootanim_exited) = query_stage_two_boot_state_fallback();
+                    if bootanim_exited {
+                        poll_state.bootanim_exited = true;
+                    }
+                    if boot_completed && state.progress() != BootProgress::Finished {
+                        log_live_milestone("detected sys.boot_completed=1");
+                        for change in synth.finish_boot(now) {
+                            apply_state_change(state, &mut poll_state.state_generation, change);
+                        }
+                    }
+                }
             }
         }
     }
@@ -367,6 +449,45 @@ pub(super) const fn should_exit_live_loop_after_render(
         )
 }
 
+fn handle_surface_retry_pause(next_frame_at: &mut Duration, frame_interval: Duration) {
+    thread::sleep(SURFACE_RETRY_DELAY);
+    *next_frame_at = monotonic_now()
+        .checked_add(frame_interval)
+        .unwrap_or(Duration::MAX);
+}
+
+fn ensure_live_surface(
+    ctx: &LiveLoopContext<'_>,
+    state: &BootState,
+    surface: &mut Option<SurfaceSession>,
+    render_state: &mut Option<CachedRenderState>,
+    spawn_attempts: &mut u32,
+    last_frame_sent: &mut Option<Duration>,
+    next_frame_at: &mut Duration,
+) -> bool {
+    if surface.is_some() {
+        return true;
+    }
+    if state.progress() == BootProgress::Finished || *spawn_attempts >= MAX_SURFACE_RETRIES {
+        log_live_milestone("stopping without active SurfaceHost session");
+        return false;
+    }
+    let Some(session) = try_open_live_surface(
+        ctx.module_dir,
+        ctx.cfg,
+        ctx.zygote_env,
+        ctx.hard_deadline,
+        spawn_attempts,
+    ) else {
+        handle_surface_retry_pause(next_frame_at, ctx.cfg.android.frame_interval());
+        return true;
+    };
+    sync_render_cache(render_state, ctx, &session);
+    *last_frame_sent = None;
+    *surface = Some(session);
+    true
+}
+
 fn drive_live_render_loop(
     ctx: &LiveLoopContext<'_>,
     rx: &Receiver<AndroidEvent>,
@@ -384,7 +505,9 @@ fn drive_live_render_loop(
     let mut poll_state = LivePollState {
         offsets,
         last_prop_poll: Duration::ZERO,
+        last_fallback_prop_poll: Duration::ZERO,
         bootanim_exited: false,
+        state_generation: 0,
     };
     let mut next_frame_at = monotonic_now()
         .checked_add(frame_interval)
@@ -392,43 +515,49 @@ fn drive_live_render_loop(
 
     while monotonic_now() < ctx.hard_deadline {
         let now = monotonic_now();
-        pump_live_boot_events(rx, synth, state, &mut poll_state, ctx.cfg, now);
+        pump_live_boot_events(
+            rx,
+            synth,
+            state,
+            &mut poll_state,
+            surface.as_mut(),
+            ctx.cfg,
+            now,
+        );
 
         if surface.is_none() {
-            if state.progress() == BootProgress::Finished || spawn_attempts >= MAX_SURFACE_RETRIES {
-                log_live_milestone("stopping without active SurfaceHost session");
+            if !ensure_live_surface(
+                ctx,
+                state,
+                &mut surface,
+                &mut render_state,
+                &mut spawn_attempts,
+                &mut last_frame_sent,
+                &mut next_frame_at,
+            ) {
                 break;
             }
-            let Some(session) = try_open_live_surface(
-                ctx.module_dir,
-                ctx.cfg,
-                ctx.zygote_env,
-                ctx.hard_deadline,
-                &mut spawn_attempts,
-            ) else {
-                thread::sleep(SURFACE_RETRY_DELAY);
-                next_frame_at = monotonic_now()
-                    .checked_add(frame_interval)
-                    .unwrap_or(Duration::MAX);
+            if surface.is_none() {
                 continue;
-            };
-            sync_render_cache(&mut render_state, ctx, &session);
-            last_frame_sent = None;
-            surface = Some(session);
+            }
         }
 
         if let (Some(active_surface), Some(cache)) = (surface.as_mut(), render_state.as_mut()) {
-            apply_polled_grid_resize(
+            if apply_polled_grid_resize(
                 active_surface,
                 cache,
                 ctx.origin,
                 &ctx.cfg.display,
                 &mut last_frame_sent,
                 true,
-            );
-            let packet = cache.render_diff(state, ctx.cfg, ctx.colors, now);
-            if should_send_frame_packet(cache.has_previous, &packet, now, last_frame_sent) {
-                if let Err(err) = active_surface.send_frame(&packet) {
+            ) {
+                poll_state.state_generation =
+                    poll_state.state_generation.checked_add(1).unwrap_or(1);
+            }
+            cache.render_diff_for(state, ctx.cfg, ctx.colors, now, poll_state.state_generation);
+            let packet = cache.packet();
+            if should_send_frame_packet(cache.has_previous, packet, now, last_frame_sent) {
+                if let Err(err) = active_surface.send_frame(packet) {
                     log_live_milestone(&format!("SurfaceHost frame write failed: {err}"));
                     if let Some(dead) = surface.take() {
                         dead.close();
@@ -440,10 +569,7 @@ fn drive_live_render_loop(
                     {
                         break;
                     }
-                    thread::sleep(SURFACE_RETRY_DELAY);
-                    next_frame_at = monotonic_now()
-                        .checked_add(frame_interval)
-                        .unwrap_or(Duration::MAX);
+                    handle_surface_retry_pause(&mut next_frame_at, frame_interval);
                     continue;
                 }
                 last_frame_sent = Some(now);
@@ -603,15 +729,6 @@ pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
             "exiting before boot completion; skipping /dev/bootvine-report.json persistence",
         );
     }
-    let prov = verify_module_provenance(module_dir);
-    log_live_milestone(&format!(
-        "build provenance: status={}, channel={}, commit={}, official_sig={}, integrity={}",
-        prov.status.as_str(),
-        prov.channel,
-        prov.commit,
-        prov.official_signature_valid,
-        prov.live_integrity_ok
-    ));
     log_live_milestone("live mode finished cleanly");
 }
 

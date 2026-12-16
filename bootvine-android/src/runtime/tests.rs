@@ -1,5 +1,5 @@
 use super::{
-    parse_grid_handshake, parse_init_environ_exports, parse_zygote_rc_setenv,
+    parse_grid_handshake, parse_init_environ_exports, parse_state_line, parse_zygote_rc_setenv,
     sanitize_preload_entries,
 };
 
@@ -9,6 +9,18 @@ fn parses_valid_grid_handshake_and_rejects_broken_pipe_lines() {
     assert_eq!(parse_grid_handshake("GRID 30 12 0"), Some((40, 20, false)));
     assert_eq!(parse_grid_handshake(""), None);
     assert_eq!(parse_grid_handshake("FATAL EXCEPTION"), None);
+}
+
+#[test]
+fn parses_surface_state_lines_strictly() {
+    assert_eq!(parse_state_line("STATE 0 0\n"), Some((false, false)));
+    assert_eq!(parse_state_line("STATE 0 1"), Some((false, true)));
+    assert_eq!(parse_state_line("STATE 1 1\r\n"), Some((true, true)));
+    assert_eq!(parse_state_line("STATE 1 0"), Some((true, false)));
+    assert_eq!(parse_state_line("STATE 2 0"), None);
+    assert_eq!(parse_state_line("STATE 1"), None);
+    assert_eq!(parse_state_line("STATE 1 1 extra"), None);
+    assert_eq!(parse_state_line("GRID 68 40 1"), None);
 }
 
 #[test]
@@ -621,7 +633,8 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
 
     use bootvine_android::{
         android_config::FullAndroidConfig, android_vocabulary::android_vocabulary,
-        frame_protocol::decode_frame_packet, synthesizer::AndroidBootSynthesizer,
+        boot_events::AndroidEvent, frame_protocol::decode_frame_packet,
+        synthesizer::AndroidBootSynthesizer,
     };
     use bootvine_screen::boot_model::{
         BootState, Phase,
@@ -663,21 +676,44 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
     let colors = cfg.resolved_colors();
     let mut cache = CachedRenderState::new(&origin, cfg.display.style, 68, 24, true);
 
-    let first_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
-    let first_decoded = decode_frame_packet(&first_pkt).expect("valid first frame");
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_secs(1), 1));
+    let first_decoded = decode_frame_packet(cache.packet()).expect("valid first frame");
     assert!(first_decoded.full_clear);
     cache.commit_sent();
 
-    // Identical frame at same timestamp produces 0 dirty cells using swapped pre-allocated buffers.
-    let second_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
-    let second_decoded = decode_frame_packet(&second_pkt).expect("valid diff frame");
-    assert!(!second_decoded.full_clear);
-    assert!(second_decoded.cells.is_empty());
+    // Same generation & same 100ms bucket short-circuits without running BootView::render.
+    assert!(!cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(1050), 1));
+    let short_circuited = decode_frame_packet(cache.packet()).expect("valid short-circuit frame");
+    assert!(!short_circuited.full_clear);
+    assert!(short_circuited.cells.is_empty());
+
+    // Keepalive commit after a short-circuited frame must not corrupt previous_buffer;
+    // advancing to the next 100ms bucket re-renders only the timer delta cells (1.0s -> 1.1s).
+    cache.commit_sent();
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(1120), 1));
+    let next_bucket_decoded = decode_frame_packet(cache.packet()).expect("valid next bucket frame");
+    assert!(!next_bucket_decoded.full_clear);
+    assert!(!next_bucket_decoded.cells.is_empty());
+    assert!(next_bucket_decoded.cells.len() < first_decoded.cells.len());
+    cache.commit_sent();
+
+    // Generation change triggers a real re-render even inside the same 100ms time bucket.
+    for change in synth.ingest(AndroidEvent::NativeServiceStarting {
+        at: Duration::from_millis(1120),
+        name: "ueventd".to_owned(),
+    }) {
+        state.apply(change);
+    }
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(1150), 2));
+    let dirty_decoded = decode_frame_packet(cache.packet()).expect("valid generation diff");
+    assert!(!dirty_decoded.full_clear);
+    assert!(!dirty_decoded.cells.is_empty());
+    cache.commit_sent();
 
     cache.reset_diff();
-    let third_pkt = cache.render_diff(&state, &cfg, colors, Duration::from_secs(1));
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_secs(1), 2));
     assert!(
-        decode_frame_packet(&third_pkt)
+        decode_frame_packet(cache.packet())
             .expect("valid reset frame")
             .full_clear
     );
@@ -776,11 +812,16 @@ fn single_instance_guard_enforces_flock_and_cleans_only_own_pid() {
 
     {
         let guard = SingleInstanceGuard::try_acquire(&lock_path, &pid_path).expect("acquire lock");
+        assert_eq!(
+            fs::read_to_string(&pid_path)
+                .expect("pid written by SingleInstanceGuard")
+                .trim(),
+            current_pid().to_string()
+        );
         assert!(
             SingleInstanceGuard::try_acquire(&lock_path, &pid_path).is_none(),
             "second non-blocking flock acquire must fail while held"
         );
-        fs::write(&pid_path, format!("{}\n", current_pid())).expect("write own pid");
         drop(guard);
     }
     assert!(
@@ -802,6 +843,13 @@ fn single_instance_guard_enforces_flock_and_cleans_only_own_pid() {
     let missing_dir_lock = dir.join("missing-parent/.bootvine.flock");
     let fallback_guard = SingleInstanceGuard::try_acquire(&missing_dir_lock, &pid_path)
         .expect("unwritable lock directory should gracefully proceed without flock");
+    assert_eq!(
+        fs::read_to_string(&pid_path)
+            .expect("foreign pid preserved")
+            .trim(),
+        "999999",
+        "lockless fallback must not overwrite foreign pid file"
+    );
     let second_fallback = SingleInstanceGuard::try_acquire(&missing_dir_lock, &pid_path)
         .expect("unwritable lock directory does not contend on flock");
     drop(second_fallback);
@@ -877,10 +925,27 @@ fn wait_for_surfaceflinger_distinguishes_ready_boot_completed_and_timeout() {
         || Duration::from_secs(1),
         || "[init.svc.surfaceflinger]: [running]\n[init.svc.bootanim]: [running]\n".to_owned(),
         || true,
-        || true,
+        || panic!("sf_binder_registered should be skipped when bootanim is running"),
         |_| {},
     );
     assert_eq!(ready, SurfaceWait::Ready);
+
+    let sf_clock = Cell::new(Duration::from_secs(0));
+    let binder_calls = Cell::new(0_u32);
+    let fallback_ready = wait_for_surfaceflinger_ready_with(
+        Duration::from_secs(10),
+        || sf_clock.get(),
+        || "[init.svc.surfaceflinger]: [running]\n".to_owned(),
+        || true,
+        || {
+            binder_calls.set(binder_calls.get() + 1);
+            true
+        },
+        |d| sf_clock.set(sf_clock.get().checked_add(d).unwrap_or(Duration::MAX)),
+    );
+    assert_eq!(fallback_ready, SurfaceWait::Ready);
+    assert_eq!(binder_calls.get(), 1);
+    assert!(sf_clock.get() >= Duration::from_millis(2500));
 
     let clock = Cell::new(Duration::from_secs(0));
     let timed_out = wait_for_surfaceflinger_ready_with(
@@ -892,6 +957,57 @@ fn wait_for_surfaceflinger_distinguishes_ready_boot_completed_and_timeout() {
         |d| clock.set(clock.get().checked_add(d).unwrap_or(Duration::MAX)),
     );
     assert_eq!(timed_out, SurfaceWait::TimedOut);
+}
+
+#[test]
+fn stage_two_prop_poll_skips_getprop_when_surface_state_active() {
+    use std::time::Duration;
+
+    use super::{StageTwoPropPollMode, SurfaceBootState, decide_stage_two_prop_poll};
+
+    let active_state = SurfaceBootState {
+        boot_completed: false,
+        bootanim_exited: false,
+        received_any: true,
+    };
+    assert_eq!(
+        decide_stage_two_prop_poll(
+            Some((active_state, Duration::from_secs(5))),
+            Duration::ZERO,
+            Duration::from_secs(20),
+        ),
+        StageTwoPropPollMode::UseSurfaceState
+    );
+
+    let pending_state = SurfaceBootState::default();
+    assert_eq!(
+        decide_stage_two_prop_poll(
+            Some((pending_state, Duration::from_secs(5))),
+            Duration::ZERO,
+            Duration::from_millis(6500),
+        ),
+        StageTwoPropPollMode::SkipWaitingForSurfaceState
+    );
+    assert_eq!(
+        decide_stage_two_prop_poll(
+            Some((pending_state, Duration::from_secs(5))),
+            Duration::ZERO,
+            Duration::from_secs(7),
+        ),
+        StageTwoPropPollMode::FallbackSingleKeyProps
+    );
+    assert_eq!(
+        decide_stage_two_prop_poll(
+            Some((pending_state, Duration::from_secs(5))),
+            Duration::from_secs(7),
+            Duration::from_millis(7500),
+        ),
+        StageTwoPropPollMode::SkipWaitingForSurfaceState
+    );
+    assert_eq!(
+        decide_stage_two_prop_poll(None, Duration::ZERO, Duration::from_secs(5)),
+        StageTwoPropPollMode::FallbackSingleKeyProps
+    );
 }
 
 #[test]
@@ -982,6 +1098,7 @@ fn preview_jumping_past_boot_end_keeps_basic_stage_two_handoff_and_reports_real_
         source: TimeSource::Fallback,
     }];
     let mut cursor = 0;
+    let mut state_generation = 0_u64;
     // A stalled frame jumps simulated time straight past the end of the recorded boot.
     pump_preview_events(
         &events,
@@ -990,8 +1107,10 @@ fn preview_jumping_past_boot_end_keeps_basic_stage_two_handoff_and_reports_real_
         end,
         &mut synth,
         &mut state,
+        &mut state_generation,
     );
     assert_eq!(cursor, 1);
+    assert!(state_generation > 0);
     assert_eq!(state.progress(), BootProgress::Finished);
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),

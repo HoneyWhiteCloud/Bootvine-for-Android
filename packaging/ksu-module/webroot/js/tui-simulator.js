@@ -29,6 +29,7 @@
   let wallpaperProbePromise = null;
   let resizeObserver = null;
   let lastResMenuKey = "";
+  let simSessionRes = "";
   let fadeAnimId = 0;
   let fadeHoldTimer = 0;
   let marginHighlightUntil = 0;
@@ -111,7 +112,9 @@
 
   function resolveSelectedResolution(meta) {
     const { modes, activeToken } = extractDeviceSupportedModes(meta);
-    const pref = normalizeResToken(state.uiPrefs.simDemoRes);
+    const pref = normalizeResToken(
+      state.isNativeBridge ? simSessionRes : state.uiPrefs && state.uiPrefs.simDemoRes
+    );
     if (pref && modes.includes(pref)) {
       return pref;
     }
@@ -3299,13 +3302,20 @@
         if (!opt) return;
         const chosen = opt.getAttribute("data-res");
         if (!chosen) return;
-        state.uiPrefs.simDemoRes = chosen;
-        bridge.saveUiPrefs();
-        /* @DEMO_START */
-        if (!state.isNativeBridge && UI.demo) {
-          state.currentReport = UI.demo.buildDemoMockReport(state.config);
+        if (state.isNativeBridge) {
+          const { activeToken } = extractDeviceSupportedModes(
+            (state.currentReport && state.currentReport.meta) || {}
+          );
+          simSessionRes = chosen === activeToken ? "" : chosen;
+        } else {
+          state.uiPrefs.simDemoRes = chosen;
+          bridge.saveUiPrefs();
+          /* @DEMO_START */
+          if (UI.demo) {
+            state.currentReport = UI.demo.buildDemoMockReport(state.config);
+          }
+          /* @DEMO_END */
         }
-        /* @DEMO_END */
         closeSimResMenu(true);
         scheduleSync(true);
       });
@@ -3365,6 +3375,8 @@
   UI.sim = {
     sync: scheduleSync,
     computeEffectiveColumns,
+    resolveSelectedResolution,
+    computeSurfaceGridLayout,
     syncStickyColumns: () => {},
     setMarginHighlight,
     playFadePreview,

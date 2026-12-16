@@ -4,7 +4,7 @@ use bootvine_android::{
     android_config::{
         DisplayConfig, DisplayStyle, FullAndroidConfig, ThemePreset, probe_system_monet_rgb,
     },
-    frame_protocol::encode_frame_diff,
+    frame_protocol::{encode_frame_diff_into, encode_unchanged_header_into},
     monotonic_clock::monotonic_now,
 };
 use bootvine_screen::{
@@ -118,6 +118,14 @@ pub(super) struct CachedRenderState {
     fitted_origin: BootOrigin,
     current_buffer: Buffer,
     previous_buffer: Buffer,
+    base_dirty: Vec<bool>,
+    expanded: Vec<bool>,
+    packet_buf: Vec<u8>,
+    last_rendered_gen: Option<u64>,
+    last_rendered_bucket: Option<u128>,
+    last_frame_rendered: bool,
+    pending_gen: u64,
+    pending_bucket: u128,
     pub(super) has_previous: bool,
 }
 
@@ -138,6 +146,14 @@ impl CachedRenderState {
             fitted_origin: fit_origin_for_columns(origin, cols),
             current_buffer: Buffer::empty(area),
             previous_buffer: Buffer::empty(area),
+            base_dirty: Vec::new(),
+            expanded: Vec::new(),
+            packet_buf: Vec::new(),
+            last_rendered_gen: None,
+            last_rendered_bucket: None,
+            last_frame_rendered: false,
+            pending_gen: 0,
+            pending_bucket: 0,
             has_previous: false,
         }
     }
@@ -154,6 +170,9 @@ impl CachedRenderState {
             self.glyphs = glyphs_for(style, nerd_icons);
             self.fitted_origin = fit_origin_for_columns(origin, cols);
             self.nerd_icons = nerd_icons;
+            self.last_rendered_gen = None;
+            self.last_rendered_bucket = None;
+            self.last_frame_rendered = false;
         }
         if self.cols != cols || self.rows != rows {
             let area = Rect::new(0, 0, cols, rows);
@@ -162,16 +181,30 @@ impl CachedRenderState {
             self.cols = cols;
             self.rows = rows;
             self.has_previous = false;
+            self.last_rendered_gen = None;
+            self.last_rendered_bucket = None;
+            self.last_frame_rendered = false;
         }
     }
 
-    pub(super) fn render_diff(
+    pub(super) fn render_diff_for(
         &mut self,
         state: &BootState,
         cfg: &FullAndroidConfig,
         colors: Colors,
         now: Duration,
-    ) -> Vec<u8> {
+        state_generation: u64,
+    ) -> bool {
+        let time_bucket = now.as_millis() / 100;
+        if self.has_previous
+            && self.last_rendered_gen == Some(state_generation)
+            && self.last_rendered_bucket == Some(time_bucket)
+        {
+            encode_unchanged_header_into(self.cols, self.rows, &mut self.packet_buf);
+            self.last_frame_rendered = false;
+            return false;
+        }
+
         render_frame_into_buffer(
             state,
             &self.fitted_origin,
@@ -182,16 +215,42 @@ impl CachedRenderState {
             &mut self.current_buffer,
         );
         let prev_ref = self.has_previous.then_some(&self.previous_buffer);
-        encode_frame_diff(prev_ref, &self.current_buffer)
+        encode_frame_diff_into(
+            prev_ref,
+            &self.current_buffer,
+            &mut self.base_dirty,
+            &mut self.expanded,
+            &mut self.packet_buf,
+        );
+        self.last_frame_rendered = true;
+        self.pending_gen = state_generation;
+        self.pending_bucket = time_bucket;
+        if self.has_previous && self.packet_buf.len() == 13 && self.packet_buf.get(8) == Some(&0) {
+            self.last_rendered_gen = Some(state_generation);
+            self.last_rendered_bucket = Some(time_bucket);
+        }
+        true
+    }
+
+    pub(super) fn packet(&self) -> &[u8] {
+        &self.packet_buf
     }
 
     pub(super) fn commit_sent(&mut self) {
-        swap(&mut self.current_buffer, &mut self.previous_buffer);
-        self.has_previous = true;
+        if self.last_frame_rendered {
+            swap(&mut self.current_buffer, &mut self.previous_buffer);
+            self.has_previous = true;
+            self.last_rendered_gen = Some(self.pending_gen);
+            self.last_rendered_bucket = Some(self.pending_bucket);
+            self.last_frame_rendered = false;
+        }
     }
 
     pub(super) fn reset_diff(&mut self) {
         self.has_previous = false;
+        self.last_rendered_gen = None;
+        self.last_rendered_bucket = None;
+        self.last_frame_rendered = false;
     }
 }
 
@@ -276,7 +335,7 @@ pub(super) fn apply_polled_grid_resize(
     display: &DisplayConfig,
     last_frame_sent: &mut Option<Duration>,
     log_resize: bool,
-) {
+) -> bool {
     if session.poll_grid_resize(display.nerd_icons) {
         if log_resize {
             log_live_milestone(&format!(
@@ -292,5 +351,7 @@ pub(super) fn apply_polled_grid_resize(
             session.nerd_icons,
         );
         *last_frame_sent = None;
+        return true;
     }
+    false
 }
