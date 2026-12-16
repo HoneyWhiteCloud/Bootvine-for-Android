@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.3.1
+
+### 性能优化与问题修复 / Performance Optimizations & Bug Fixes
+- **冷启动零高频 `fork`、`/dev/kmsg` 事件唤醒与收尾零多余 I/O**：`SurfaceHost` 缓存高频反射调用并经 stdout `STATE` 同步 `boot_completed` / `bootanim_exited`，Stage 2 彻底消除每 160ms 派生 `getprop` 与冗余 `service check SurfaceFlinger`；`/dev/kmsg` 监听由 25ms 空转休眠改为 `rustix::event::poll()`，厂商探针与帧差分复用预分配缓冲区并对齐 `SingleInstanceGuard` PID 写入；冷启动结束不再重复全包 SHA-256 扫盘。
+- **`Surface.lockCanvas(dirtyRect)` 局部提交与静态帧短路**：在方向未锁且无整帧重绘的稳态计时期（连续提交至少 4 帧完整底图后），`SurfaceHost` 改用 `lockCanvas(inOutDirty)` 结合返回联集矩形做局部 blit；Rust 渲染器按状态代次与 `100ms` 时间桶跳过静止帧重绘。
+- **构建体积、Android 18 前向兼容与密码/CI 加速**：Release 配置启用 `panic = "abort"`，Ndk/SDK 探针扩展至 API 38（Android 18）并补充 API 37/38 抗伪装单测；RSA-2048 验签升级为 Montgomery CIOS `u128` 模乘并优先启用 WebCrypto fast path（旧版/非安全上下文无感回退 `BigInt`）；CI 纳管 Host JVM `BootProjectionTest` 与 Node.js WebUI 契约测试，PR 构建分流使用 `thin` LTO（正式发布仍保留 `fat` LTO）。
+- **WebUI 预览升级与滚动/分辨率对齐修复**：整合全屏预览防穿透遮罩、移动端 1:1 悬浮迷你预览窗、启动快照时间轴回放、`BootvineMono` 动态加载与耗时基线对比；修复关闭构建提示横幅时退场遮挡与已滚动页面（`#panel-report`）内容上跳问题，并修正真机模式下 `tui-simulator.js` 仍受演示默认值 `simDemoRes="1080x2376"` 劫持的问题（对齐 OnePlus 13 QHD+ 等机型 92 列自动多栏阈值）。
+- **Cold-Boot Optimizations, Dirty-Rect Commits, Android 18 Readiness & WebUI Parity Fixes (EN)**: Cached `SurfaceHost` reflection and streamed `STATE` updates to eliminate Stage 2 `getprop` / redundant `service check` forks; switched `/dev/kmsg` from 25ms polling to `rustix::event::poll()`, reused probe/diff buffers, aligned `SingleInstanceGuard` PID writes, and removed redundant shutdown provenance hashing. Added guarded `Surface.lockCanvas(inOutDirty)` partial blits after 4-frame warmup and static-frame short-circuiting in the Rust renderer. Enabled release `panic = "abort"`, expanded API probes/tests to Android 18 (API 38), accelerated RSA-2048 verification with Montgomery CIOS `u128` multiplication plus a WebCrypto fast path, and wired Host JVM `BootProjectionTest`, Node.js WebUI contract tests, and PR `thin` LTO into CI. Combined with the `v0.3.1-rc.1`/`rc.2` WebUI upgrades (anti-passthrough preview shield, 1:1 mini-dock, snapshot scrubber, baseline pinning, chip inputs, landscape/history fixes, banner exit deferral), fixed scrolled `.tab-view` upward jumps on banner dismissal and stopped legacy `simDemoRes="1080x2376"` from overriding live device resolution in `tui-simulator.js`.
+
+---
+
 ## v0.3.1-rc.2
 
 ### 问题修复与界面优化 / Bug Fixes & UI Refinements
