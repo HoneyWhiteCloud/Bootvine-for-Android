@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v0.3.1-rc.2
+
+### 问题修复与界面优化 / Bug Fixes & UI Refinements
+- **修复构建提示横幅退场期间卡片提前上冲遮挡与首帧跳帧**：在 `build-notice-banner` 处于 `.is-closing` 退场动画期间，保留 `#topBannerStack` 内边距与 `--banner-offset` 占位直至退场完成再统一回收，消除无 `demo-banner` 时下方 `md-card` 提前上冲遮挡与首帧跳帧问题。
+- **移动端迷你预览窗同步过渡**：为移动端 `#simMiniDock` 补齐 `220ms` `top` 同步过渡，使其在横幅收起时随 `--banner-offset` 平滑归位。
+- **Banner Exit Offset Deferral & Mobile Mini-Dock Transition (EN)**: Kept `#topBannerStack` padding and `--banner-offset` reserved while `build-notice-banner` plays its `.is-closing` exit animation so underlying `md-card` elements never slide under the fading banner or jump on the first frame when `demo-banner` is absent; added a matching `220ms` `top` transition on mobile `#simMiniDock` so it glides smoothly with `--banner-offset` changes.
+
+---
+
 ## v0.3.1-rc.1
 
 ### 新增特性与问题修复 / Highlights & Bug Fixes
@@ -22,15 +31,6 @@
 
 ---
 
-## v0.3.1-rc.1
-
-### 新增特性与问题修复 / Highlights & Bug Fixes
-- **WebUI 预览与诊断体验全面升级**：新增全屏预览防穿透遮罩（支持双击／`Esc` 发送 `SIGTERM` 中止预览）、窄屏等比悬浮迷你预览窗、本机上次启动快照时间轴拖动回放、动态加载 `BootvineMono` Nerd Font、启动耗时基线钉选对比、节点详情一键忽略报错、启动探针合并加速以及芯片式标签输入框（默认清空 `ignored-failures = []`）。
-- **`SurfaceHost` 网格对齐与多列单元语义补全**：`SurfaceHost` 启用 `LINEAR_TEXT_FLAG` 与确定性 `Math.round` 字格宽度取整，使 92 列自动多列阈值与 WebUI 模拟器严格一致；为 Stage 1 / Stage 2 / Basic 合成节点补全 `UnitKind` 与语义化描述注解。
-- **WebUI 横屏布局、历史栈与前后端契约加固**：修复宽屏横屏下切换开关导致页面跳底、顶栏遮挡左侧胶囊导航栏、矮横屏迷你预览遮挡表单及软键盘避让失效问题；统一浏览器 `history` 栈深度对账与 `Escape` 逐层关闭逻辑；将前端模拟器 `ignored_failures` 匹配统一为与 Rust 后端一致的精确词元匹配，修复标签输入失焦与撤销的竞态，并补全浅色 `tertiary` 基线变量、触屏 `:hover` 隔离与 ARIA 状态。
-- **WebUI UX Overhaul, SurfaceHost Grid Parity & Landscape/History Fixes (EN)**: Added live-preview anti-passthrough shield (double-tap/`Esc` `SIGTERM` abort), docked 1:1 mini-preview, boot snapshot timeline scrubber, dynamic `BootvineMono` loading, baseline delta pinning, one-click failure ignore, coalesced startup probes, and chip inputs (with empty default `ignored-failures = []`). Aligned `SurfaceHost` cell-width rounding with WebUI 92-col auto multi-column layout and enriched Stage 1/2 unit annotations. Fixed landscape switch-toggle scroll jumps, vertical rail clipping below top bar, short-viewport mini-dock & IME overlap, `popstate` overlay/dirty-guard history inversion, `Escape` multi-layer dismissal, `ignored_failures` exact-token parity with Rust, chip-blur Undo race, light-mode `tertiary` baseline tokens, touch `:hover` guards, and ARIA states.
-
----
 ## v0.3.0-rc.1
 
 ### 问题修复与稳定性增强 / Bug Fixes & Stability
