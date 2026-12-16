@@ -94,7 +94,10 @@ impl Widget for ShellHandoverSummary<'_> {
 mod tests {
     use super::*;
     use crate::{
-        boot_model::{FailedUnit, FailureCause, FailureExplanation, FailureKind, Phase},
+        boot_model::{
+            FailedUnit, FailureCause, FailureExplanation, FailureKind, JournalExcerpt, JournalLine,
+            LineSeverity, Phase,
+        },
         boot_test_fixtures::test_vocabulary,
     };
 
@@ -107,7 +110,13 @@ mod tests {
             kind: FailureKind::Broke,
             explanation: FailureExplanation::Explained(FailureCause {
                 reason: "crashed".to_owned(),
-                log_lines: vec!["line".to_owned(); usize::from(u16::MAX)],
+                journal_excerpt: JournalExcerpt::Lines(vec![
+                    JournalLine::classified(
+                        "line",
+                        LineSeverity::Other
+                    );
+                    usize::from(u16::MAX)
+                ]),
             }),
         });
         let summary = ShellHandoverSummary {
@@ -130,13 +139,13 @@ mod tests {
                 kind: FailureKind::Broke,
                 explanation: FailureExplanation::Explained(FailureCause {
                     reason: "exited with status 1".to_owned(),
-                    log_lines: vec![
-                        "log line 1".to_owned(),
-                        "log line 2".to_owned(),
-                        "log line 3".to_owned(),
-                        "log line 4".to_owned(),
-                        "log line 5".to_owned(),
-                    ],
+                    journal_excerpt: JournalExcerpt::Lines(vec![
+                        JournalLine::classified("log line 1", LineSeverity::Other),
+                        JournalLine::classified("log line 2", LineSeverity::Other),
+                        JournalLine::classified("log line 3", LineSeverity::Other),
+                        JournalLine::classified("log line 4", LineSeverity::Other),
+                        JournalLine::classified("log line 5", LineSeverity::Other),
+                    ]),
                 }),
             });
         }

@@ -9,9 +9,11 @@ use super::{
     screen_spacing::{TEXT_GAP, TEXT_INDENT, TEXT_ROW_HEIGHT},
 };
 use crate::{
-    boot_model::{FailedUnit, FailureCause, FailureExplanation},
+    boot_model::{FailedUnit, FailureCause, FailureExplanation, JournalExcerpt},
     screen_settings::{color_scheme::FailureColors, font_glyphs::Glyphs},
 };
+
+const UNREADABLE_JOURNAL: &str = "the journal of this unit could not be read";
 
 pub(super) struct FailurePanel<'a> {
     pub newest_first: Vec<&'a FailedUnit>,
@@ -19,10 +21,13 @@ pub(super) struct FailurePanel<'a> {
     pub glyphs: &'a Glyphs,
 }
 
-fn log_lines(failed: &FailedUnit) -> &[String] {
+fn log_lines(failed: &FailedUnit) -> Vec<&str> {
     match &failed.explanation {
-        FailureExplanation::Explained(cause) => &cause.log_lines,
-        FailureExplanation::Unexplained | FailureExplanation::Reasoned(_) => &[],
+        FailureExplanation::Explained(cause) => match &cause.journal_excerpt {
+            JournalExcerpt::Lines(lines) => lines.iter().map(|line| line.text.as_str()).collect(),
+            JournalExcerpt::Unreadable => vec![UNREADABLE_JOURNAL],
+        },
+        FailureExplanation::Unexplained | FailureExplanation::Reasoned(_) => Vec::new(),
     }
 }
 
@@ -87,14 +92,19 @@ impl FailurePanel<'_> {
         )]
         let log_room = width.saturating_sub(TEXT_INDENT.width());
         once(self.headline(failed, width))
-            .chain(log_lines(failed).iter().take(max_log_lines).map(|line| {
-                format!(
-                    "{TEXT_INDENT}{}",
-                    fit_width(line, log_room, self.glyphs.ellipsis)
-                )
-                .fg(self.colors.log)
-                .into()
-            }))
+            .chain(
+                log_lines(failed)
+                    .into_iter()
+                    .take(max_log_lines)
+                    .map(|line| {
+                        format!(
+                            "{TEXT_INDENT}{}",
+                            fit_width(line, log_room, self.glyphs.ellipsis)
+                        )
+                        .fg(self.colors.log)
+                        .into()
+                    }),
+            )
             .collect()
     }
 
@@ -147,7 +157,7 @@ impl Widget for FailurePanel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boot_model::{FailureCause, FailureKind};
+    use crate::boot_model::{FailureCause, FailureKind, JournalLine, LineSeverity};
 
     fn explained(label: &str, log_lines: &[&str]) -> FailedUnit {
         FailedUnit {
@@ -156,7 +166,12 @@ mod tests {
             kind: FailureKind::Broke,
             explanation: FailureExplanation::Explained(FailureCause {
                 reason: "exited with status 1".to_owned(),
-                log_lines: log_lines.iter().map(ToString::to_string).collect(),
+                journal_excerpt: JournalExcerpt::Lines(
+                    log_lines
+                        .iter()
+                        .map(|line| JournalLine::classified(line, LineSeverity::Other))
+                        .collect(),
+                ),
             }),
         }
     }

@@ -9,7 +9,10 @@ use super::{
     },
 };
 use crate::{
-    boot_model::{ActiveState, Activity, BootState, FailureCause, JobResult, Phase, RunEnding},
+    boot_model::{
+        ActiveState, Activity, BootState, FailureCause, JobResult, JournalExcerpt, JournalLine,
+        LineSeverity, Phase, RunEnding,
+    },
     boot_test_fixtures::{
         HANDOFF_UNIT, MS, queue_unit, queued_boot, running, test_vocabulary, waiting,
     },
@@ -458,10 +461,13 @@ fn explained_nvidia_failure() -> BootState {
         "nvidia-powerd.service",
         FailureCause {
             reason: "exited with status 1".to_owned(),
-            log_lines: vec![
-                "ERROR! Failed to get system power limits".to_owned(),
-                "giving up".to_owned(),
-            ],
+            journal_excerpt: JournalExcerpt::Lines(vec![
+                JournalLine::classified(
+                    "ERROR! Failed to get system power limits",
+                    LineSeverity::Other,
+                ),
+                JournalLine::classified("giving up", LineSeverity::Other),
+            ]),
         },
     );
     state
@@ -487,7 +493,7 @@ fn failures_show_their_reason_and_journal_lines_above_the_timeline() {
     );
     assert_eq!(
         lines[failures + 2],
-        "   ERROR! Failed to get system power limits",
+        "   Failed to get system power limits",
         "{screen}"
     );
     assert_eq!(lines[failures + 3], "   giving up", "{screen}");
@@ -508,7 +514,35 @@ fn failure_lines_are_cut_to_a_narrow_screen() {
     );
     assert_eq!(
         lines[failures + 2],
-        "   ERROR! Failed to get syste…",
+        "   Failed to get system power…",
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_failure_whose_journal_cannot_be_read_says_so() {
+    let mut state = boot_in_progress();
+    state.explain_failure(
+        "nvidia-powerd.service",
+        FailureCause {
+            reason: "exited with status 1".to_owned(),
+            journal_excerpt: JournalExcerpt::Unreadable,
+        },
+    );
+    let lines = render(&state, 12_400 * MS, 110, 30);
+    let screen = lines.join("\n");
+    let failures = lines
+        .iter()
+        .position(|line| line.contains(" Failures "))
+        .expect("failure panel");
+    assert_eq!(
+        lines[failures + 1],
+        "× nvidia-powerd  exited with status 1",
+        "{screen}"
+    );
+    assert_eq!(
+        lines[failures + 2],
+        "   the journal of this unit could not be read",
         "{screen}"
     );
 }

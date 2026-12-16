@@ -385,7 +385,10 @@ impl BootState {
 mod tests {
     use super::*;
     use crate::{
-        boot_model::{BootChange, RowStatus, TimeLimit, UnitTimeouts},
+        boot_model::{
+            BootChange, JournalExcerpt, JournalLine, LineSeverity, RowStatus, TimeLimit,
+            UnitTimeouts,
+        },
         boot_test_fixtures::{
             HANDOFF_UNIT, MS, activating, facts, nested_boot_sample as sample, queue_unit,
             queued_boot, running, test_vocabulary, waiting, waiting_rows,
@@ -490,7 +493,10 @@ mod tests {
         let mut state = sample();
         let cause = FailureCause {
             reason: "exited with status 1".to_owned(),
-            log_lines: vec!["no carrier".to_owned()],
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                "no carrier",
+                LineSeverity::Other,
+            )]),
         };
         state.explain_failure("nm.service", cause.clone());
         assert!(state.failed.is_empty());
@@ -514,7 +520,7 @@ mod tests {
             "nm.service",
             FailureCause {
                 reason: "exited with status 1".to_owned(),
-                log_lines: Vec::new(),
+                journal_excerpt: JournalExcerpt::Lines(Vec::new()),
             },
         );
         assert_eq!(state.journal_lines(), JournalLines::Complete);

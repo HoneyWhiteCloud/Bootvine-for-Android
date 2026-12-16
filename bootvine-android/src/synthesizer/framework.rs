@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use bootvine_screen::boot_model::{
-    ActiveState, Activity, BootChange, FailureCause, JobResult, TransitionTime, UnitDescription,
-    UnitFacts, UnitKind, UnitTimeouts,
+    ActiveState, Activity, BootChange, FailureCause, JobResult, JournalExcerpt, JournalLine,
+    LineSeverity, TransitionTime, UnitDescription, UnitFacts, UnitKind, UnitTimeouts,
 };
 
 use super::{
@@ -169,7 +169,10 @@ impl AndroidBootSynthesizer {
             unit: fail_unit,
             cause: FailureCause {
                 reason,
-                log_lines: vec![log_line],
+                journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                    &log_line,
+                    LineSeverity::Other,
+                )]),
             },
         });
         self.current_boot_phase = 100;
@@ -666,11 +669,20 @@ impl AndroidBootSynthesizer {
             TimeConfidence::Synthetic,
             None,
         ));
+        let trimmed_log = log_line.trim();
+        let journal_excerpt = if trimmed_log.is_empty() {
+            JournalExcerpt::Lines(Vec::new())
+        } else {
+            JournalExcerpt::Lines(vec![JournalLine::classified(
+                trimmed_log,
+                LineSeverity::Other,
+            )])
+        };
         changes.push(BootChange::ExplainFailure {
             unit,
             cause: FailureCause {
                 reason: reason.to_owned(),
-                log_lines: vec![log_line.to_owned()],
+                journal_excerpt,
             },
         });
         changes

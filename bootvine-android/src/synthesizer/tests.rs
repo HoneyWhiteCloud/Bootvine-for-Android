@@ -1502,3 +1502,72 @@ fn stage_two_and_basic_units_carry_semantic_kinds_and_descriptions() {
         UnitDescription::Text("Android framework & launcher phase".to_owned())
     );
 }
+
+#[test]
+fn failure_explanations_strip_severity_prefixes_and_keep_clean_sentences() {
+    use bootvine_screen::boot_model::{
+        FailureCause, FailureExplanation, JournalExcerpt, JournalLine, LineSeverity,
+    };
+
+    let vocabulary = android_vocabulary();
+    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut synth = AndroidBootSynthesizer::new();
+    for change in synth.opening_changes() {
+        state.apply(change);
+    }
+    for ev in [
+        AndroidEvent::SystemFailure {
+            at: Duration::from_millis(9_400),
+            unit: "com.android.server.WarnService".to_owned(),
+            reason: "watchdog timeout".to_owned(),
+            log_line: "[WARN] retrying binder call".to_owned(),
+        },
+        AndroidEvent::SystemFailure {
+            at: Duration::from_millis(9_500),
+            unit: "com.android.server.ErrService".to_owned(),
+            reason: "status 1".to_owned(),
+            log_line: "ERROR! binder transaction failed".to_owned(),
+        },
+        AndroidEvent::SystemFailure {
+            at: Duration::from_millis(9_600),
+            unit: "com.android.server.PlainService".to_owned(),
+            reason: "status 2".to_owned(),
+            log_line: "error reading /data/system/config.xml".to_owned(),
+        },
+    ] {
+        for change in synth.ingest(ev) {
+            state.apply(change);
+        }
+    }
+
+    assert_eq!(
+        state.failed[0].explanation,
+        FailureExplanation::Explained(FailureCause {
+            reason: "watchdog timeout".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine {
+                severity: LineSeverity::Warning,
+                text: "retrying binder call".to_owned(),
+            }]),
+        })
+    );
+    assert_eq!(
+        state.failed[1].explanation,
+        FailureExplanation::Explained(FailureCause {
+            reason: "status 1".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine {
+                severity: LineSeverity::Error,
+                text: "binder transaction failed".to_owned(),
+            }]),
+        })
+    );
+    assert_eq!(
+        state.failed[2].explanation,
+        FailureExplanation::Explained(FailureCause {
+            reason: "status 2".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine {
+                severity: LineSeverity::Other,
+                text: "error reading /data/system/config.xml".to_owned(),
+            }]),
+        })
+    );
+}

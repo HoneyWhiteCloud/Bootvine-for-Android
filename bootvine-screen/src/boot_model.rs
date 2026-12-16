@@ -1,6 +1,7 @@
 mod boot_change;
 pub mod boot_origin;
 mod job_ingestion;
+mod journal_classification;
 mod reached_milestones;
 mod unit_facts;
 mod waiting_tree;
@@ -108,7 +109,26 @@ pub enum FailureKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureCause {
     pub reason: String,
-    pub log_lines: Vec<String>,
+    pub journal_excerpt: JournalExcerpt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JournalExcerpt {
+    Lines(Vec<JournalLine>),
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalLine {
+    pub severity: LineSeverity,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineSeverity {
+    Error,
+    Warning,
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
