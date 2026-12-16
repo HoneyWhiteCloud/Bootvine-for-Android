@@ -78,6 +78,7 @@ impl UnitRecord {
                     deadline: self.run_deadline(job, since),
                 },
                 PendingRun::Waiting => RowStatus::Waiting,
+                PendingRun::FailedWhileQueued => RowStatus::Failed(FailureKind::Broke),
             },
             Progress::Finished(Outcome::Failed(kind)) => RowStatus::Failed(kind),
             Progress::Finished(_) | Progress::Untouched => RowStatus::Done,
@@ -248,6 +249,7 @@ impl BootState {
                 Progress::Pending(job) => match record.pending_run(job) {
                     PendingRun::RunningSince(since) => SiblingRank::RunningSince(since),
                     PendingRun::Waiting => SiblingRank::Waiting,
+                    PendingRun::FailedWhileQueued => SiblingRank::Failed,
                 },
                 Progress::Finished(Outcome::Succeeded { at }) => {
                     SiblingRank::RunningSince(match record.activity.inactive_exit {
@@ -492,5 +494,38 @@ mod tests {
             outline(&state),
             ["basic.target", "  a", "  c", "multi-user.target"]
         );
+    }
+
+    #[test]
+    fn queued_unit_entering_failed_state_shows_as_failed_and_sorts_before_waiting() {
+        use crate::boot_model::{ActiveState, Activity};
+        use crate::boot_test_fixtures::{MS, running};
+
+        let mut state = queued_boot(
+            Phase::Host,
+            Duration::ZERO,
+            [
+                waiting(
+                    "multi-user.target",
+                    &["waiting.service", "failed.service", "running.service"],
+                ),
+                waiting("waiting.service", &[]),
+                waiting("failed.service", &[]),
+                running("running.service", &[], 500 * MS),
+            ],
+        );
+        state.update_activity(
+            "failed.service",
+            Activity {
+                state: ActiveState::Failed,
+                ..Activity::default()
+            },
+        );
+        let rows = waiting_rows(&state);
+        assert_eq!(
+            tree_outline(&rows),
+            ["multi-user.target", "  running", "  failed", "  waiting"]
+        );
+        assert_eq!(rows[2].status, RowStatus::Failed(FailureKind::Broke));
     }
 }

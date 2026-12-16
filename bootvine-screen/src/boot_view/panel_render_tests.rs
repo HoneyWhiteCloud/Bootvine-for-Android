@@ -591,3 +591,46 @@ fn pinned_timeline_survives_an_overflowing_tree_while_default_drops_it() {
         "overflowing tree should collapse with a hidden-unit count:\n{pinned_screen}"
     );
 }
+
+#[test]
+fn a_unit_failing_while_its_job_is_queued_is_drawn_and_counted_once_as_failed() {
+    use crate::boot_test_fixtures::nested_boot_sample;
+
+    let mut state = nested_boot_sample();
+    state.update_activity(
+        "nm.service",
+        Activity {
+            state: ActiveState::Failed,
+            ..Activity::default()
+        },
+    );
+    let lines = render(&state, 3000 * MS, 110, 24);
+    let screen = lines.join("\n");
+    assert!(screen.contains("   │     └─ [×] nm"), "{screen}");
+    let failures = lines
+        .iter()
+        .position(|line| line.contains(" Failures "))
+        .expect("failure panel");
+    assert_eq!(lines[failures + 1], "× nm", "{screen}");
+    assert_eq!(
+        lines.last().expect("footer").as_str(),
+        "√ 0 done  1 running  5 waiting  × 1 failed",
+        "{screen}"
+    );
+
+    state.finish_job(4, JobResult::Timeout, 2000 * MS);
+    let timed_out = render(&state, 3000 * MS, 110, 24);
+    let timed_out_screen = timed_out.join("\n");
+    let failures = timed_out
+        .iter()
+        .position(|line| line.contains(" Failures "))
+        .expect("failure panel");
+    assert!(
+        timed_out[failures + 2].contains(" Timeline "),
+        "{timed_out_screen}"
+    );
+    assert!(
+        timed_out.last().expect("footer").ends_with("× 1 failed"),
+        "{timed_out_screen}"
+    );
+}

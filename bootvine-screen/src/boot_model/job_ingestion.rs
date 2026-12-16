@@ -27,10 +27,10 @@ impl UnitRecord {
                     TransitionTime::Unreported => job.queued_at,
                 })
             }
-            ActiveState::Unknown
-            | ActiveState::Active
-            | ActiveState::Failed
-            | ActiveState::Inactive => PendingRun::Waiting,
+            ActiveState::Failed => PendingRun::FailedWhileQueued,
+            ActiveState::Unknown | ActiveState::Active | ActiveState::Inactive => {
+                PendingRun::Waiting
+            }
         }
     }
 
@@ -369,6 +369,7 @@ impl BootState {
                 Progress::Pending(job) => match record.pending_run(job) {
                     PendingRun::RunningSince(_) => tally.running += 1,
                     PendingRun::Waiting => tally.waiting += 1,
+                    PendingRun::FailedWhileQueued => {}
                 },
                 Progress::Finished(Outcome::Succeeded { .. } | Outcome::Abandoned) => {
                     tally.done += 1;
@@ -458,6 +459,20 @@ mod tests {
                 unit: "nm.service",
                 kind: FailureKind::Broke
             }]
+        );
+        assert_eq!(
+            state.tally(),
+            Tally {
+                done: 0,
+                running: 1,
+                waiting: 5,
+                failed: 1,
+            }
+        );
+        assert!(
+            waiting_rows(&state)
+                .iter()
+                .any(|row| row.label == "nm" && row.status == RowStatus::Failed(FailureKind::Broke))
         );
         state.finish_job(4, JobResult::Timeout, 2000 * MS);
         assert_eq!(
