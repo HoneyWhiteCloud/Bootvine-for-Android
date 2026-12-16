@@ -189,7 +189,7 @@ export function validateManifestShape(info: unknown): info is BuildInfoManifest 
   if (!cand.files || typeof cand.files !== "object") return false;
   const files = cand.files as Record<string, unknown>;
   const fileKeys = Object.keys(files);
-  if (fileKeys.length < 6) return false;
+  if (fileKeys.length < CORE_REQUIRED_MANIFEST_FILES.length) return false;
   for (const req of CORE_REQUIRED_MANIFEST_FILES) {
     if (!Object.prototype.hasOwnProperty.call(files, req)) {
       return false;

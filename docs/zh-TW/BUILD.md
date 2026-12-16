@@ -16,6 +16,7 @@
   rustup component add clippy rustfmt
   ```
 - **JDK**：JDK 11 或更新版本（編譯腳本使用 `javac --release 11` 以相容裝置端 ART 位元組碼版本）。
+- **Node.js**：Node.js 22 或更新版本（隨附 `npm`，用於安裝 `webui/` 相依套件、執行 TypeScript 型別檢查、執行前端契約測試及生產建置）。
 - **Android SDK & NDK**：
   - `platforms/android-36/android.jar`（或 API `>= 29` 平台 SDK）
   - `build-tools/36.0.0/d8`（`--min-api 29`）
@@ -61,4 +62,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # 執行 bootvine-screen 與 bootvine-android 全量單元測試
 cargo test --workspace
+
+# WebUI 前端相依套件安裝、型別檢查與契約測試
+npm --prefix webui ci
+npm --prefix webui run typecheck
+npm --prefix webui test
 ```

@@ -13,11 +13,12 @@ export const ENABLE_BROWSER_DEMO: boolean = __ENABLE_BROWSER_DEMO__;
 export const MODULE_VERSION: string = __BOOTVINE_MODULE_VERSION__;
 
 export const CORE_REQUIRED_MANIFEST_FILES = [
-  "module.prop",
-  "post-fs-data.sh",
   "action.sh",
   "bin/bootvine-surface.jar",
   "fonts/bootvine-mono.ttf",
+  "module.prop",
+  "post-fs-data.sh",
+  "webroot/app.js",
   "webroot/index.html",
 ] as const;
 

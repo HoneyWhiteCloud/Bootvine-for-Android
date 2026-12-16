@@ -57,6 +57,7 @@ flowchart LR
 | `bootvine-android/` | Android 核心守護行程與探針引擎（純安全 Rust）：多來源開機日誌剖析、多廠牌探針合成、開機報告與節點耗時溯源（`boot_report.rs`）、三段版本評估與解析度偵測（`compat_probe.rs`）、RSA-2048 建置簽章與完整性驗證（`build_provenance.rs`）、莫內種子色擷取、開機中途時鐘跳變重校準（`MonotonicLogcatRebaser`）及 `SurfaceHost` 排程；執行期依職責拆分為 `runtime/{surface_host,watchers,renderer,live_boot,replay}`，合成器拆分為 `synthesizer/{native,vendor,framework,report}` |
 | `android-surface-host/` | 獨立 `app_process` 畫布宿主（`bootvine.SurfaceHost`）：支援 Android 10–17 最頂層圖層建立（`BLASTBufferQueue` / Legacy `Surface`）、多來源原生解析度即時追蹤、CJK 雙寬字元跨格置中繪製、背景不透明度控制、開機方向（跟隨實機 / 鎖定橫直向，`[display] orientation`）與橫向髒列旋轉快取及餘弦平滑淡出 |
 | `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的純函式狀態機與 TUI 視圖繪製核心：維持跨平台無關性，支援 `kmscon` / `console` 雙套字形與色盤、`PanelOptions` 子面板顯隱控制及 `TreeColumnMode` 直立螢幕精簡雙欄適配，以及 `pin_timeline` 底部耗時條圖高度預留（核心預設 `false` 與上游一致，Android 端預設開啟） |
+| `webui/` | 現代前端原始碼工程（`Vite` + `TypeScript` + `Preact` + `@preact/signals` + 純 TS Canvas 模擬器引擎）：採用零外部 CDN 離線打包（`es2020`），建置產物依需求寫入暫存 `webroot/` 並支援 `STRIP_WEBUI_DEMO=1` 編譯期搖樹剔除展示程式碼 |
 | `packaging/ksu-module/` | 免掛載（`skip_mount`）通用模組包範本：含多語言窄螢幕預檢與免重開機熱更新 `customize.sh`、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` 及接收 Vite 建置產物的 `webroot/` 佔位目錄 |
 | `scripts/` | 自動化 `javac`/`d8` 編譯、多架構（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉編譯、Vite WebUI 生產打包（`STRIP_WEBUI_DEMO=1` 編譯期展示程式碼搖樹剔除）、RSA-2048 建置清單簽署（`generate-build-info.py`）與模組 ZIP 打包腳本 |
 

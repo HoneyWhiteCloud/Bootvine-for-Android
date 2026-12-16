@@ -333,20 +333,24 @@ test("build-verify.ts rejects unsigned/forged manifests and classifies build sta
   );
 });
 
-test("build-verify.ts validateManifestShape checks 6 core required files and >= 6 file count", () => {
+test("build-verify.ts validateManifestShape checks 7 core required files and >= 7 file count", () => {
   const ctx = createWebUiContext();
   const { validateManifestShape } = ctx.__testExports;
 
-  const minimalSix = makeSampleManifest();
-  delete minimalSix.files["webroot/app.js"];
-  assert.equal(Object.keys(minimalSix.files).length, 6);
-  assert.equal(validateManifestShape(minimalSix), true);
+  const validSeven = makeSampleManifest();
+  assert.equal(Object.keys(validSeven.files).length, 7);
+  assert.equal(validateManifestShape(validSeven), true);
 
-  const tooFew = makeSampleManifest();
-  delete tooFew.files["webroot/app.js"];
-  delete tooFew.files["action.sh"];
-  assert.equal(Object.keys(tooFew.files).length, 5);
-  assert.equal(validateManifestShape(tooFew), false);
+  const missingAppTooFew = makeSampleManifest();
+  delete missingAppTooFew.files["webroot/app.js"];
+  assert.equal(Object.keys(missingAppTooFew.files).length, 6);
+  assert.equal(validateManifestShape(missingAppTooFew), false);
+
+  const missingAppWithExtra = makeSampleManifest();
+  delete missingAppWithExtra.files["webroot/app.js"];
+  missingAppWithExtra.files["webroot/assets/style.css"] = "b".repeat(64);
+  assert.equal(Object.keys(missingAppWithExtra.files).length, 7);
+  assert.equal(validateManifestShape(missingAppWithExtra), false);
 
   const missingIndexHtml = makeSampleManifest();
   delete missingIndexHtml.files["webroot/index.html"];
@@ -1596,6 +1600,7 @@ function resolvePythonBin() {
 test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus & canonical signing contract", async () => {
   const ctx = createWebUiContext();
   const {
+    constants,
     OFFICIAL_PUBLIC_MODULUS_HEX: tsModulusHex,
     buildCanonicalBytes,
     buildVerifyController,
@@ -1606,6 +1611,17 @@ test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus &
   const rsSrc = fs.readFileSync(
     path.join(REPO_ROOT, "bootvine-android", "src", "build_provenance.rs"),
     "utf8"
+  );
+
+  const rsReqMatch = rsSrc.match(/const REQUIRED_MANIFEST_FILES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/);
+  assert.ok(rsReqMatch, "unable to extract REQUIRED_MANIFEST_FILES from build_provenance.rs");
+  const rsRequiredFiles = Array.from(rsReqMatch[1].matchAll(/"([^"]+)"/g), (m) => m[1]).sort();
+  const tsRequiredFiles = Array.from(constants.CORE_REQUIRED_MANIFEST_FILES).sort();
+  assert.equal(tsRequiredFiles.length, 7, "CORE_REQUIRED_MANIFEST_FILES must have 7 entries");
+  assert.deepEqual(
+    tsRequiredFiles,
+    rsRequiredFiles,
+    "TS CORE_REQUIRED_MANIFEST_FILES must match Rust REQUIRED_MANIFEST_FILES 1-to-1"
   );
 
   const extractConcatHex = (src, ident) => {

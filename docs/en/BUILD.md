@@ -16,6 +16,7 @@
   rustup component add clippy rustfmt
   ```
 - **JDK**: JDK 11 or newer (the build script compiles with `javac --release 11` for on-device ART bytecode compatibility).
+- **Node.js**: Node.js 22 or newer (with `npm`, required for installing `webui/` dependencies, TypeScript typechecking, contract tests, and Vite production builds).
 - **Android SDK & NDK**:
   - `platforms/android-36/android.jar` (or any Android SDK platform `>= 29`)
   - `build-tools/36.0.0/d8` (`--min-api 29`)
@@ -61,4 +62,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # Run all unit tests across bootvine-screen and bootvine-android
 cargo test --workspace
+
+# WebUI dependency install, TypeScript check & contract tests
+npm --prefix webui ci
+npm --prefix webui run typecheck
+npm --prefix webui test
 ```
