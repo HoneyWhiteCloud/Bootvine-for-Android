@@ -179,6 +179,121 @@ public final class BootProjectionTest {
         check(SurfaceHost.isBootanimExitedState("running", "1"), "service.bootanim.exit=1");
         check(!SurfaceHost.isBootanimExitedState("running", "0"), "bootanim still running");
 
+        // 1. Exact replay of Xiaomi Pad 8 diagnostic log (install=3, ORIENT_PORTRAIT).
+        var padPortrait = new SurfaceHost.LockedOrientationState(portraitMode, 3);
+        int tStage1Portrait = padPortrait.resolveTurns(2136, 3200, sideways, -1, 3);
+        check(tStage1Portrait == 0 && ((tStage1Portrait + sideways.rotation) & 3) == 3,
+                "Pad 8 Stage 1 portrait should align to physical rot 3");
+        int[] expectedPadPortraitTurns = {0, 3, 2, 1};
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 2136 : 3200;
+            int h = (dmRot & 1) == 0 ? 3200 : 2136;
+            int turns = padPortrait.resolveTurns(w, h, null, dmRot, 3);
+            int sfRot = (3 + dmRot) & 3;
+            check(turns == expectedPadPortraitTurns[dmRot],
+                    "Pad 8 portrait dmRot=" + dmRot + " expected turns=" + expectedPadPortraitTurns[dmRot]
+                            + " got=" + turns);
+            check(((turns + sfRot) & 3) == 3,
+                    "Pad 8 portrait physical rot drifted at dmRot=" + dmRot);
+        }
+
+        // 2. Xiaomi Pad 8 (install=3, ORIENT_LANDSCAPE) across all 4 dmRot values.
+        var padLandscape = new SurfaceHost.LockedOrientationState(landscapeMode, 3);
+        int tStage1Landscape = padLandscape.resolveTurns(2136, 3200, sideways, -1, 3);
+        check(tStage1Landscape == 1 && ((tStage1Landscape + sideways.rotation) & 3) == 0,
+                "Pad 8 Stage 1 landscape should align to physical rot 0");
+        int[] expectedPadLandscapeTurns = {1, 0, 3, 2};
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 2136 : 3200;
+            int h = (dmRot & 1) == 0 ? 3200 : 2136;
+            int turns = padLandscape.resolveTurns(w, h, null, dmRot, 3);
+            int sfRot = (3 + dmRot) & 3;
+            check(turns == expectedPadLandscapeTurns[dmRot],
+                    "Pad 8 landscape dmRot=" + dmRot + " got=" + turns);
+            check(((turns + sfRot) & 3) == 0,
+                    "Pad 8 landscape physical rot drifted at dmRot=" + dmRot);
+        }
+
+        // 3. Tablet with install=1 (ROTATION_90), portrait & landscape across dmRot=0..3.
+        var install1Proj = new SurfaceHost.BootProjection(2136, 3200, 3200, 2136, 1);
+        var tab1Portrait = new SurfaceHost.LockedOrientationState(portraitMode, 1);
+        int tTab1P0 = tab1Portrait.resolveTurns(2136, 3200, install1Proj, -1, 1);
+        int expectedTab1PortraitPhys = (tTab1P0 + 1) & 3;
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 2136 : 3200;
+            int h = (dmRot & 1) == 0 ? 3200 : 2136;
+            int turns = tab1Portrait.resolveTurns(w, h, null, dmRot, 1);
+            check(((turns + ((1 + dmRot) & 3)) & 3) == expectedTab1PortraitPhys,
+                    "install=1 portrait drifted at dmRot=" + dmRot);
+        }
+        var tab1Landscape = new SurfaceHost.LockedOrientationState(landscapeMode, 1);
+        int tTab1L0 = tab1Landscape.resolveTurns(2136, 3200, install1Proj, -1, 1);
+        int expectedTab1LandscapePhys = (tTab1L0 + 1) & 3;
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 2136 : 3200;
+            int h = (dmRot & 1) == 0 ? 3200 : 2136;
+            int turns = tab1Landscape.resolveTurns(w, h, null, dmRot, 1);
+            check(((turns + ((1 + dmRot) & 3)) & 3) == expectedTab1LandscapePhys,
+                    "install=1 landscape drifted at dmRot=" + dmRot);
+        }
+
+        // 4. Standard portrait phone (install=0, 1080x2376), portrait & landscape across dmRot=0..3.
+        var phonePortrait = new SurfaceHost.LockedOrientationState(portraitMode, 0);
+        int[] expectedPhonePortrait = {0, 3, 2, 1};
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 1080 : 2376;
+            int h = (dmRot & 1) == 0 ? 2376 : 1080;
+            int turns = phonePortrait.resolveTurns(w, h, null, dmRot, 0);
+            check(turns == expectedPhonePortrait[dmRot],
+                    "phone portrait dmRot=" + dmRot + " expected=" + expectedPhonePortrait[dmRot] + " got=" + turns);
+            check(((turns + dmRot) & 3) == 0, "phone portrait physical rot drifted at dmRot=" + dmRot);
+        }
+        var phonePortraitStartRotated = new SurfaceHost.LockedOrientationState(portraitMode, 0);
+        check(phonePortraitStartRotated.resolveTurns(2376, 1080, null, 1, 0) == 3,
+                "phone portrait starting in live preview dmRot=1 should anchor to natural portrait");
+        check(phonePortraitStartRotated.resolveTurns(1080, 2376, null, 0, 0) == 0,
+                "phone portrait returning to dmRot=0 should require 0 turns");
+        var phoneLandscape = new SurfaceHost.LockedOrientationState(landscapeMode, 0);
+        int phoneLandTarget = -1;
+        for (int dmRot = 0; dmRot < 4; dmRot++) {
+            int w = (dmRot & 1) == 0 ? 1080 : 2376;
+            int h = (dmRot & 1) == 0 ? 2376 : 1080;
+            int turns = phoneLandscape.resolveTurns(w, h, null, dmRot, 0);
+            int phys = (turns + dmRot) & 3;
+            if (phoneLandTarget < 0) phoneLandTarget = phys;
+            check(phys == phoneLandTarget, "phone landscape drifted at dmRot=" + dmRot);
+        }
+
+        // 5. Unknown install=-1 calibrated from Stage 1 projection + dmRot=0.
+        var unknownInstallState = new SurfaceHost.LockedOrientationState(portraitMode, -1);
+        check(unknownInstallState.resolveTurns(2136, 3200, sideways, -1, -1) == 0,
+                "unknown install Stage 1 should use projection rotation");
+        check(unknownInstallState.resolveTurns(2136, 3200, null, 0, -1) == 0
+                && unknownInstallState.effectiveInstall == 3,
+                "unknown install should calibrate effectiveInstall=3 when DM arrives at dmRot=0");
+        check(unknownInstallState.resolveTurns(3200, 2136, null, 1, -1) == 3,
+                "calibrated install=3 should give turns=3 at dmRot=1");
+
+        // 6. resolvePresentationTurns parity guard, stale buffer handling, and fitLockedFrame with 180/270 turns.
+        check(SurfaceHost.resolvePresentationTurns(portraitMode, 3200, 2136, 0, 3) == 3,
+                "preserve 270-degree locked turns when buffer is landscape");
+        check(SurfaceHost.resolvePresentationTurns(portraitMode, 2136, 3200, 0, 2) == 2,
+                "preserve 180-degree locked turns when buffer is portrait");
+        check(SurfaceHost.resolvePresentationTurns(portraitMode, 2136, 3200, 0, 3) == 0,
+                "stale portrait buffer parity guard should fall back safely to even parity");
+        for (int turns : new int[]{2, 3}) {
+            boolean swap = (turns & 1) != 0;
+            int srcW = 2136, srcH = 3200;
+            int bufW = swap ? 3200 : 2136;
+            int bufH = swap ? 2136 : 3200;
+            float[] m = new float[9];
+            boolean bars = SurfaceHost.fitLockedFrame(m, turns, srcW, srcH, bufW, bufH, bufW, bufH);
+            check(!bars, "fitLockedFrame should fill panel without bars for turns=" + turns);
+            check(Math.abs(Math.hypot(m[0], m[3]) - 1.0) < 0.001
+                    && Math.abs(Math.hypot(m[1], m[4]) - 1.0) < 0.001,
+                    "fitLockedFrame should preserve 1:1 glyph aspect for turns=" + turns);
+        }
+
         System.out.println("BootProjectionTest passed");
     }
 }
