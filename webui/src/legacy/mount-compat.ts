@@ -2,6 +2,7 @@ import {
   clampFloat,
   clampInt,
   cloneConfig,
+  configsEqual,
   copyTextToClipboard,
   countChangedConfigFields,
   createMenuCheckSvg,
@@ -20,7 +21,8 @@ import {
   sleepMs,
   utf8ToBase64,
 } from "../core/bridge";
-import { createBuildVerifyController } from "../core/build-verify";
+import { suppressNextChipBlur } from "../core/chip-utils";
+import { buildLocalizedSummaries, localizeCheckItem } from "../core/compat-helpers";
 import {
   BIN_PATH,
   CONFIG_PATH,
@@ -41,13 +43,22 @@ import {
   DEMO_DEVICE_MODES,
   DEMO_DISPLAY_PRESETS,
 } from "../core/demo-data";
-import { activeLang, BOOTVINE_I18N, mapTagToLang, t } from "../core/i18n";
+import { activeLang, BOOTVINE_I18N, langSignal, mapTagToLang, t } from "../core/i18n";
+import {
+  applyMd3DynamicTheme,
+  closeAllMd3Menus,
+  closeTopOverlay,
+  getSeedContextSnapshot,
+  hasOpenOverlay,
+  popOverlay,
+  probeAndroidWallpaperSeed,
+  pushOverlay,
+  registerMenuCloser,
+  syncDirtyHistoryGuard,
+} from "../core/overlay-history";
 import {
   applyMd3TokensToRoot,
-  generateMd3SchemeFromSeed,
   generateMonetTuiPalette as coreGenerateMonetTuiPalette,
-  isDarkResolved,
-  probeAndroidWallpaperSeed as coreProbeAndroidWallpaperSeed,
   resolveCanvasMonetSeedHex as coreResolveCanvasMonetSeedHex,
   resolveTuiPalette as coreResolveTuiPalette,
   syncMonetCanvasSwatch as coreSyncMonetCanvasSwatch,
@@ -65,7 +76,9 @@ import type {
   UiPrefs,
   UndoSnapshot,
 } from "../core/types";
+import { effect } from "@preact/signals";
 import * as appStore from "../state/appStore";
+import { buildVerifyController } from "../state/buildVerify";
 import * as configStore from "../state/configStore";
 
 export interface CompatUiNamespace extends Record<string, unknown> {
@@ -74,16 +87,32 @@ export interface CompatUiNamespace extends Record<string, unknown> {
     app: typeof appStore;
     config: typeof configStore;
   };
+  signals?: {
+    effect: typeof effect;
+    langSignal: typeof langSignal;
+  };
   state?: Record<string, unknown>;
   bridge?: Record<string, unknown>;
-  buildVerify?: ReturnType<typeof createBuildVerifyController>;
+  buildVerify?: typeof buildVerifyController;
+  compat?: {
+    localizeCheckItem: typeof localizeCheckItem;
+    buildLocalizedSummaries: typeof buildLocalizedSummaries;
+  };
+  nav?: Record<string, unknown>;
   theme?: Record<string, unknown>;
   demo?: Record<string, unknown>;
   sim?: {
     sync?: (force?: boolean) => void;
     syncStickyColumns?: (force?: boolean) => void;
+    closeResMenu?: () => boolean | void;
+    syncSnapshotAvailability?: () => void;
+    probeLockscreenWallpaper?: () => void;
+    loadBundledNerdFont?: () => void;
+    setMarginHighlight?: (ms: number) => void;
+    bindSimulatorUi?: () => void;
     [key: string]: unknown;
   };
+  setOrientation?: (nextOrient: string) => void;
   [key: string]: unknown;
 }
 
@@ -117,6 +146,11 @@ export function mountCompatBridge(): CompatUiNamespace {
   UI.stores = {
     app: appStore,
     config: configStore,
+  };
+
+  UI.signals = {
+    effect,
+    langSignal,
   };
 
   const stateProxy: Record<string, unknown> = {};
@@ -260,6 +294,8 @@ export function mountCompatBridge(): CompatUiNamespace {
     shQuote,
     clampInt,
     clampFloat,
+    cloneConfig,
+    configsEqual,
     normalizeOrientation,
     parseCommaList,
     countChangedConfigFields,
@@ -267,94 +303,42 @@ export function mountCompatBridge(): CompatUiNamespace {
     escapeTomlString,
     extractColorsTomlSections,
     serializeConfigToToml,
+    suppressNextChipBlur,
+    applyMd3TokensToRoot,
   };
 
-  UI.buildVerify = createBuildVerifyController({
-    getIsNativeBridge: () => appStore.isNativeBridgeSignal.peek(),
-    getBuildNotice: () => appStore.buildVerdictSignal.peek(),
-    setBuildNotice: (notice) => {
-      appStore.buildVerdictSignal.value = notice;
-    },
-    getDismissed: () => appStore.buildNoticeDismissedSignal.peek(),
-    setDismissed: (dismissed) => {
-      appStore.buildNoticeDismissedSignal.value = dismissed;
-    },
-    recordDiagEvent: appStore.recordDiagEvent,
-    onSyncStickyColumns: () => {
-      if (UI.sim && typeof UI.sim.syncStickyColumns === "function") {
-        UI.sim.syncStickyColumns(false);
-      }
-    },
-  });
+  UI.buildVerify = buildVerifyController;
+  UI.compat = { localizeCheckItem, buildLocalizedSummaries };
 
-  const getSeedCtx = () => ({
-    configMonetSeed: configStore.draftConfigSignal.peek().monet_seed,
-    reportMonetSeed: appStore.compatReportSignal.peek()?.meta?.monet_seed,
-    isNativeBridge: appStore.isNativeBridgeSignal.peek(),
-    hostMonetTokens: appStore.hostMonetTokensSignal.peek(),
-    wallpaperSeedHex: appStore.wallpaperSeedHexSignal.peek(),
-  });
+  UI.nav = {
+    closeAllMd3Menus,
+    registerMenuCloser,
+    pushOverlay,
+    popOverlay,
+    closeTopOverlay,
+    hasOpenOverlay,
+    syncDirtyHistoryGuard,
+  };
 
-  const resolveCanvasMonetSeedHex = () => coreResolveCanvasMonetSeedHex(getSeedCtx());
+  UI.setOrientation = (nextOrient: string) => {
+    const normalized = normalizeOrientation(nextOrient);
+    if (normalizeOrientation(configStore.draftConfigSignal.peek().orientation) === normalized) {
+      return;
+    }
+    configStore.updateConfigField("orientation", normalized, "orientation", false);
+  };
+
+  const resolveCanvasMonetSeedHex = () => coreResolveCanvasMonetSeedHex(getSeedContextSnapshot());
   const syncMonetCanvasSwatch = (monetPalette?: TuiPalette | null) =>
-    coreSyncMonetCanvasSwatch(monetPalette, getSeedCtx());
-
-  function applyMd3DynamicTheme(): void {
-    const prefs = appStore.uiPrefsSignal.peek();
-    const dark = isDarkResolved(prefs.colorMode);
-
-    let tokens: Md3ColorTokens;
-    const hostTokens = appStore.hostMonetTokensSignal.peek();
-    if (prefs.seedSource === "monet" && prefs.colorMode === "auto" && hostTokens) {
-      tokens = hostTokens;
-    } else {
-      const seed =
-        prefs.seedSource === "monet" ? appStore.wallpaperSeedHexSignal.peek() : prefs.seedSource;
-      tokens = generateMd3SchemeFromSeed(seed, dark);
-    }
-
-    applyMd3TokensToRoot(tokens, dark);
-
-    if (typeof document !== "undefined") {
-      document.querySelectorAll<HTMLElement>("#colorModeSeg .seg-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.mode === prefs.colorMode);
-      });
-      document.querySelectorAll<HTMLElement>("#appearanceSheet .seed-dot").forEach((d) => {
-        d.classList.toggle("active", d.dataset.seed === prefs.seedSource);
-      });
-    }
-
-    if (UI.sim && typeof UI.sim.sync === "function") {
-      UI.sim.sync();
-    }
-  }
-
-  async function probeAndroidWallpaperSeed(): Promise<void> {
-    const nextSeed = await coreProbeAndroidWallpaperSeed(
-      appStore.isNativeBridgeSignal.peek(),
-      appStore.wallpaperSeedHexSignal.peek()
-    );
-    if (!nextSeed) return;
-    appStore.wallpaperSeedHexSignal.value = nextSeed;
-    if (
-      !appStore.hostMonetTokensSignal.peek() &&
-      appStore.uiPrefsSignal.peek().seedSource === "monet"
-    ) {
-      applyMd3DynamicTheme();
-    } else {
-      syncMonetCanvasSwatch();
-      if (UI.sim && typeof UI.sim.sync === "function") {
-        UI.sim.sync();
-      }
-    }
-  }
+    coreSyncMonetCanvasSwatch(monetPalette, getSeedContextSnapshot());
 
   UI.theme = {
     THEME_PALETTES,
     normalizeHexColor,
     resolveCanvasMonetSeedHex,
     generateMonetTuiPalette: coreGenerateMonetTuiPalette,
-    resolveTuiPalette: (themeKey: string) => coreResolveTuiPalette(themeKey, getSeedCtx()),
+    resolveTuiPalette: (themeKey: string) =>
+      coreResolveTuiPalette(themeKey, getSeedContextSnapshot()),
     syncMonetCanvasSwatch,
     tryInjectKernelSuMonetCss,
     probeAndroidWallpaperSeed,

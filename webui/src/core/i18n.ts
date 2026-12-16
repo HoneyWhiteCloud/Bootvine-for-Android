@@ -318,7 +318,11 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "btn_copy_code": "复制",
       "toast_log_copied": "运行日志已复制到剪贴板",
       "toast_toml_copied": "config.toml 已复制到剪贴板",
-      "badge_colors_preserved": "自定义 [colors] 覆盖已保留"
+      "badge_colors_preserved": "自定义 [colors] 覆盖已保留",
+      "nd_btn_unignore_failure": "移出忽略报错白名单",
+      "toast_failure_unignored": "已将 {unit} 移出忽略白名单，请点击保存生效",
+      "btn_clear_log": "清空",
+      "toast_log_cleared": "已清空内存运行日志"
   },
   "zh-TW": {
       "app_title": "Bootvine",
@@ -633,7 +637,11 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "btn_copy_code": "複製",
       "toast_log_copied": "執行日誌已複製到剪貼簿",
       "toast_toml_copied": "config.toml 已複製到剪貼簿",
-      "badge_colors_preserved": "自訂 [colors] 覆寫已保留"
+      "badge_colors_preserved": "自訂 [colors] 覆寫已保留",
+      "nd_btn_unignore_failure": "移出忽略報錯白名單",
+      "toast_failure_unignored": "已將 {unit} 移出忽略白名單，請點擊儲存生效",
+      "btn_clear_log": "清空",
+      "toast_log_cleared": "已清空記憶體執行日誌"
   },
   en: {
       "app_title": "Bootvine",
@@ -948,7 +956,11 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "btn_copy_code": "Copy",
       "toast_log_copied": "Diagnostic log copied to clipboard",
       "toast_toml_copied": "config.toml copied to clipboard",
-      "badge_colors_preserved": "Custom [colors] overrides preserved"
+      "badge_colors_preserved": "Custom [colors] overrides preserved",
+      "nd_btn_unignore_failure": "Remove from ignored failures",
+      "toast_failure_unignored": "Removed {unit} from ignored failures. Tap Save to apply",
+      "btn_clear_log": "Clear",
+      "toast_log_cleared": "Cleared in-memory runtime log"
   },
 };
 

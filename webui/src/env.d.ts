@@ -8,6 +8,7 @@ interface KsuNativeBridge {
   toast?(message: string): void;
   fullScreen?(enabled: boolean): void;
   enableEdgeToEdge?(enabled: boolean): void;
+  enableInsets?(enabled: boolean): void;
 }
 
 interface KsuDownloadBridge {

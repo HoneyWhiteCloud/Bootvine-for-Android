@@ -33,11 +33,6 @@ function finalizeHtml(html: string): string {
     `$1${moduleVersion}$2`
   );
 
-  const demoBannerMarkup = enableBrowserDemo
-    ? '<div class="demo-banner hidden" id="demoBanner" role="status" data-i18n="demo_banner"></div>'
-    : "";
-  out = out.replace("<!-- __BOOTVINE_DEMO_BANNER__ -->", demoBannerMarkup);
-
   // Strip crossorigin attributes so offline KernelSU/APatch/MMRL WebViews never reject local assets.
   out = out.replace(/\s+crossorigin(?:="[^"]*")?/gi, "");
 

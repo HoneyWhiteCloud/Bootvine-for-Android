@@ -29,10 +29,16 @@ function buildTestBundle(includeTuiSim) {
     'import { generateMd3SchemeFromSeed, generateMonetTuiPalette } from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
     'import { DEFAULT_CONFIG } from "./core/constants";',
+    'import * as overlayHistory from "./core/overlay-history";',
+    'import * as chipUtils from "./core/chip-utils";',
+    'import * as bootReportSvc from "./core/boot-report-service";',
+    'import * as compatHelpers from "./core/compat-helpers";',
+    'import * as logsSvc from "./core/logs-service";',
+    'import { splitOptionLabel } from "./components/Md3Select";',
     includeTuiSim ? 'import { registerTuiSimulator } from "./legacy/tui-simulator.js";' : "",
     "mountCompatBridge();",
     includeTuiSim ? "registerTuiSimulator();" : "",
-    "globalThis.__testExports = { validateManifestShape, generateMd3SchemeFromSeed, generateMonetTuiPalette, BOOTVINE_I18N, langSignal, t, DEFAULT_CONFIG };",
+    "globalThis.__testExports = { validateManifestShape, generateMd3SchemeFromSeed, generateMonetTuiPalette, BOOTVINE_I18N, langSignal, t, DEFAULT_CONFIG, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, splitOptionLabel };",
   ]
     .filter(Boolean)
     .join("\n");
@@ -49,6 +55,8 @@ function buildTestBundle(includeTuiSim) {
     format: "iife",
     target: "es2020",
     platform: "browser",
+    jsx: "automatic",
+    jsxImportSource: "preact",
     define: {
       __ENABLE_BROWSER_DEMO__: "true",
       __BOOTVINE_MODULE_VERSION__: JSON.stringify("v0.3.1"),
@@ -642,12 +650,22 @@ test("i18n.ts provides reactive langSignal, t() interpolation, and full parity w
   const { BOOTVINE_I18N, langSignal, t } = ctx.__testExports;
   const { updateUiPrefs, setCompatReport } = ctx.BootvineUI.stores.app;
 
+  const phase2NewKeys = [
+    "nd_btn_unignore_failure",
+    "toast_failure_unignored",
+    "btn_clear_log",
+    "toast_log_cleared",
+  ];
+  const baseKeys = Object.keys(BOOTVINE_I18N["zh-CN"]).sort();
   for (const locale of ["zh-CN", "zh-TW", "en"]) {
     const legacyKeys = Object.keys(legacyDict[locale]).sort();
     const tsKeys = Object.keys(BOOTVINE_I18N[locale]).sort();
-    assert.deepEqual(tsKeys, legacyKeys, `i18n key parity mismatch for ${locale}`);
+    assert.deepEqual(tsKeys, baseKeys, `locale key set mismatch between zh-CN and ${locale}`);
     for (const k of legacyKeys) {
       assert.equal(BOOTVINE_I18N[locale][k], legacyDict[locale][k]);
+    }
+    for (const k of phase2NewKeys) {
+      assert.ok(tsKeys.includes(k), `missing Phase 2 key ${k} in ${locale}`);
     }
   }
 
@@ -1027,4 +1045,258 @@ test("tui-simulator.js classifyJournalLine and single-line failure panel parity"
 
   const shared = computeHeightsShare(20, 30, computeFailurePanelHeight(failures), 6, true);
   assert.deepEqual({ ...shared }, { tree: 10, failures: 4, timeline: 6 });
+});
+
+test("overlay-history.ts manages spring curves, LIFO overlay stack, dismiss vs pop, and back-button dirty guard", async () => {
+  const ctx = createWebUiContext();
+  const winListeners = new Map();
+  let historyPushes = 0;
+  let historyGoes = 0;
+  ctx.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  ctx.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  ctx.history = {
+    pushState: () => {
+      historyPushes += 1;
+    },
+    go: (steps) => {
+      historyGoes += steps;
+      queueMicrotask(() => {
+        for (const fn of winListeners.get("popstate") || []) fn({});
+      });
+    },
+  };
+
+  const { overlayHistory } = ctx.__testExports;
+  const { updateConfigField } = ctx.BootvineUI.stores.config;
+  const { toastSignal } = ctx.BootvineUI.stores.app;
+
+  overlayHistory.resetOverlayHistoryForTests();
+  const unbind = overlayHistory.bindOverlayHistoryListeners();
+
+  const spring = overlayHistory.buildSpringLinear(290, 1.0, 0.38, 12);
+  assert.match(spring, /^linear\(0,/);
+  assert.match(spring, /, 1\)$/);
+
+  const closedLog = [];
+  overlayHistory.pushOverlay("nodeDetailModal", (opts) => {
+    closedLog.push(["nodeDetailModal", Boolean(opts?.fromOverlayStack)]);
+  });
+  overlayHistory.pushOverlay("md3-select:lang", (opts) => {
+    closedLog.push(["md3-select:lang", Boolean(opts?.fromOverlayStack)]);
+  });
+  assert.equal(overlayHistory.hasOpenOverlay(), true);
+
+  await Promise.resolve();
+  assert.equal(historyPushes, 2);
+
+  // Back button closes top overlay first
+  for (const fn of winListeners.get("popstate") || []) fn({});
+  assert.deepEqual(closedLog, [["md3-select:lang", true]]);
+
+  // Direct dismiss removes overlay without invoking close callback again
+  assert.equal(overlayHistory.dismissOverlay("nodeDetailModal", false), true);
+  assert.equal(overlayHistory.hasOpenOverlay(), false);
+  assert.equal(closedLog.length, 1);
+
+  await Promise.resolve();
+  assert.equal(historyGoes, -1);
+
+  // Dirty guard intercepts one Back press with warning toast
+  updateConfigField("columns", 72, "cols");
+  overlayHistory.syncDirtyHistoryGuard(true);
+  await Promise.resolve();
+  for (const fn of winListeners.get("popstate") || []) fn({});
+  assert.equal(overlayHistory.dirtyGuardActiveSignal.value, false);
+  assert.equal(toastSignal.value.visible, true);
+
+  unbind();
+});
+
+test("Md3Select splitOptionLabel and chip-utils normalize/deduplicate service tokens", () => {
+  const ctx = createWebUiContext();
+  const { splitOptionLabel, chipUtils } = ctx.__testExports;
+
+  assert.deepEqual(
+    { ...splitOptionLabel("Auto Adaptive (Recommended)") },
+    { main: "Auto Adaptive", sub: "Recommended" }
+  );
+  assert.deepEqual(
+    { ...splitOptionLabel("跟随真机（手机默认竖屏 / 平板默认横屏）") },
+    { main: "跟随真机", sub: "手机默认竖屏 / 平板默认横屏" }
+  );
+  assert.deepEqual(
+    { ...splitOptionLabel("English") },
+    { main: "English", sub: "" }
+  );
+
+  assert.equal(chipUtils.normalizeExtraDaemonToken(" vendor.composer.service "), "vendor.composer");
+  assert.equal(chipUtils.normalizeIgnoredFailureToken(" s2-fail-wifisar.service "), "wifisar");
+  assert.equal(chipUtils.normalizeIgnoredFailureToken("fail-zygote64.service"), "zygote64");
+
+  const parsed = chipUtils.tokenizeAndNormalizeChips(
+    "fail-foo.service， s2-fail-bar.service; foo\nbaz",
+    chipUtils.normalizeIgnoredFailureToken
+  );
+  assert.deepEqual([...parsed], ["foo", "bar", "baz"]);
+
+  const merged = chipUtils.mergeUniqueChips(["foo", "bar"], ["bar", "qux"]);
+  assert.deepEqual([...merged], ["foo", "bar", "qux"]);
+});
+
+test("boot-report-service.ts formats deltas, sorts/filters nodes, and toggles ignored failures cleanly", () => {
+  const ctx = createWebUiContext();
+  const { bootReportSvc } = ctx.__testExports;
+  const { draftConfigSignal } = ctx.BootvineUI.stores.config;
+  ctx.BootvineUI.stores.app.updateUiPrefs({ lang: "en" });
+
+  assert.equal(bootReportSvc.formatMsDuration(850), "850ms");
+  assert.equal(bootReportSvc.formatMsDuration(12450), "12.45s");
+  assert.deepEqual({ ...bootReportSvc.computeDeltaBadge(4000, 5200) }, { text: "-1.20s ↓", variant: "is-faster" });
+  assert.deepEqual({ ...bootReportSvc.computeDeltaBadge(5500, 5000) }, { text: "+500ms ↑", variant: "is-slower" });
+  assert.deepEqual({ ...bootReportSvc.computeDeltaBadge(5010, 5000) }, { text: "±0ms", variant: "is-same" });
+
+  const sampleNodes = [
+    {
+      unit: "init.zygote",
+      label: "zygote",
+      stage: "stage1",
+      parent: "init",
+      is_root_module: false,
+      failed: false,
+      started_ms: 100,
+      finished_ms: 900,
+      duration_ms: 800,
+      source: "kmsg",
+      confidence: "exact",
+      failure_reason: null,
+      evidence: "kmsg line",
+    },
+    {
+      unit: "s2-fail-vendor.wifi.service",
+      label: "vendor.wifi",
+      stage: "stage2",
+      parent: "system_server",
+      is_root_module: false,
+      failed: true,
+      started_ms: 1500,
+      finished_ms: 4500,
+      duration_ms: 3000,
+      source: "logcat",
+      confidence: "inferred",
+      failure_reason: "exit 1",
+      evidence: "logcat err",
+    },
+    {
+      unit: "mod_alpha",
+      label: "Alpha Module",
+      stage: "stage1",
+      parent: "ksud",
+      is_root_module: true,
+      failed: false,
+      started_ms: 300,
+      finished_ms: 700,
+      duration_ms: 400,
+      source: "ksud-kmsg",
+      confidence: "shared-window",
+      failure_reason: null,
+      evidence: "shared",
+    },
+  ];
+
+  const byDur = bootReportSvc.filterAndSortBootNodes(sampleNodes, "all", "duration", "");
+  assert.deepEqual(
+    byDur.map((n) => n.unit),
+    ["s2-fail-vendor.wifi.service", "init.zygote", "mod_alpha"]
+  );
+  const modsOnly = bootReportSvc.filterAndSortBootNodes(sampleNodes, "module", "order", "");
+  assert.deepEqual(
+    modsOnly.map((n) => n.unit),
+    ["mod_alpha"]
+  );
+  const failedSearch = bootReportSvc.filterAndSortBootNodes(sampleNodes, "failed", "order", "wifi");
+  assert.equal(failedSearch.length, 1);
+
+  assert.equal(bootReportSvc.toggleIgnoredFailureForNode(sampleNodes[1]), true);
+  assert.ok(draftConfigSignal.value.ignored_failures.includes("vendor.wifi"));
+  assert.equal(bootReportSvc.isNodeFailureIgnored(sampleNodes[1], draftConfigSignal.value.ignored_failures), true);
+
+  // Clicking again removes it from ignored_failures
+  assert.equal(bootReportSvc.toggleIgnoredFailureForNode(sampleNodes[1]), false);
+  assert.equal(draftConfigSignal.value.ignored_failures.includes("vendor.wifi"), false);
+});
+
+test("compat-helpers.ts and logs-service.ts handle tier downgrades, log severity lines, and export path sanitization", () => {
+  const ctx = createWebUiContext();
+  const { compatHelpers, logsSvc } = ctx.__testExports;
+  ctx.BootvineUI.stores.app.updateUiPrefs({ lang: "en" });
+
+  assert.equal(
+    compatHelpers.computeEffectiveTierForConfig("full", {
+      edition_mode: "auto",
+      enable_kmsg: true,
+      enable_logcat: true,
+      enable_vendor_probe: true,
+    }),
+    "full"
+  );
+  assert.equal(
+    compatHelpers.computeEffectiveTierForConfig("full", {
+      edition_mode: "auto",
+      enable_kmsg: true,
+      enable_logcat: true,
+      enable_vendor_probe: false,
+    }),
+    "advanced"
+  );
+  assert.equal(
+    compatHelpers.computeEffectiveTierForConfig("full", {
+      edition_mode: "auto",
+      enable_kmsg: false,
+      enable_logcat: false,
+      enable_vendor_probe: true,
+    }),
+    "basic"
+  );
+  assert.equal(
+    compatHelpers.computeEffectiveTierForConfig("unsupported", { edition_mode: "full" }),
+    "unsupported"
+  );
+
+  const sorted = compatHelpers.sortCategoryChecks(
+    [
+      { id: "a", category: "system", supported: true, required: true, detail: "ok" },
+      { id: "b", category: "system", supported: false, required: false, detail: "opt" },
+      { id: "c", category: "system", supported: false, required: true, detail: "req" },
+    ],
+    "system"
+  );
+  assert.deepEqual(
+    sorted.items.map((x) => x.id),
+    ["c", "b", "a"]
+  );
+  assert.equal(sorted.supportedCount, 1);
+  assert.equal(sorted.allSupported, false);
+
+  const parsedLogs = logsSvc.parseLogLines(
+    [
+      "[bootvine] Surface ready in 120ms",
+      "[1.45s] warning: kmsg fallback",
+      "! error: errno=2 missing binary",
+    ].join("\n")
+  );
+  assert.equal(parsedLogs.length, 3);
+  assert.equal(parsedLogs[0].level, "is-ok");
+  assert.equal(parsedLogs[0].ts, "[bootvine]");
+  assert.equal(parsedLogs[1].level, "is-warn");
+  assert.equal(parsedLogs[2].level, "is-err");
+
+  assert.equal(logsSvc.normalizeSaveDir("/storage/emulated/0/Documents/"), "/sdcard/Documents");
+  assert.equal(logsSvc.normalizeSaveDir("/data/local/tmp"), "/sdcard/Download");
+  assert.equal(logsSvc.normalizeSaveDir("/sdcard/../etc"), "/sdcard/Download");
+  assert.equal(logsSvc.sanitizeExportFileName("..bad/name:1?.log", "fallback.log"), "bad_name_1_.log");
 });

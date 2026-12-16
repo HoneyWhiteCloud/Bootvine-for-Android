@@ -1,1 +1,1 @@
-export function registerLegacyApp(): void;
+export function bindLegacyConfigTabs(): void;

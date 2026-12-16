@@ -13,6 +13,8 @@ import type {
   UiPrefs,
 } from "../core/types";
 
+export type StartupOverlayPhase = "loading" | "timeout" | "stalled" | "dismissing" | "hidden";
+
 export function loadUiPrefs(): UiPrefs {
   try {
     if (typeof localStorage !== "undefined") {
@@ -38,6 +40,16 @@ export function loadUiPrefs(): UiPrefs {
 const initialPrefs = loadUiPrefs();
 
 export const activeTabSignal = signal<TabId>("panel-report");
+export const tabReselectSeqSignal = signal<{ tab: TabId; seq: number }>({
+  tab: "panel-report",
+  seq: 0,
+});
+export const topBarScrolledSignal = signal<boolean>(false);
+export const browserPreviewBannerActiveSignal = signal<boolean>(false);
+export const startupOverlayPhaseSignal = signal<StartupOverlayPhase>("loading");
+export const previewRunningSignal = signal<boolean>(false);
+export const bootLogTextSignal = signal<string>("");
+
 export const uiPrefsSignal = signal<UiPrefs>(initialPrefs);
 export const isNativeBridgeSignal = signal<boolean>(false);
 export const compatReportSignal = signal<CompatReport | null>(null);
@@ -85,6 +97,11 @@ export function setActiveTab(tab: TabId): void {
   activeTabSignal.value = tab;
 }
 
+export function triggerTabReselect(tab: TabId): void {
+  const cur = tabReselectSeqSignal.peek();
+  tabReselectSeqSignal.value = { tab, seq: cur.seq + 1 };
+}
+
 export function updateUiPrefs(patch: Partial<UiPrefs>): void {
   uiPrefsSignal.value = {
     ...uiPrefsSignal.peek(),
@@ -107,22 +124,6 @@ export function showToast(msg: string): void {
   const nextSeq = toastSignal.peek().seq + 1;
   toastSignal.value = { message: msg, visible: true, seq: nextSeq };
 
-  const box = typeof document !== "undefined" ? document.getElementById("toastBox") : null;
-  if (box) {
-    box.textContent = msg;
-    box.classList.add("show");
-    if (toastTimer !== null) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      box.classList.remove("show");
-      const cur = toastSignal.peek();
-      if (cur.seq === nextSeq) {
-        toastSignal.value = { ...cur, visible: false };
-      }
-      toastTimer = null;
-    }, 2400);
-    return;
-  }
-
   if (toastTimer !== null) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     const cur = toastSignal.peek();
@@ -132,7 +133,9 @@ export function showToast(msg: string): void {
     toastTimer = null;
   }, 2400);
 
+  const hasToastBox = typeof document !== "undefined" && Boolean(document.getElementById("toastBox"));
   if (
+    !hasToastBox &&
     typeof window !== "undefined" &&
     typeof window.ksu !== "undefined" &&
     typeof window.ksu.toast === "function"

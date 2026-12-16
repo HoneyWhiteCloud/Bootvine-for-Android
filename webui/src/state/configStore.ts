@@ -10,6 +10,7 @@ import {
   serializeConfigToToml,
   utf8ToBase64,
 } from "../core/bridge";
+import { clearPendingChipDrafts, flushPendingChips } from "../core/chip-utils";
 import { BIN_PATH, CONFIG_PATH, DEFAULT_CONFIG, MODULE_DIR } from "../core/constants";
 import { buildDemoMockReport } from "../core/demo-data";
 import { t } from "../core/i18n";
@@ -30,6 +31,7 @@ export const preservedColorsTomlSignal = signal<string>("");
 export const preservedColorsLoadedSignal = signal<boolean>(false);
 export const undoStackSignal = signal<UndoSnapshot[]>([]);
 export const configRevisionSignal = signal<number>(0);
+export const externalSyncNonceSignal = signal<number>(0);
 export const isSavingSignal = signal<boolean>(false);
 export const isProbingSignal = signal<boolean>(false);
 
@@ -51,6 +53,10 @@ export const hasPreservedColorsComputed = computed<boolean>(() =>
 
 let activeEditSession: { key: string; timer: ReturnType<typeof setTimeout> | null } | null = null;
 let probeSeq = 0;
+
+export function bumpExternalSyncNonce(): void {
+  externalSyncNonceSignal.value = externalSyncNonceSignal.peek() + 1;
+}
 
 export function clearActiveEditSession(): void {
   if (activeEditSession && activeEditSession.timer !== null) {
@@ -102,6 +108,22 @@ export function syncDirtyAndUndo(
   undoStackSignal.value = nextStack;
 }
 
+export function rollbackCancelledDrag(nextCfg: Partial<BootvineConfig>): void {
+  const current = normalizeConfigValues(nextCfg);
+  draftConfigSignal.value = current;
+  configRevisionSignal.value = configRevisionSignal.peek() + 1;
+  clearActiveEditSession();
+  const nextStack = [...undoStackSignal.peek()];
+  while (
+    nextStack.length > 0 &&
+    configsEqual(current, nextStack[nextStack.length - 1].config)
+  ) {
+    nextStack.pop();
+  }
+  undoStackSignal.value = !configsEqual(current, savedConfigSignal.peek()) ? nextStack : [];
+  bumpExternalSyncNonce();
+}
+
 export function updateConfigField<K extends keyof BootvineConfig>(
   key: K,
   val: BootvineConfig[K],
@@ -119,12 +141,20 @@ export function updateConfigField<K extends keyof BootvineConfig>(
 
 export function replaceDraftConfig(
   nextCfg: Partial<BootvineConfig>,
-  opts: { recordUndo?: boolean; sessionKey?: string; isContinuous?: boolean } = {}
+  opts: {
+    recordUndo?: boolean;
+    sessionKey?: string;
+    isContinuous?: boolean;
+    external?: boolean;
+  } = {}
 ): void {
   const prevSnapshot: UndoSnapshot = { config: cloneConfig(draftConfigSignal.peek()) };
   draftConfigSignal.value = normalizeConfigValues(nextCfg);
   if (opts.recordUndo) {
     syncDirtyAndUndo(prevSnapshot, opts.sessionKey || "replace", Boolean(opts.isContinuous));
+  }
+  if (opts.external) {
+    bumpExternalSyncNonce();
   }
 }
 
@@ -133,10 +163,12 @@ export function commitSavedBaseline(): void {
   savedSeedSourceSignal.value = uiPrefsSignal.peek().seedSource;
   undoStackSignal.value = [];
   clearActiveEditSession();
+  bumpExternalSyncNonce();
 }
 
 export function undoConfig(): boolean {
   if (!isDirtyComputed.peek()) return false;
+  clearPendingChipDrafts();
   configRevisionSignal.value = configRevisionSignal.peek() + 1;
   clearActiveEditSession();
   const stack = [...undoStackSignal.peek()];
@@ -146,6 +178,7 @@ export function undoConfig(): boolean {
   if (!isDirtyComputed.peek()) {
     undoStackSignal.value = [];
   }
+  bumpExternalSyncNonce();
   return true;
 }
 
@@ -153,6 +186,7 @@ export function resetSection(
   fields: readonly (keyof BootvineConfig)[],
   sessionKey = "reset:section"
 ): void {
+  clearPendingChipDrafts();
   const prevSnapshot: UndoSnapshot = { config: cloneConfig(draftConfigSignal.peek()) };
   const nextCfg = cloneConfig(prevSnapshot.config) as unknown as Record<string, unknown>;
   const defaults = DEFAULT_CONFIG as unknown as Record<string, unknown>;
@@ -162,6 +196,7 @@ export function resetSection(
   }
   draftConfigSignal.value = normalizeConfigValues(nextCfg as Partial<BootvineConfig>);
   syncDirtyAndUndo(prevSnapshot, sessionKey, false);
+  bumpExternalSyncNonce();
 }
 
 export async function loadPreservedColorsToml(timeoutMs = 2000): Promise<boolean> {
@@ -179,6 +214,15 @@ export async function loadPreservedColorsToml(timeoutMs = 2000): Promise<boolean
     `loadPreservedColorsToml failed: ${(res.stderr || `errno=${res.errno}`).trim().slice(0, 120)}`
   );
   return false;
+}
+
+export function nextConfigProbeSeq(): number {
+  probeSeq += 1;
+  return probeSeq;
+}
+
+export function currentConfigProbeSeq(): number {
+  return probeSeq;
 }
 
 export async function loadConfigAndProbe(
@@ -257,6 +301,7 @@ export async function loadConfigAndProbe(
 
 export async function saveConfigToDevice(): Promise<boolean> {
   if (isSavingSignal.peek()) return false;
+  flushPendingChips();
   isSavingSignal.value = true;
 
   try {
@@ -288,6 +333,7 @@ export async function saveConfigToDevice(): Promise<boolean> {
           clearActiveEditSession();
         }
         setCompatReport(buildDemoMockReport(savedSnapshot, uiPrefsSignal.peek().simDemoRes));
+        bumpExternalSyncNonce();
         showToast(t("toast_saved"));
         return true;
       }
