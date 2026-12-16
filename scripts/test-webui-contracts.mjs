@@ -636,3 +636,138 @@ test("tui-simulator.js formatUnitKindTag and computeTreeColumnLayout match Rust 
   });
   assert.equal(stageOnlyCols.showsAnnotations, false);
 });
+
+test("tui-simulator.js classifyJournalLine and single-line failure panel parity", () => {
+  const ctx = createWebUiContext({ includeTuiSim: true });
+  const {
+    classifyJournalLine,
+    selectFailureTelling,
+    computeFailurePanelHeight,
+    computeFailureColumnWidths,
+    buildFailureLines,
+    computeHeightsShare,
+  } = ctx.BootvineUI.sim;
+
+  assert.deepEqual(
+    { ...classifyJournalLine("ERROR! Failed to get system power limits") },
+    { severity: "error", text: "Failed to get system power limits" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("[WARN] disk almost full") },
+    { severity: "warning", text: "disk almost full" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("<CRIT> watchdog tripped") },
+    { severity: "error", text: "watchdog tripped" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("error: missing key") },
+    { severity: "error", text: "missing key" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("WARN retrying in 5s") },
+    { severity: "warning", text: "retrying in 5s" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("error reading /data/foo") },
+    { severity: "other", text: "error reading /data/foo" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("Errors were found") },
+    { severity: "other", text: "Errors were found" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("WARNINGS: none") },
+    { severity: "other", text: "WARNINGS: none" }
+  );
+  assert.deepEqual(
+    { ...classifyJournalLine("WARN: lost uplink", "error") },
+    { severity: "error", text: "lost uplink" }
+  );
+
+  assert.equal(computeFailurePanelHeight([]), 0);
+  assert.equal(
+    computeFailurePanelHeight([
+      { name: "a", reason: "status 1", logs: ["l1", "l2", "l3"] },
+      { name: "b", reason: "status 2", logs: [] },
+    ]),
+    3
+  );
+
+  const pal = { err: "#f7768e", warn: "#ff9e64", soft: "#a9b1d6", muted: "#565f89" };
+  const scene = { failed: "×", ellipsis: "…" };
+
+  const failures = [
+    {
+      name: "nvidia-powerd",
+      reason: "exited with status 1",
+      logs: [
+        "ERROR! Failed to get system power limits",
+        "[WARN] retrying later",
+        "shutting down",
+      ],
+    },
+    {
+      name: "cache",
+      reason: "status 2",
+      logs: ["[WARN] port in use", "exiting"],
+    },
+    {
+      name: "tailscaled",
+      reason: "timed out",
+      logs: [],
+    },
+    {
+      name: "unreadable",
+      reason: "status 3",
+      journalUnreadable: true,
+      logs: [],
+    },
+  ];
+
+  assert.equal(selectFailureTelling(failures[0]).text, "Failed to get system power limits");
+  assert.equal(selectFailureTelling(failures[1]).text, "port in use");
+  assert.equal(selectFailureTelling(failures[2]).text, "timed out");
+  assert.equal(selectFailureTelling(failures[2]).reason, "");
+  assert.equal(selectFailureTelling(failures[3]).text, "the journal of this unit could not be read");
+
+  const wideLines = buildFailureLines(failures, 4, 110, scene, pal);
+  assert.equal(wideLines.length, 4);
+  assert.equal(wideLines[0].tellingText, "Failed to get system power limits");
+  assert.equal(wideLines[0].tellingColor, pal.err);
+  assert.equal(wideLines[0].reasonText, "exited with status 1");
+  assert.equal(wideLines[1].tellingText, "port in use");
+  assert.equal(wideLines[1].tellingColor, pal.warn);
+  assert.equal(wideLines[2].tellingText, "timed out");
+  assert.equal(wideLines[2].tellingColor, pal.soft);
+  assert.equal(wideLines[2].reasonText, "");
+
+  // Narrow width hides suffix reason first while keeping >= 16 columns for telling line.
+  const tightWidths = computeFailureColumnWidths(
+    [{ label: "nvidia-powerd", telling: selectFailureTelling(failures[0]) }],
+    52,
+    1
+  );
+  assert.equal(tightWidths.reason, 0);
+  assert.equal(tightWidths.telling, 36);
+
+  const narrowLines = buildFailureLines([failures[0]], 1, 30, scene, pal);
+  assert.equal(narrowLines[0].reasonText, "");
+  assert.equal(narrowLines[0].tellingText, "Failed to get…");
+
+  // Overflow count accuracy & pin_timeline coordination.
+  const overflowLines = buildFailureLines(failures, 3, 80, scene, pal);
+  assert.equal(overflowLines.length, 3);
+  assert.equal(overflowLines[0].kind, "failure");
+  assert.equal(overflowLines[1].kind, "failure");
+  assert.deepEqual({ ...overflowLines[2] }, { kind: "overflow", text: "… 2 more failed" });
+
+  const oneRowOverflow = buildFailureLines(failures, 1, 80, scene, pal);
+  assert.deepEqual(
+    oneRowOverflow.map((l) => ({ ...l })),
+    [{ kind: "overflow", text: "… 4 more failed" }]
+  );
+
+  const shared = computeHeightsShare(20, 30, computeFailurePanelHeight(failures), 6, true);
+  assert.deepEqual({ ...shared }, { tree: 10, failures: 4, timeline: 6 });
+});

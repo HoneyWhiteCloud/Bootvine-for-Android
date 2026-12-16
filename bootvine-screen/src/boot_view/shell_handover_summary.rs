@@ -95,8 +95,7 @@ mod tests {
     use super::*;
     use crate::{
         boot_model::{
-            FailedUnit, FailureCause, FailureExplanation, FailureKind, JournalExcerpt, JournalLine,
-            LineSeverity, Phase,
+            FailedUnit, FailureCause, FailureExplanation, FailureKind, JournalExcerpt, Phase,
         },
         boot_test_fixtures::test_vocabulary,
     };
@@ -104,21 +103,17 @@ mod tests {
     #[test]
     fn height_clamps_to_u16_max_without_overflow() {
         let mut state = BootState::new(Phase::Host, &test_vocabulary());
-        state.failed.push(FailedUnit {
-            unit: "noisy.service".to_owned(),
-            label: "noisy".to_owned(),
-            kind: FailureKind::Broke,
-            explanation: FailureExplanation::Explained(FailureCause {
-                reason: "crashed".to_owned(),
-                journal_excerpt: JournalExcerpt::Lines(vec![
-                    JournalLine::classified(
-                        "line",
-                        LineSeverity::Other
-                    );
-                    usize::from(u16::MAX)
-                ]),
-            }),
-        });
+        for index in 0..usize::from(u16::MAX) {
+            state.failed.push(FailedUnit {
+                unit: format!("noisy-{index}.service"),
+                label: format!("noisy-{index}"),
+                kind: FailureKind::Broke,
+                explanation: FailureExplanation::Explained(FailureCause {
+                    reason: "crashed".to_owned(),
+                    journal_excerpt: JournalExcerpt::Lines(Vec::new()),
+                }),
+            });
+        }
         let summary = ShellHandoverSummary {
             state: &state,
             colors: Colors::default(),
@@ -132,20 +127,14 @@ mod tests {
     #[test]
     fn short_viewport_caps_failure_panel_so_footer_stays_rendered() {
         let mut state = BootState::new(Phase::Host, &test_vocabulary());
-        for index in 0..6 {
+        for index in 0..24 {
             state.failed.push(FailedUnit {
                 unit: format!("svc-{index}.service"),
                 label: format!("svc-{index}"),
                 kind: FailureKind::Broke,
                 explanation: FailureExplanation::Explained(FailureCause {
                     reason: "exited with status 1".to_owned(),
-                    journal_excerpt: JournalExcerpt::Lines(vec![
-                        JournalLine::classified("log line 1", LineSeverity::Other),
-                        JournalLine::classified("log line 2", LineSeverity::Other),
-                        JournalLine::classified("log line 3", LineSeverity::Other),
-                        JournalLine::classified("log line 4", LineSeverity::Other),
-                        JournalLine::classified("log line 5", LineSeverity::Other),
-                    ]),
+                    journal_excerpt: JournalExcerpt::Lines(Vec::new()),
                 }),
             });
         }
@@ -166,7 +155,7 @@ mod tests {
             .trim_end()
             .to_owned();
         assert!(
-            footer_row.contains("× 6 failed"),
+            footer_row.contains("× 24 failed"),
             "footer was crowded out on 24-row viewport: {footer_row:?}"
         );
     }

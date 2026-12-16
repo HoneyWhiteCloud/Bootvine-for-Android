@@ -576,12 +576,12 @@
       {
         name: "vendor.qti.dsp-hal",
         reason: "exited with status 1",
-        logs: ["init: service 'vendor.dsp-hal' (pid 1048) exited"],
+        logs: ["ERROR! service 'vendor.dsp-hal' (pid 1048) exited"],
       },
       {
         name: "wifisar",
         reason: "exit code 255",
-        logs: ["init: wifisar exited while probing SAR table"],
+        logs: ["[WARN] wifisar exited while probing SAR table"],
       },
     ];
     const failures = cfg.show_failures
@@ -1371,70 +1371,270 @@
     }
   }
 
-  function buildFailureLines(failures, innerRows, widthCols, scene, pal) {
-    if (innerRows <= 0 || failures.length === 0) return [];
-    const lines = [];
-    if (failures.length > innerRows) {
-      const headlineRows = Math.max(0, innerRows - 1);
-      for (let i = 0; i < headlineRows; i++) {
-        lines.push({ kind: "headline", fail: failures[i] });
+  const JOURNAL_ERROR_MARKERS = [
+    "ERROR",
+    "ERR",
+    "FATAL",
+    "CRITICAL",
+    "CRIT",
+    "ALERT",
+    "EMERG",
+  ];
+  const JOURNAL_WARNING_MARKERS = ["WARNING", "WARN"];
+  const SEVERITY_RANK = { other: 0, warning: 1, error: 2 };
+  const UNREADABLE_JOURNAL_TEXT = "the journal of this unit could not be read";
+  const TELLING_LINE_MIN_WIDTH = 16;
+  const MIN_TELLING_RESERVE_WIDTH = 8;
+
+  function normalizeSeverity(sev) {
+    const s = String(sev || "").toLowerCase();
+    if (s === "error" || s === "warning") return s;
+    return "other";
+  }
+
+  function moreSevere(a, b) {
+    const na = normalizeSeverity(a);
+    const nb = normalizeSeverity(b);
+    return SEVERITY_RANK[na] >= SEVERITY_RANK[nb] ? na : nb;
+  }
+
+  function matchSeverityMarkerRest(text, marker) {
+    const afterBracket =
+      text.startsWith("[") || text.startsWith("(") || text.startsWith("<")
+        ? text.slice(1)
+        : text;
+    if (afterBracket.length < marker.length) return null;
+    const keyword = afterBracket.slice(0, marker.length);
+    if (keyword.toUpperCase() !== marker) return null;
+    const afterKeyword = afterBracket.slice(marker.length);
+    const closed = afterKeyword.replace(/^[!:\])>]+/, "");
+    if (closed.length < afterKeyword.length) {
+      return closed;
+    }
+    if (keyword === marker && afterKeyword.startsWith(" ")) {
+      return afterKeyword;
+    }
+    return null;
+  }
+
+  function classifyJournalLine(text, reported = "other") {
+    const raw = String(text ?? "");
+    const baseSev = normalizeSeverity(reported);
+    let matched = null;
+    for (const marker of JOURNAL_ERROR_MARKERS) {
+      const rest = matchSeverityMarkerRest(raw, marker);
+      if (rest !== null) {
+        matched = { severity: "error", rest };
+        break;
       }
-      lines.push({
-        kind: "overflow",
-        text: `${scene.ellipsis} ${failures.length - headlineRows} more failed`,
-      });
-      return lines;
+    }
+    if (!matched) {
+      for (const marker of JOURNAL_WARNING_MARKERS) {
+        const rest = matchSeverityMarkerRest(raw, marker);
+        if (rest !== null) {
+          matched = { severity: "warning", rest };
+          break;
+        }
+      }
+    }
+    if (matched && matched.rest.trim().length > 0) {
+      return {
+        severity: moreSevere(baseSev, matched.severity),
+        text: matched.rest.replace(/^\s+/, ""),
+      };
+    }
+    return { severity: baseSev, text: raw };
+  }
+
+  function selectFailureTelling(fail) {
+    const reason = fail && fail.reason ? String(fail.reason) : "";
+    if (fail && fail.journalUnreadable) {
+      return {
+        kind: "unreadable",
+        text: UNREADABLE_JOURNAL_TEXT,
+        severity: "other",
+        reason,
+      };
+    }
+    const rawLogs = Array.isArray(fail && fail.logs) ? fail.logs : [];
+    const classified = rawLogs
+      .map((entry) => {
+        if (entry && typeof entry === "object") {
+          return classifyJournalLine(entry.text ?? "", entry.severity || "other");
+        }
+        return classifyJournalLine(entry ?? "", "other");
+      })
+      .filter((line) => line.text.trim().length > 0);
+    if (classified.length > 0) {
+      let chosen = null;
+      for (let i = classified.length - 1; i >= 0; i -= 1) {
+        if (classified[i].severity === "error") {
+          chosen = classified[i];
+          break;
+        }
+      }
+      if (!chosen) {
+        for (let i = classified.length - 1; i >= 0; i -= 1) {
+          if (classified[i].severity === "warning") {
+            chosen = classified[i];
+            break;
+          }
+        }
+      }
+      if (!chosen) {
+        chosen = classified[classified.length - 1];
+      }
+      return {
+        kind: "journal",
+        text: chosen.text,
+        severity: chosen.severity,
+        reason,
+      };
+    }
+    if (reason) {
+      return {
+        kind: "reason",
+        text: reason,
+        severity: "other",
+        reason: "",
+      };
+    }
+    return {
+      kind: "unexplained",
+      text: "",
+      severity: "other",
+      reason: "",
+    };
+  }
+
+  function computeFailurePanelHeight(failures) {
+    const list = Array.isArray(failures) ? failures : [];
+    if (list.length === 0) return 0;
+    return TEXT_ROW_HEIGHT + list.length;
+  }
+
+  function computeFailureColumnWidths(shownItems, widthCols, markerCols = 1) {
+    const gap = COLUMN_GAP_WIDTH;
+    const width = Math.max(0, Math.floor(Number(widthCols) || 0));
+    const marker = Math.max(1, Math.floor(Number(markerCols) || 1));
+    if (width <= marker + gap) {
+      return { marker: Math.min(marker, width), label: 0, telling: 0, reason: 0 };
+    }
+    const afterMarker = width - marker - gap;
+    const widestLabel = shownItems.reduce(
+      (mx, item) => Math.max(mx, String(item.label || "").length),
+      0
+    );
+    const hasTelling = shownItems.some((item) => item.telling.kind !== "unexplained");
+    if (!hasTelling) {
+      return { marker, label: Math.min(widestLabel, afterMarker), telling: 0, reason: 0 };
     }
 
-    let spareRows = innerRows - failures.length;
-    for (const fail of failures) {
-      lines.push({ kind: "headline", fail });
-      const keepLogs = Math.min(fail.logs.length, spareRows);
-      spareRows -= keepLogs;
-      for (let j = 0; j < keepLogs; j++) {
-        lines.push({
-          kind: "log",
-          text: `   ${truncateChars(fail.logs[j], Math.max(8, widthCols - 3))}`,
-          color: pal.soft,
-        });
-      }
+    let label;
+    if (widestLabel + gap < afterMarker) {
+      label = widestLabel;
+    } else if (afterMarker >= TELLING_LINE_MIN_WIDTH + gap) {
+      label = Math.min(
+        widestLabel,
+        Math.max(0, afterMarker - gap - MIN_TELLING_RESERVE_WIDTH)
+      );
+    } else {
+      label = Math.min(widestLabel, afterMarker);
+    }
+
+    const afterLabel = Math.max(0, afterMarker - label - gap);
+    if (afterLabel === 0) {
+      return { marker, label, telling: 0, reason: 0 };
+    }
+
+    const widestReason = shownItems.reduce(
+      (mx, item) => Math.max(mx, String(item.telling.reason || "").length),
+      0
+    );
+    const showReason =
+      widestReason > 0 && afterLabel >= widestReason + gap + TELLING_LINE_MIN_WIDTH;
+    const reason = showReason ? widestReason : 0;
+    const telling = showReason ? Math.max(0, afterLabel - gap - reason) : afterLabel;
+    return { marker, label, telling, reason };
+  }
+
+  function buildFailureLines(failures, innerRows, widthCols, scene, pal) {
+    const list = Array.isArray(failures) ? failures : [];
+    if (innerRows <= 0 || list.length === 0) return [];
+    const hasOverflow = list.length > innerRows;
+    const shownCount = hasOverflow ? Math.max(0, innerRows - 1) : list.length;
+    const shown = list.slice(0, shownCount);
+    const items = shown.map((fail) => ({
+      fail,
+      label: fail && fail.name ? String(fail.name) : "",
+      telling: selectFailureTelling(fail),
+    }));
+    const markerCols = Math.max(1, String(scene.failed || "×").length);
+    const widths = computeFailureColumnWidths(items, widthCols, markerCols);
+    const lines = items.map((item) => {
+      const tellingColor =
+        item.telling.severity === "error"
+          ? pal.err
+          : item.telling.severity === "warning"
+          ? pal.warn
+          : pal.soft;
+      return {
+        kind: "failure",
+        label: truncateChars(item.label, widths.label),
+        tellingText: truncateChars(item.telling.text, widths.telling),
+        tellingColor,
+        reasonText: truncateChars(item.telling.reason, widths.reason),
+        widths,
+      };
+    });
+    if (hasOverflow) {
+      lines.push({
+        kind: "overflow",
+        text: `${scene.ellipsis} ${list.length - shownCount} more failed`,
+      });
     }
     return lines;
   }
 
   function renderFailurePanel(ctx, layout, pal, scene, startRow, panelHeight) {
     if (panelHeight < RULED_ROW_HEIGHT) return;
-    const { originX, cols, textSize } = layout;
+    const { originX, cols, cellW, textSize } = layout;
     drawSectionRule(ctx, layout, pal, startRow, "Failures", pal.err, scene.ruleCorner);
 
     const innerRows = Math.max(0, panelHeight - TEXT_ROW_HEIGHT);
     const lines = buildFailureLines(scene.failures, innerRows, cols, scene, pal);
+    const mark = String(scene.failed || "×");
     lines.forEach((line, idx) => {
       const cy = rowCenterY(layout, startRow + TEXT_ROW_HEIGHT + idx);
       ctx.textBaseline = "middle";
-      if (line.kind === "headline") {
-        let x = originX;
-        const mark = `${scene.failed} `;
+      if (line.kind === "failure") {
+        const { widths } = line;
         ctx.font = `500 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
         ctx.fillStyle = pal.err;
-        ctx.fillText(mark, x, cy);
-        x += ctx.measureText(mark).width;
+        ctx.fillText(mark, originX, cy);
 
-        ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
-        const label = truncateChars(line.fail.name, Math.max(6, cols - 4));
-        ctx.fillText(label, x, cy);
-        x += ctx.measureText(label).width;
+        if (widths.label > 0) {
+          const labelX = originX + (widths.marker + COLUMN_GAP_WIDTH) * cellW;
+          ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
+          ctx.fillStyle = pal.err;
+          ctx.fillText(line.label, labelX, cy);
 
-        const reasonRoom = cols - 2 - label.length - 2;
-        if (reasonRoom > 2 && line.fail.reason) {
-          ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
-          ctx.fillStyle = pal.fg;
-          ctx.fillText("  " + truncateChars(line.fail.reason, reasonRoom), x, cy);
+          if (widths.telling > 0 && line.tellingText) {
+            const tellingX =
+              labelX + (widths.label + COLUMN_GAP_WIDTH) * cellW;
+            ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+            ctx.fillStyle = line.tellingColor;
+            ctx.fillText(line.tellingText, tellingX, cy);
+          }
+          if (widths.reason > 0 && line.reasonText) {
+            const reasonX =
+              labelX +
+              (widths.label + COLUMN_GAP_WIDTH + widths.telling + COLUMN_GAP_WIDTH) * cellW;
+            ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+            ctx.fillStyle = pal.muted;
+            ctx.fillText(line.reasonText, reasonX, cy);
+          }
         }
-      } else if (line.kind === "log") {
-        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
-        ctx.fillStyle = line.color;
-        ctx.fillText(line.text, originX, cy);
       } else {
         ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
         ctx.fillStyle = pal.muted;
@@ -1764,10 +1964,7 @@
     const free = Math.max(0, footerStartRow - bodyStartRow);
 
     const treeNeed = TEXT_ROW_HEIGHT + scene.treeRows.length;
-    const failuresNeed =
-      scene.failures.length > 0
-        ? TEXT_ROW_HEIGHT + scene.failures.reduce((acc, f) => acc + 1 + f.logs.length, 0)
-        : 0;
+    const failuresNeed = computeFailurePanelHeight(scene.failures);
     const timelineFits =
       layout.cols - TIMELINE_LABEL_WIDTH - COLUMN_GAP_WIDTH >= ANNOTATION_COLUMN_WIDTH;
     const maxFinishedCount = Math.min(scene.maxRuns, scene.finishedCandidates.length);
@@ -2092,24 +2289,40 @@
     const cy = rowCenterY(layout, rowIdx);
     ctx.textBaseline = "middle";
 
-    let x = originX;
-    const mark = `${scene.failed} `;
+    const telling = selectFailureTelling(fail);
+    const items = [{ label: fail.name || "", telling }];
+    const markerCols = Math.max(1, String(scene.failed || "×").length);
+    const widths = computeFailureColumnWidths(items, cols, markerCols);
+    const mark = String(scene.failed || "×");
+
     ctx.font = `500 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
     ctx.fillStyle = pal.err;
-    ctx.fillText(mark, x, cy);
-    x += ctx.measureText(mark).width;
+    ctx.fillText(mark, originX, cy);
 
-    ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
-    const label = truncateChars(fail.name, Math.max(6, cols - 4));
-    ctx.fillText(label, x, cy);
-    x += ctx.measureText(label).width;
+    if (widths.label > 0) {
+      const labelX = originX + (widths.marker + COLUMN_GAP_WIDTH) * cellW;
+      ctx.font = `700 ${Math.round(textSize * 0.9)}px ${activeFontStack}`;
+      ctx.fillStyle = pal.err;
+      ctx.fillText(truncateChars(fail.name, widths.label), labelX, cy);
 
-    const usedCols = Math.ceil((x - originX) / cellW);
-    const reasonRoom = cols - usedCols - 2;
-    if (reasonRoom > 2 && fail.reason) {
-      ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
-      ctx.fillStyle = pal.fg;
-      ctx.fillText("  " + truncateChars(fail.reason, reasonRoom), x, cy);
+      if (widths.telling > 0 && telling.text) {
+        const tellingX = labelX + (widths.label + COLUMN_GAP_WIDTH) * cellW;
+        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+        ctx.fillStyle =
+          telling.severity === "error"
+            ? pal.err
+            : telling.severity === "warning"
+            ? pal.warn
+            : pal.soft;
+        ctx.fillText(truncateChars(telling.text, widths.telling), tellingX, cy);
+      }
+      if (widths.reason > 0 && telling.reason) {
+        const reasonX =
+          labelX + (widths.label + COLUMN_GAP_WIDTH + widths.telling + COLUMN_GAP_WIDTH) * cellW;
+        ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
+        ctx.fillStyle = pal.muted;
+        ctx.fillText(truncateChars(telling.reason, widths.reason), reasonX, cy);
+      }
     }
   }
 
@@ -3453,9 +3666,15 @@
     computeEffectiveColumns,
     resolveSelectedResolution,
     computeSurfaceGridLayout,
+    computeHeightsShare,
     resolveSceneGlyphs,
     formatUnitKindTag,
     computeTreeColumnLayout,
+    classifyJournalLine,
+    selectFailureTelling,
+    computeFailurePanelHeight,
+    computeFailureColumnWidths,
+    buildFailureLines,
     syncStickyColumns: () => {},
     setMarginHighlight,
     playFadePreview,

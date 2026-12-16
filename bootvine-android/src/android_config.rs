@@ -246,8 +246,10 @@ const fn build_palette(s: PaletteSeed) -> Colors {
             rule: s.line,
             title: s.err,
             unit: s.err,
-            reason: s.fg,
+            error_line: s.err,
+            warning_line: s.warn,
             log: s.soft_fg,
+            reason: s.muted,
             overflow: s.muted,
         },
         footer: FooterColors {

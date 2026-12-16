@@ -486,17 +486,16 @@ fn failures_show_their_reason_and_journal_lines_above_the_timeline() {
         .position(|line| line.contains(" Timeline "))
         .expect("timeline panel");
     assert!(failures < timeline, "{screen}");
-    assert_eq!(
-        lines[failures + 1],
-        "× nvidia-powerd  exited with status 1",
+    let row = &lines[failures + 1];
+    assert!(row.starts_with("× nvidia-powerd"), "{screen}");
+    assert!(
+        row.contains("Failed to get system power limits"),
         "{screen}"
     );
-    assert_eq!(
-        lines[failures + 2],
-        "   Failed to get system power limits",
-        "{screen}"
-    );
-    assert_eq!(lines[failures + 3], "   giving up", "{screen}");
+    assert!(row.ends_with("exited with status 1"), "{screen}");
+    assert!(!row.contains("ERROR!"), "{screen}");
+    assert!(!screen.contains("giving up"), "{screen}");
+    assert!(lines[failures + 2].contains(" Timeline "), "{screen}");
 }
 
 #[test]
@@ -509,14 +508,10 @@ fn failure_lines_are_cut_to_a_narrow_screen() {
         .expect("failure panel");
     assert_eq!(
         lines[failures + 1],
-        "× nvidia-powerd  exited with …",
+        "× nvidia-powerd Failed to get…",
         "{screen}"
     );
-    assert_eq!(
-        lines[failures + 2],
-        "   Failed to get system power…",
-        "{screen}"
-    );
+    assert!(!screen.contains("exited with"), "{screen}");
 }
 
 #[test]
@@ -535,16 +530,94 @@ fn a_failure_whose_journal_cannot_be_read_says_so() {
         .iter()
         .position(|line| line.contains(" Failures "))
         .expect("failure panel");
-    assert_eq!(
-        lines[failures + 1],
-        "× nvidia-powerd  exited with status 1",
+    let row = &lines[failures + 1];
+    assert!(row.starts_with("× nvidia-powerd"), "{screen}");
+    assert!(
+        row.contains("the journal of this unit could not be read"),
         "{screen}"
     );
-    assert_eq!(
-        lines[failures + 2],
-        "   the journal of this unit could not be read",
-        "{screen}"
+    assert!(row.ends_with("exited with status 1"), "{screen}");
+}
+
+#[test]
+fn failure_telling_lines_use_theme_severity_colors() {
+    let mut state = queued_boot(
+        Phase::Host,
+        Duration::ZERO,
+        [
+            waiting(
+                "multi-user.target",
+                &["err.service", "warn.service", "info.service"],
+            ),
+            waiting("err.service", &[]),
+            waiting("warn.service", &[]),
+            waiting("info.service", &[]),
+        ],
     );
+    state.finish_job(2, JobResult::Failed, 1000 * MS);
+    state.finish_job(3, JobResult::Failed, 2000 * MS);
+    state.finish_job(4, JobResult::Failed, 3000 * MS);
+    state.explain_failure(
+        "err.service",
+        FailureCause {
+            reason: "status 1".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                "ERROR! fatal init",
+                LineSeverity::Other,
+            )]),
+        },
+    );
+    state.explain_failure(
+        "warn.service",
+        FailureCause {
+            reason: "status 2".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                "[WARN] slow probe",
+                LineSeverity::Other,
+            )]),
+        },
+    );
+    state.explain_failure(
+        "info.service",
+        FailureCause {
+            reason: "status 3".to_owned(),
+            journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                "plain message",
+                LineSeverity::Other,
+            )]),
+        },
+    );
+
+    let colors = Colors::tokyo_night();
+    let buffer = draw_in_font(
+        &state,
+        4000 * MS,
+        Size::new(110, 24),
+        &Glyphs::fitting(|_| true),
+        colors,
+    );
+    let lines = screen_lines(&buffer);
+    let screen = lines.join("\n");
+    let find_cell_fg = |needle: &str| {
+        let (row_idx, col_idx) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(r, line)| {
+                line.find(needle)
+                    .map(|byte_idx| (r, line[..byte_idx].chars().count()))
+            })
+            .unwrap_or_else(|| panic!("missing {needle:?}\n{screen}"));
+        buffer[(
+            u16::try_from(col_idx).expect("col fits"),
+            u16::try_from(row_idx).expect("row fits"),
+        )]
+            .fg
+    };
+
+    assert_eq!(find_cell_fg("fatal init"), colors.failures.error_line);
+    assert_eq!(find_cell_fg("slow probe"), colors.failures.warning_line);
+    assert_eq!(find_cell_fg("plain message"), colors.failures.log);
+    assert_eq!(find_cell_fg("status 1"), colors.failures.reason);
 }
 
 #[test]
@@ -667,4 +740,80 @@ fn a_unit_failing_while_its_job_is_queued_is_drawn_and_counted_once_as_failed() 
         timed_out.last().expect("footer").ends_with("× 1 failed"),
         "{timed_out_screen}"
     );
+}
+
+#[test]
+fn pinned_timeline_and_single_line_failure_panel_coordinate_heights_and_overflow() {
+    let ok_units: Vec<String> = (0..18).map(|i| format!("ok{i:02}.service")).collect();
+    let fail_units: Vec<String> = (0..6).map(|i| format!("bad{i:02}.service")).collect();
+    let after: Vec<&str> = ok_units
+        .iter()
+        .chain(fail_units.iter())
+        .map(String::as_str)
+        .collect();
+    let mut state = queued_boot(
+        Phase::Host,
+        Duration::ZERO,
+        once(waiting("multi-user.target", &after))
+            .chain(ok_units.iter().map(|name| waiting(name, &[])))
+            .chain(fail_units.iter().map(|name| waiting(name, &[]))),
+    );
+    for (idx, name) in fail_units.iter().enumerate() {
+        let job_id = u32::try_from(2 + ok_units.len() + idx).expect("job id fits");
+        state.finish_job(job_id, JobResult::Failed, 1000 * MS);
+        state.explain_failure(
+            name,
+            FailureCause {
+                reason: "status 1".to_owned(),
+                journal_excerpt: JournalExcerpt::Lines(vec![JournalLine::classified(
+                    "ERROR! failed unit",
+                    LineSeverity::Other,
+                )]),
+            },
+        );
+    }
+    queue_unit(
+        &mut state,
+        100,
+        running("early-heavy.service", &[], 500 * MS),
+        500 * MS,
+    );
+    state.finish_job(100, JobResult::Done, 3500 * MS);
+
+    let lines = render_with_panels(
+        &state,
+        6000 * MS,
+        80,
+        16,
+        PanelOptions {
+            pin_timeline: true,
+            ..PanelOptions::default()
+        },
+    );
+    let screen = lines.join("\n");
+    assert!(screen.contains(" Failures "), "{screen}");
+    assert!(screen.contains(" Timeline "), "{screen}");
+    assert!(
+        lines.iter().any(|line| line.contains("more failed")),
+        "expected failure panel overflow when squeezed beside overflowing tree and pinned timeline:\n{screen}"
+    );
+    let failures_idx = lines
+        .iter()
+        .position(|line| line.contains(" Failures "))
+        .expect("failure panel");
+    let timeline_idx = lines
+        .iter()
+        .position(|line| line.contains(" Timeline "))
+        .expect("timeline panel");
+    assert!(failures_idx < timeline_idx, "{screen}");
+    let overflow_line = &lines[timeline_idx - 1];
+    assert!(overflow_line.starts_with("… "), "{screen}");
+    let shown_fail_rows = timeline_idx - failures_idx - 2;
+    let hidden_count: usize = overflow_line
+        .trim_start_matches("… ")
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse().ok())
+        .expect("numeric overflow count");
+    assert_eq!(shown_fail_rows + hidden_count, 6, "{screen}");
 }

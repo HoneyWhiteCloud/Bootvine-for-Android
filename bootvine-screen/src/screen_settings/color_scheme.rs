@@ -91,8 +91,10 @@ impl Colors {
                 rule: NIGHT_LINE,
                 title: NIGHT_RED,
                 unit: NIGHT_RED,
-                reason: NIGHT_FOREGROUND,
+                error_line: NIGHT_RED,
+                warning_line: NIGHT_ORANGE,
                 log: NIGHT_SOFT_FOREGROUND,
+                reason: NIGHT_COMMENT,
                 overflow: NIGHT_COMMENT,
             },
             footer: FooterColors {
@@ -255,8 +257,10 @@ pub struct FailureColors {
     pub rule: Color,
     pub title: Color,
     pub unit: Color,
-    pub reason: Color,
+    pub error_line: Color,
+    pub warning_line: Color,
     pub log: Color,
+    pub reason: Color,
     pub overflow: Color,
 }
 
@@ -266,8 +270,10 @@ impl Default for FailureColors {
             rule: Color::DarkGray,
             title: Color::LightRed,
             unit: Color::LightRed,
-            reason: Color::White,
+            error_line: Color::Red,
+            warning_line: Color::Yellow,
             log: Color::Gray,
+            reason: Color::DarkGray,
             overflow: Color::DarkGray,
         }
     }
