@@ -322,7 +322,9 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "nd_btn_unignore_failure": "移出忽略报错白名单",
       "toast_failure_unignored": "已将 {unit} 移出忽略白名单，请点击保存生效",
       "btn_clear_log": "清空",
-      "toast_log_cleared": "已清空内存运行日志"
+      "toast_log_cleared": "已清空内存运行日志",
+      "label_wait_dm": "等待显示管理器超时",
+      "sim_btn_wallpaper": "锁屏壁纸"
   },
   "zh-TW": {
       "app_title": "Bootvine",
@@ -641,7 +643,9 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "nd_btn_unignore_failure": "移出忽略報錯白名單",
       "toast_failure_unignored": "已將 {unit} 移出忽略白名單，請點擊儲存生效",
       "btn_clear_log": "清空",
-      "toast_log_cleared": "已清空記憶體執行日誌"
+      "toast_log_cleared": "已清空記憶體執行日誌",
+      "label_wait_dm": "等待顯示管理器逾時",
+      "sim_btn_wallpaper": "鎖定畫面桌布"
   },
   en: {
       "app_title": "Bootvine",
@@ -960,7 +964,9 @@ export const BOOTVINE_I18N: BootvineI18nMap = {
       "nd_btn_unignore_failure": "Remove from ignored failures",
       "toast_failure_unignored": "Removed {unit} from ignored failures. Tap Save to apply",
       "btn_clear_log": "Clear",
-      "toast_log_cleared": "Cleared in-memory runtime log"
+      "toast_log_cleared": "Cleared in-memory runtime log",
+      "label_wait_dm": "Display Manager Wait Timeout",
+      "sim_btn_wallpaper": "Wallpaper"
   },
 };
 

@@ -17,7 +17,6 @@ import {
   generateMd3SchemeFromSeed,
   isDarkResolved,
   probeAndroidWallpaperSeed as coreProbeAndroidWallpaperSeed,
-  syncMonetCanvasSwatch as coreSyncMonetCanvasSwatch,
 } from "./theme";
 import { compatReportSignal } from "../state/appStore";
 import { draftConfigSignal } from "../state/configStore";
@@ -47,16 +46,6 @@ export function closeAllMd3Menus(keepResMenu = false): boolean {
       }
     } catch {
       // Ignore individual menu closer failures
-    }
-  }
-  if (!keepResMenu && typeof window !== "undefined") {
-    const win = window as unknown as {
-      BootvineUI?: { sim?: { closeResMenu?: () => boolean | void } };
-    };
-    if (win.BootvineUI?.sim && typeof win.BootvineUI.sim.closeResMenu === "function") {
-      if (win.BootvineUI.sim.closeResMenu()) {
-        closedAny = true;
-      }
     }
   }
   return closedAny;
@@ -655,15 +644,6 @@ export function applyMd3DynamicTheme(): void {
         );
 
   applyMd3TokensToRoot(tokens, dark);
-
-  if (typeof window !== "undefined") {
-    const win = window as unknown as {
-      BootvineUI?: { sim?: { sync?: (force?: boolean) => void } };
-    };
-    if (win.BootvineUI?.sim && typeof win.BootvineUI.sim.sync === "function") {
-      win.BootvineUI.sim.sync();
-    }
-  }
 }
 
 export async function probeAndroidWallpaperSeed(): Promise<void> {
@@ -673,15 +653,5 @@ export async function probeAndroidWallpaperSeed(): Promise<void> {
   wallpaperSeedHexSignal.value = nextSeed;
   if (!hostMonetTokensSignal.peek() && uiPrefsSignal.peek().seedSource === "monet") {
     applyMd3DynamicTheme();
-  } else {
-    coreSyncMonetCanvasSwatch(undefined, getSeedContextSnapshot());
-    if (typeof window !== "undefined") {
-      const win = window as unknown as {
-        BootvineUI?: { sim?: { sync?: (force?: boolean) => void } };
-      };
-      if (win.BootvineUI?.sim && typeof win.BootvineUI.sim.sync === "function") {
-        win.BootvineUI.sim.sync();
-      }
-    }
   }
 }

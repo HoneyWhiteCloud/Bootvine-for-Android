@@ -104,6 +104,7 @@ export const RUNTIME_SECTION_FIELDS: readonly (keyof BootvineConfig)[] = [
   "keep_finished_ms",
   "hide_shorter_ms",
   "keep_final_ms",
+  "wait_dm_ms",
   "sf_wait_seconds",
   "max_live_seconds",
   "extra_daemons",

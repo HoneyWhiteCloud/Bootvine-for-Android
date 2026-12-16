@@ -36,6 +36,8 @@ import {
 } from "./bridge";
 import { BIN_PATH, CONFIG_PATH, LOG_PATH, MODULE_DIR, STARTUP_TIMEOUT_MS } from "./constants";
 import { DEMO_BOOT_LOG_TEXT } from "./demo-data";
+import { loadBundledNerdFont } from "../engine/nerd-font-loader";
+import { probeLockscreenWallpaper } from "../engine/wallpaper-probe";
 import { t } from "./i18n";
 import { loadBootLog } from "./logs-service";
 import {
@@ -67,7 +69,7 @@ interface CompoundStartupResult {
   logText?: string | null;
 }
 
-async function loadCompoundStartupBundle(): Promise<CompoundStartupResult> {
+export async function loadCompoundStartupBundle(): Promise<CompoundStartupResult> {
   if (!isNativeBridgeSignal.peek()) return { ok: false };
   const seq = nextConfigProbeSeq();
   const startRev = configRevisionSignal.peek();
@@ -156,21 +158,10 @@ function stallStartup(timeoutTimer: ReturnType<typeof setTimeout>): void {
   startupOverlayPhaseSignal.value = "stalled";
 }
 
-function callSimHook(method: "probeLockscreenWallpaper" | "loadBundledNerdFont"): void {
-  if (typeof window === "undefined") return;
-  const win = window as unknown as {
-    BootvineUI?: { sim?: Record<string, (() => unknown) | undefined> };
-  };
-  const fn = win.BootvineUI?.sim?.[method];
-  if (typeof fn === "function") {
-    fn();
-  }
-}
-
 export async function rescanCompatibility(): Promise<void> {
   if (isProbingSignal.peek()) return;
   showToast(t("toast_rescan"));
-  callSimHook("probeLockscreenWallpaper");
+  void probeLockscreenWallpaper();
   void buildVerifyController.verifyLiveAndRefresh();
   const ok = await loadConfigAndProbe({ preserveUnsaved: isDirtyComputed.peek() });
   if (!isNativeBridgeSignal.peek()) {
@@ -270,8 +261,8 @@ export async function runStartupSequence(): Promise<void> {
     ) {
       void probeAndroidWallpaperSeed();
     }
-    callSimHook("probeLockscreenWallpaper");
-    callSimHook("loadBundledNerdFont");
+    void probeLockscreenWallpaper();
+    void loadBundledNerdFont();
     startupDiagSignal.peek().ready = true;
     clearTimeout(timeoutTimer);
     dismissStartupOverlay();
@@ -279,8 +270,8 @@ export async function runStartupSequence(): Promise<void> {
   }
 
   applyMd3DynamicTheme();
-  callSimHook("probeLockscreenWallpaper");
-  callSimHook("loadBundledNerdFont");
+  void probeLockscreenWallpaper();
+  void loadBundledNerdFont();
 
   const MAX_STARTUP_PROBE_ATTEMPTS = 12;
   for (

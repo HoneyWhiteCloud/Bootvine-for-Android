@@ -20,8 +20,6 @@ interface Window {
   ksu?: KsuNativeBridge;
   ksu_download?: KsuDownloadBridge;
   BootvineBuildInfo?: import("./core/types").BuildInfoManifest;
-  BootvineUI?: Record<string, unknown>;
-  BOOTVINE_I18N?: Record<string, Record<string, string>>;
   showSaveFilePicker?: (options?: {
     suggestedName?: string;
     types?: Array<{ description?: string; accept: Record<string, string[]> }>;

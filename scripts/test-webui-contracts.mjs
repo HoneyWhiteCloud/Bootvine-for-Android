@@ -22,26 +22,27 @@ try {
   esbuild = viteRequire("esbuild");
 }
 
-function buildTestBundle(includeTuiSim) {
+function buildTestBundle() {
   const entryLines = [
-    'import { mountCompatBridge } from "./legacy/mount-compat";',
+    'import * as bridge from "./core/bridge";',
+    'import * as constants from "./core/constants";',
+    'import * as appStore from "./state/appStore";',
+    'import * as configStore from "./state/configStore";',
+    'import { buildVerifyController } from "./state/buildVerify";',
     'import { validateManifestShape } from "./core/build-verify";',
-    'import { generateMd3SchemeFromSeed, generateMonetTuiPalette } from "./core/theme";',
+    'import * as theme from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
-    'import { DEFAULT_CONFIG } from "./core/constants";',
     'import * as overlayHistory from "./core/overlay-history";',
     'import * as chipUtils from "./core/chip-utils";',
     'import * as bootReportSvc from "./core/boot-report-service";',
     'import * as compatHelpers from "./core/compat-helpers";',
     'import * as logsSvc from "./core/logs-service";',
+    'import * as startup from "./core/startup";',
     'import { splitOptionLabel } from "./components/Md3Select";',
-    includeTuiSim ? 'import { registerTuiSimulator } from "./legacy/tui-simulator.js";' : "",
-    "mountCompatBridge();",
-    includeTuiSim ? "registerTuiSimulator();" : "",
-    "globalThis.__testExports = { validateManifestShape, generateMd3SchemeFromSeed, generateMonetTuiPalette, BOOTVINE_I18N, langSignal, t, DEFAULT_CONFIG, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, splitOptionLabel };",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    'import * as tuiSim from "./engine/tui-simulator";',
+    'import * as simulatorStore from "./state/simulatorStore";',
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, logsSvc, startup, splitOptionLabel, tuiSim, simulatorStore };",
+  ].join("\n");
 
   const res = esbuild.buildSync({
     stdin: {
@@ -65,12 +66,10 @@ function buildTestBundle(includeTuiSim) {
   return res.outputFiles[0].text;
 }
 
-const BUNDLE_CORE = buildTestBundle(false);
-const BUNDLE_CORE_WITH_SIM = buildTestBundle(true);
+const BUNDLE_CORE = buildTestBundle();
 
 function createWebUiContext({
   cryptoImpl = webcrypto,
-  includeTuiSim = false,
   initialLocalStorage = null,
   documentImpl = null,
   matchMediaImpl = null,
@@ -138,8 +137,8 @@ function createWebUiContext({
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(includeTuiSim ? BUNDLE_CORE_WITH_SIM : BUNDLE_CORE, sandbox, {
-    filename: includeTuiSim ? "webui-core-sim.iife.js" : "webui-core.iife.js",
+  vm.runInContext(BUNDLE_CORE, sandbox, {
+    filename: "webui-core.iife.js",
   });
   return sandbox;
 }
@@ -189,7 +188,8 @@ function buildCanonicalMessage(info) {
 
 test("bridge.ts extractColorsTomlSections preserves [colors] tables while ignoring multiline strings", () => {
   const ctx = createWebUiContext();
-  const { extractColorsTomlSections } = ctx.BootvineUI.bridge;
+  assert.equal(ctx.BootvineUI, undefined);
+  const { extractColorsTomlSections } = ctx.__testExports.bridge;
 
   const rawToml = [
     "[android]",
@@ -237,8 +237,8 @@ test("bridge.ts extractColorsTomlSections preserves [colors] tables while ignori
 
 test("bridge.ts serializeConfigToToml round-trips defaults, clamps bounds, escapes strings, and retains [colors]", () => {
   const ctx = createWebUiContext();
-  const { DEFAULT_CONFIG } = ctx.BootvineUI.constants;
-  const { extractColorsTomlSections, serializeConfigToToml } = ctx.BootvineUI.bridge;
+  const { DEFAULT_CONFIG } = ctx.__testExports.constants;
+  const { extractColorsTomlSections, serializeConfigToToml } = ctx.__testExports.bridge;
 
   const customColors = [
     "[colors]",
@@ -283,7 +283,7 @@ test("build-verify.ts rejects unsigned/forged manifests and classifies build sta
     verifyManifestSignatureAsync,
     classifyBuildStatus,
     classifyNativeReportMeta,
-  } = ctx.BootvineUI.buildVerify;
+  } = ctx.__testExports.buildVerifyController;
 
   const unsigned = makeSampleManifest();
   assert.equal(verifyManifestSignature(unsigned), false);
@@ -378,33 +378,42 @@ test("build-verify.ts WebCrypto fast path and BigInt fallback both verify valid 
   // 1. Sync BigInt path & WebCrypto path
   const webCryptoCtx = createWebUiContext({ cryptoImpl: webcrypto });
   assert.equal(
-    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(validManifest, testModulusHex),
-    true
-  );
-  assert.equal(
-    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedManifest, testModulusHex),
-    false
-  );
-  assert.equal(
-    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedSig, testModulusHex),
-    false
-  );
-  assert.equal(
-    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignature(
       validManifest,
       testModulusHex
     ),
     true
   );
   assert.equal(
-    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignature(
       tamperedManifest,
       testModulusHex
     ),
     false
   );
   assert.equal(
-    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignature(
+      tamperedSig,
+      testModulusHex
+    ),
+    false
+  );
+  assert.equal(
+    await webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
+      validManifest,
+      testModulusHex
+    ),
+    true
+  );
+  assert.equal(
+    await webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
+      tamperedManifest,
+      testModulusHex
+    ),
+    false
+  );
+  assert.equal(
+    await webCryptoCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
       tamperedSig,
       testModulusHex
     ),
@@ -414,14 +423,14 @@ test("build-verify.ts WebCrypto fast path and BigInt fallback both verify valid 
   // 2. Fallback when crypto.subtle is unavailable (non-secure context / legacy WebView)
   const noSubtleCtx = createWebUiContext({ cryptoImpl: {} });
   assert.equal(
-    await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    await noSubtleCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
       validManifest,
       testModulusHex
     ),
     true
   );
   assert.equal(
-    await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    await noSubtleCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
       tamperedManifest,
       testModulusHex
     ),
@@ -440,14 +449,14 @@ test("build-verify.ts WebCrypto fast path and BigInt fallback both verify valid 
     },
   });
   assert.equal(
-    await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    await throwingSubtleCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
       validManifest,
       testModulusHex
     ),
     true
   );
   assert.equal(
-    await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+    await throwingSubtleCtx.__testExports.buildVerifyController.verifyManifestSignatureAsync(
       tamperedSig,
       testModulusHex
     ),
@@ -578,7 +587,7 @@ test("build-verify.ts compensates scrolled .tab-view panels when banner collapse
     },
   });
 
-  const { syncBannerOffset, dismissBanner } = ctx.BootvineUI.buildVerify;
+  const { syncBannerOffset, dismissBanner } = ctx.__testExports.buildVerifyController;
 
   // 1. Initial sync (prevPx = -1 -> 64): no panel scroll compensation.
   syncBannerOffset();
@@ -648,13 +657,15 @@ test("i18n.ts provides reactive langSignal, t() interpolation, and full parity w
 
   const ctx = createWebUiContext();
   const { BOOTVINE_I18N, langSignal, t } = ctx.__testExports;
-  const { updateUiPrefs, setCompatReport } = ctx.BootvineUI.stores.app;
+  const { updateUiPrefs, setCompatReport } = ctx.__testExports.appStore;
 
-  const phase2NewKeys = [
+  const phaseNewKeys = [
     "nd_btn_unignore_failure",
     "toast_failure_unignored",
     "btn_clear_log",
     "toast_log_cleared",
+    "label_wait_dm",
+    "sim_btn_wallpaper",
   ];
   const baseKeys = Object.keys(BOOTVINE_I18N["zh-CN"]).sort();
   for (const locale of ["zh-CN", "zh-TW", "en"]) {
@@ -664,8 +675,8 @@ test("i18n.ts provides reactive langSignal, t() interpolation, and full parity w
     for (const k of legacyKeys) {
       assert.equal(BOOTVINE_I18N[locale][k], legacyDict[locale][k]);
     }
-    for (const k of phase2NewKeys) {
-      assert.ok(tsKeys.includes(k), `missing Phase 2 key ${k} in ${locale}`);
+    for (const k of phaseNewKeys) {
+      assert.ok(tsKeys.includes(k), `missing new key ${k} in ${locale}`);
     }
   }
 
@@ -683,7 +694,7 @@ test("i18n.ts provides reactive langSignal, t() interpolation, and full parity w
 
 test("configStore.ts tracks Signals draft/saved state, dirty/TOML computeds, undo stack, resetSection, and [colors]", () => {
   const ctx = createWebUiContext();
-  const configStore = ctx.BootvineUI.stores.config;
+  const configStore = ctx.__testExports.configStore;
   const {
     draftConfigSignal,
     preservedColorsTomlSignal,
@@ -733,8 +744,8 @@ test("configStore.ts tracks Signals draft/saved state, dirty/TOML computeds, und
 
 test("appStore.ts manages activeTab, uiPrefs localStorage persistence, overlayStack, and toastSignal", () => {
   const ctx = createWebUiContext();
-  const appStore = ctx.BootvineUI.stores.app;
-  const { PREFS_KEY } = ctx.BootvineUI.constants;
+  const { appStore, constants } = ctx.__testExports;
+  const { PREFS_KEY } = constants;
   const {
     activeTabSignal,
     uiPrefsSignal,
@@ -774,7 +785,7 @@ test("appStore.ts manages activeTab, uiPrefs localStorage persistence, overlaySt
 
 test("theme.ts generates MD3 dark/light schemes and Monet TUI palettes cleanly", () => {
   const ctx = createWebUiContext();
-  const { generateMd3SchemeFromSeed, generateMonetTuiPalette } = ctx.__testExports;
+  const { generateMd3SchemeFromSeed, generateMonetTuiPalette } = ctx.__testExports.theme;
 
   const darkScheme = generateMd3SchemeFromSeed("#4f63ac", true);
   const lightScheme = generateMd3SchemeFromSeed("#4f63ac", false);
@@ -788,41 +799,47 @@ test("theme.ts generates MD3 dark/light schemes and Monet TUI palettes cleanly",
   assert.match(monetPal.primary, /^#[0-9a-f]{6}$/);
 });
 
-test("tui-simulator.js tracks real native device resolution instead of legacy simDemoRes and matches auto multi-col threshold", () => {
+test("tui-layout.ts tracks real native device resolution instead of legacy simDemoRes and matches auto multi-col threshold", () => {
   const ctx2d = {
     font: "",
     measureText: () => ({ width: 28.8 }),
   };
 
   // 1. Native device running at QHD+ (OnePlus 13 1440x3168) with polluted simDemoRes="1080x2376" in localStorage.
-  const nativeQhdCtx = createWebUiContext({
-    includeTuiSim: true,
+  const nativeCtx = createWebUiContext({
     initialLocalStorage: {
       bootvine_webui_prefs_v2: JSON.stringify({ simDemoRes: "1080x2376" }),
     },
   });
-  nativeQhdCtx.BootvineUI.state.isNativeBridge = true;
+  const { resolveSelectedResolution, computeSurfaceGridLayout } = nativeCtx.__testExports.tuiSim;
   const qhdMeta = {
     display_resolution: "1440x3168",
     display_modes: ["1440x3168", "1080x2376"],
   };
-  assert.equal(nativeQhdCtx.BootvineUI.sim.resolveSelectedResolution(qhdMeta), "1440x3168");
+  assert.equal(
+    resolveSelectedResolution(qhdMeta, {
+      isNativeBridge: true,
+      simSessionRes: "",
+      simDemoRes: "1080x2376",
+    }),
+    "1440x3168"
+  );
 
-  const layout90 = nativeQhdCtx.BootvineUI.sim.computeSurfaceGridLayout(ctx2d, 1440, 3168, {
+  const layout90 = computeSurfaceGridLayout(ctx2d, 1440, 3168, {
     columns: 90,
     column_layout: "auto",
   });
   assert.equal(layout90.cols, 90);
   assert.equal(layout90.compactCols, true);
 
-  const layout93 = nativeQhdCtx.BootvineUI.sim.computeSurfaceGridLayout(ctx2d, 1440, 3168, {
+  const layout93 = computeSurfaceGridLayout(ctx2d, 1440, 3168, {
     columns: 93,
     column_layout: "auto",
   });
   assert.equal(layout93.cols, 90);
   assert.equal(layout93.compactCols, true);
 
-  const layout94 = nativeQhdCtx.BootvineUI.sim.computeSurfaceGridLayout(ctx2d, 1440, 3168, {
+  const layout94 = computeSurfaceGridLayout(ctx2d, 1440, 3168, {
     columns: 94,
     column_layout: "auto",
   });
@@ -834,34 +851,53 @@ test("tui-simulator.js tracks real native device resolution instead of legacy si
     display_resolution: "1080x2376 (原生 1440x3168)",
     display_modes: ["1080x2376", "1440x3168"],
   };
-  assert.equal(nativeQhdCtx.BootvineUI.sim.resolveSelectedResolution(fhdMeta), "1080x2376");
-  const fhdLayout90 = nativeQhdCtx.BootvineUI.sim.computeSurfaceGridLayout(ctx2d, 1080, 2376, {
+  assert.equal(
+    resolveSelectedResolution(fhdMeta, {
+      isNativeBridge: true,
+      simSessionRes: "",
+      simDemoRes: "1440x3168",
+    }),
+    "1080x2376"
+  );
+  assert.equal(
+    resolveSelectedResolution(fhdMeta, {
+      isNativeBridge: true,
+      simSessionRes: "1440x3168",
+      simDemoRes: "1080x2376",
+    }),
+    "1440x3168"
+  );
+  const fhdLayout90 = computeSurfaceGridLayout(ctx2d, 1080, 2376, {
     columns: 90,
     column_layout: "auto",
   });
   assert.equal(fhdLayout90.cols, 92);
   assert.equal(fhdLayout90.compactCols, false);
 
-  // 3. Browser demo mode (isNativeBridge = false) still honors persisted simDemoRes.
+  // 3. Browser demo mode (isNativeBridge = false) honors persisted simDemoRes.
   const demoCtx = createWebUiContext({
-    includeTuiSim: true,
     initialLocalStorage: {
       bootvine_webui_prefs_v2: JSON.stringify({ simDemoRes: "2560x1600" }),
     },
   });
-  demoCtx.BootvineUI.state.isNativeBridge = false;
   assert.equal(
-    demoCtx.BootvineUI.sim.resolveSelectedResolution({
-      display_resolution: "1080x2376 (1440x3168)",
-      display_modes: ["1080x2376", "1440x3168", "2560x1600"],
-    }),
+    demoCtx.__testExports.tuiSim.resolveSelectedResolution(
+      {
+        display_resolution: "1080x2376 (1440x3168)",
+        display_modes: ["1080x2376", "1440x3168", "2560x1600"],
+      },
+      {
+        isNativeBridge: false,
+        simDemoRes: demoCtx.__testExports.appStore.uiPrefsSignal.peek().simDemoRes,
+      }
+    ),
     "2560x1600"
   );
 });
 
-test("tui-simulator.js formatUnitKindTag and computeTreeColumnLayout match Rust leaf icons and stage heading rules", () => {
-  const ctx = createWebUiContext({ includeTuiSim: true });
-  const { formatUnitKindTag, computeTreeColumnLayout, resolveSceneGlyphs } = ctx.BootvineUI.sim;
+test("tui-layout.ts & tui-scene.ts formatUnitKindTag and computeTreeColumnLayout match Rust leaf icons and stage heading rules", () => {
+  const ctx = createWebUiContext();
+  const { formatUnitKindTag, computeTreeColumnLayout, resolveSceneGlyphs } = ctx.__testExports.tuiSim;
 
   assert.equal(formatUnitKindTag("service", true), "\uf013 Service");
   assert.equal(formatUnitKindTag("service", false), "Service");
@@ -912,8 +948,8 @@ test("tui-simulator.js formatUnitKindTag and computeTreeColumnLayout match Rust 
   assert.equal(stageOnlyCols.showsAnnotations, false);
 });
 
-test("tui-simulator.js classifyJournalLine and single-line failure panel parity", () => {
-  const ctx = createWebUiContext({ includeTuiSim: true });
+test("tui-layout.ts classifyJournalLine and single-line failure panel parity", () => {
+  const ctx = createWebUiContext();
   const {
     classifyJournalLine,
     selectFailureTelling,
@@ -921,7 +957,7 @@ test("tui-simulator.js classifyJournalLine and single-line failure panel parity"
     computeFailureColumnWidths,
     buildFailureLines,
     computeHeightsShare,
-  } = ctx.BootvineUI.sim;
+  } = ctx.__testExports.tuiSim;
 
   assert.deepEqual(
     { ...classifyJournalLine("ERROR! Failed to get system power limits") },
@@ -1072,8 +1108,8 @@ test("overlay-history.ts manages spring curves, LIFO overlay stack, dismiss vs p
   };
 
   const { overlayHistory } = ctx.__testExports;
-  const { updateConfigField } = ctx.BootvineUI.stores.config;
-  const { toastSignal } = ctx.BootvineUI.stores.app;
+  const { updateConfigField } = ctx.__testExports.configStore;
+  const { toastSignal } = ctx.__testExports.appStore;
 
   overlayHistory.resetOverlayHistoryForTests();
   const unbind = overlayHistory.bindOverlayHistoryListeners();
@@ -1151,8 +1187,8 @@ test("Md3Select splitOptionLabel and chip-utils normalize/deduplicate service to
 test("boot-report-service.ts formats deltas, sorts/filters nodes, and toggles ignored failures cleanly", () => {
   const ctx = createWebUiContext();
   const { bootReportSvc } = ctx.__testExports;
-  const { draftConfigSignal } = ctx.BootvineUI.stores.config;
-  ctx.BootvineUI.stores.app.updateUiPrefs({ lang: "en" });
+  const { draftConfigSignal } = ctx.__testExports.configStore;
+  ctx.__testExports.appStore.updateUiPrefs({ lang: "en" });
 
   assert.equal(bootReportSvc.formatMsDuration(850), "850ms");
   assert.equal(bootReportSvc.formatMsDuration(12450), "12.45s");
@@ -1233,7 +1269,7 @@ test("boot-report-service.ts formats deltas, sorts/filters nodes, and toggles ig
 test("compat-helpers.ts and logs-service.ts handle tier downgrades, log severity lines, and export path sanitization", () => {
   const ctx = createWebUiContext();
   const { compatHelpers, logsSvc } = ctx.__testExports;
-  ctx.BootvineUI.stores.app.updateUiPrefs({ lang: "en" });
+  ctx.__testExports.appStore.updateUiPrefs({ lang: "en" });
 
   assert.equal(
     compatHelpers.computeEffectiveTierForConfig("full", {
@@ -1299,4 +1335,240 @@ test("compat-helpers.ts and logs-service.ts handle tier downgrades, log severity
   assert.equal(logsSvc.normalizeSaveDir("/data/local/tmp"), "/sdcard/Download");
   assert.equal(logsSvc.normalizeSaveDir("/sdcard/../etc"), "/sdcard/Download");
   assert.equal(logsSvc.sanitizeExportFileName("..bad/name:1?.log", "fallback.log"), "bad_name_1_.log");
+});
+
+test("configStore continuous edits coalesce, undo stack caps at 50, rollbackCancelledDrag reverts cleanly, and runtime reset preserves [colors]", () => {
+  const ctx = createWebUiContext();
+  const { configStore, constants } = ctx.__testExports;
+  const {
+    draftConfigSignal,
+    preservedColorsTomlSignal,
+    undoStackSignal,
+    isDirtyComputed,
+    tomlPreviewComputed,
+    updateConfigField,
+    undoConfig,
+    rollbackCancelledDrag,
+    resetSection,
+  } = configStore;
+
+  const customColors = '[colors]\nbg = "#101218"\nfg = "#c0caf5"';
+  preservedColorsTomlSignal.value = customColors;
+
+  // Continuous drag edits sharing the same sessionKey coalesce into 1 undo entry.
+  updateConfigField("columns", 72, "ctrl:cfgColumns", true);
+  updateConfigField("columns", 76, "ctrl:cfgColumns", true);
+  updateConfigField("columns", 80, "ctrl:cfgColumns", false);
+  assert.equal(draftConfigSignal.value.columns, 80);
+  assert.equal(undoStackSignal.value.length, 1);
+
+  // Cancelling a second drag rolls back to 80 and pops its transient undo snapshot.
+  updateConfigField("fps", 90, "ctrl:cfgFps", true);
+  updateConfigField("fps", 110, "ctrl:cfgFps", true);
+  assert.equal(undoStackSignal.value.length, 2);
+  rollbackCancelledDrag({ ...draftConfigSignal.peek(), fps: 60 });
+  assert.equal(draftConfigSignal.value.fps, 60);
+  assert.equal(undoStackSignal.value.length, 1);
+
+  // Undoing restores columns back to default 68 and clears dirty flag.
+  assert.equal(undoConfig(), true);
+  assert.equal(draftConfigSignal.value.columns, constants.DEFAULT_CONFIG.columns);
+  assert.equal(isDirtyComputed.value, false);
+
+  // Undo stack stays capped at 50 snapshots.
+  for (let i = 0; i < 60; i += 1) {
+    updateConfigField("columns", 44 + (i % 40) * 2, `step:${i}`, false);
+  }
+  assert.ok(undoStackSignal.value.length <= 50, `undo stack grew to ${undoStackSignal.value.length}`);
+
+  // Resetting runtime section restores wait_dm_ms while keeping display fields & [colors] TOML.
+  updateConfigField("columns", 86, "keep-cols", false);
+  updateConfigField("wait_dm_ms", 9500, "change-dm", false);
+  resetSection(constants.RUNTIME_SECTION_FIELDS, "reset:runtime");
+  assert.equal(draftConfigSignal.value.wait_dm_ms, constants.DEFAULT_CONFIG.wait_dm_ms);
+  assert.equal(draftConfigSignal.value.columns, 86);
+  assert.ok(tomlPreviewComputed.value.endsWith(`${customColors}\n`));
+});
+
+test("tui-layout & tui-scene scale aspect-ratio columns, compute heights, curate mini rows, and filter snapshot scenes", () => {
+  const ctx = createWebUiContext();
+  const { tuiSim, constants } = ctx.__testExports;
+  const {
+    computeEffectiveColumns,
+    computeHeightsShare,
+    buildSimulatedScene,
+    buildSnapshotScene,
+    selectMiniTreeRows,
+  } = tuiSim;
+
+  // Portrait phones keep targetCols exact; wider tablets scale up smoothly and cap at 168.
+  assert.equal(computeEffectiveColumns(1080, 2376, 68), 68);
+  const tabletCols = computeEffectiveColumns(2560, 1600, 68);
+  assert.ok(tabletCols > 68 && tabletCols <= 168);
+  assert.equal(computeEffectiveColumns(3200, 1440, 128), 168);
+
+  // Heights allocation under pinned vs unpinned timeline & tight space.
+  assert.deepEqual({ ...computeHeightsShare(12, 10, 4, 6, false) }, { tree: 8, failures: 4, timeline: 0 });
+  assert.deepEqual({ ...computeHeightsShare(12, 10, 4, 6, true) }, { tree: 4, failures: 4, timeline: 4 });
+  assert.deepEqual({ ...computeHeightsShare(20, 30, 4, 6, false) }, { tree: 16, failures: 4, timeline: 0 });
+  assert.deepEqual({ ...computeHeightsShare(20, 30, 4, 6, true) }, { tree: 10, failures: 4, timeline: 6 });
+  const cramped = computeHeightsShare(5, 10, 4, 6, true);
+  assert.equal(cramped.tree + cramped.failures + cramped.timeline, 5);
+  assert.ok(cramped.tree >= 0 && cramped.failures >= 0 && cramped.timeline >= 0);
+
+  // Mini tree curation prioritizes active stage, running child, root module, and final target.
+  const simScene = buildSimulatedScene(constants.DEFAULT_CONFIG, { host_label: "TestPhone" }, "full");
+  const curated = selectMiniTreeRows(simScene.treeRows, 5, true, simScene.lastBranch);
+  assert.equal(curated.length, 5);
+  assert.ok(curated.some((r) => r.role === "current_stage"));
+  assert.ok(curated.some((r) => r.role === "running_unit"));
+  assert.ok(curated.some((r) => r.name === "boot-done.target"));
+
+  // Snapshot scene respects ignored_failures and show_root_modules.
+  const sampleReport = {
+    schema_version: 1,
+    boot_id: "boot-test-1",
+    capture_mode: "live-tmpfs",
+    host: "OnePlus 13",
+    system: "ColorOS 16",
+    kernel: "Linux 6.6.144-android15",
+    total_ms: 10000,
+    stage1_ms: 4000,
+    stage2_ms: 6000,
+    stage1_units: 2,
+    stage2_units: 2,
+    milestones: [],
+    first_failure: null,
+    failure_count: 1,
+    slow_tasks: [],
+    nodes: [
+      {
+        unit: "mod_alpha",
+        label: "AlphaMod",
+        stage: "stage1",
+        parent: "ksud",
+        is_root_module: true,
+        failed: false,
+        started_ms: 500,
+        finished_ms: 1200,
+        duration_ms: 700,
+        source: "ksud-kmsg",
+        confidence: "exact",
+        failure_reason: null,
+        evidence: "mod loaded",
+      },
+      {
+        unit: "s2-fail-wifisar.service",
+        label: "wifisar",
+        stage: "stage2",
+        parent: "system_server",
+        is_root_module: false,
+        failed: true,
+        started_ms: 4500,
+        finished_ms: 5500,
+        duration_ms: 1000,
+        source: "logcat",
+        confidence: "inferred",
+        failure_reason: "exit 1",
+        evidence: "ERROR! probe failed",
+      },
+      {
+        unit: "system_server",
+        label: "system_server",
+        stage: "stage2",
+        parent: "zygote64",
+        is_root_module: false,
+        failed: false,
+        started_ms: 4200,
+        finished_ms: 9000,
+        duration_ms: 4800,
+        source: "logcat",
+        confidence: "exact",
+        failure_reason: null,
+        evidence: "",
+      },
+    ],
+  };
+
+  const snapDefault = buildSnapshotScene(constants.DEFAULT_CONFIG, sampleReport, 6000, {}, "full");
+  assert.equal(snapDefault.failures.length, 1);
+  assert.equal(snapDefault.footerCounts.failed, 1);
+
+  const snapFiltered = buildSnapshotScene(
+    {
+      ...constants.DEFAULT_CONFIG,
+      show_root_modules: false,
+      ignored_failures: ["wifisar"],
+    },
+    sampleReport,
+    6000,
+    {},
+    "full"
+  );
+  assert.equal(snapFiltered.failures.length, 0);
+  assert.equal(snapFiltered.footerCounts.failed, 0);
+  assert.equal(snapFiltered.treeRows.some((r) => r.name === "AlphaMod"), false);
+});
+
+test("wallpaper-probe.ts sniffImageMime and selectLockscreenWallpaperPath classify formats and live wallpapers", () => {
+  const ctx = createWebUiContext();
+  const { sniffImageMime, selectLockscreenWallpaperPath } = ctx.__testExports.tuiSim;
+
+  assert.equal(
+    sniffImageMime(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])),
+    "image/png"
+  );
+  assert.equal(sniffImageMime(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), "image/jpeg");
+  assert.equal(
+    sniffImageMime(Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])),
+    "image/webp"
+  );
+  assert.equal(
+    sniffImageMime(Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0, 0, 0, 0, 0])),
+    "image/gif"
+  );
+  assert.equal(sniffImageMime(Uint8Array.from([0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), "image/bmp");
+  assert.equal(
+    sniffImageMime(Uint8Array.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66])),
+    "image/avif"
+  );
+  assert.equal(
+    sniffImageMime(Uint8Array.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])),
+    "image/heic"
+  );
+  assert.equal(sniffImageMime(Uint8Array.from([0x00, 0x01, 0x02, 0x03])), "");
+
+  // 1. Dedicated lock wallpaper chosen for active UID.
+  const dedicatedDump = [
+    "UID=10",
+    "FILE|/data/system/users/10/wallpaper_lock|204800",
+    "FILE|/data/system/users/10/wallpaper|102400",
+    "===DUMPSYS===",
+    "Lock wallpaper state:",
+    "  User 10:",
+    "    mWallpaperComponent=com.android.systemui/.ImageWallpaper",
+  ].join("\n");
+  assert.equal(selectLockscreenWallpaperPath(dedicatedDump), "/data/system/users/10/wallpaper_lock");
+
+  // 2. Live lockscreen wallpaper rejects static image path.
+  const liveLockDump = [
+    "UID=0",
+    "FILE|/data/system/users/0/wallpaper_lock|204800",
+    "===DUMPSYS===",
+    "Lock wallpaper state:",
+    "  User 0:",
+    "    mWallpaperComponent=com.miui.miwallpaper/.LiveWallpaperService",
+  ].join("\n");
+  assert.equal(selectLockscreenWallpaperPath(liveLockDump), "");
+
+  // 3. Falls back to shared wallpaper when no separate lock wallpaper is active.
+  const sharedDump = [
+    "UID=0",
+    "FILE|/data/system/users/0/wallpaper|150000",
+    "===DUMPSYS===",
+    "System wallpaper state:",
+    "  User 0:",
+    "    mWallpaperComponent=com.android.systemui/.ImageWallpaper",
+  ].join("\n");
+  assert.equal(selectLockscreenWallpaperPath(sharedDump), "/data/system/users/0/wallpaper");
 });

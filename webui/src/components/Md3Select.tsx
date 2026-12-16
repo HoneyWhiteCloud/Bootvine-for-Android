@@ -11,6 +11,7 @@ import { BodyPortal } from "./BodyPortal";
 export interface Md3SelectOption {
   value: string;
   label: string;
+  tag?: string;
 }
 
 export interface Md3SelectProps {
@@ -20,6 +21,11 @@ export interface Md3SelectProps {
   options: readonly Md3SelectOption[];
   onChange: (nextValue: string) => void;
   size?: "md" | "sm";
+  variant?: "default" | "toolbar";
+  wrapId?: string;
+  triggerId?: string;
+  menuId?: string;
+  triggerText?: string;
   disabled?: boolean;
   ownerSheet?: string;
   ariaLabel?: string;
@@ -34,19 +40,32 @@ export function splitOptionLabel(rawText: string): { main: string; sub: string }
   return { main: match[1].trim(), sub: match[2].trim() };
 }
 
-function positionPopover(trigger: HTMLButtonElement, menu: HTMLDivElement): void {
+function positionPopover(
+  trigger: HTMLButtonElement,
+  menu: HTMLDivElement,
+  variant: "default" | "toolbar"
+): void {
   const rect = trigger.getBoundingClientRect();
   const vw = typeof window !== "undefined" ? window.innerWidth || 390 : 390;
   const vh = typeof window !== "undefined" ? window.innerHeight || 780 : 780;
-  const width = Math.min(vw - 24, Math.max(rect.width, 180));
-  const left = Math.max(12, Math.min(rect.left, vw - width - 12));
-
-  menu.style.width = `${Math.round(width)}px`;
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.maxHeight = "";
-
   const gap = 6;
   const edgePad = 12;
+
+  menu.style.maxHeight = "";
+  if (variant === "toolbar") {
+    const minW = Math.min(vw - edgePad * 2, Math.max(rect.width, 180));
+    menu.style.minWidth = `${Math.round(minW)}px`;
+    const menuRect = menu.getBoundingClientRect();
+    const width = Math.min(vw - edgePad * 2, Math.max(menuRect.width || minW, minW));
+    const left = Math.max(edgePad, Math.min(rect.left, vw - width - edgePad));
+    menu.style.left = `${Math.round(left)}px`;
+  } else {
+    const width = Math.min(vw - 24, Math.max(rect.width, 180));
+    const left = Math.max(12, Math.min(rect.left, vw - width - 12));
+    menu.style.width = `${Math.round(width)}px`;
+    menu.style.left = `${Math.round(left)}px`;
+  }
+
   const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
   const spaceAbove = Math.max(0, rect.top - gap - edgePad);
   const naturalH = Math.min(340, menu.scrollHeight || 240);
@@ -75,6 +94,11 @@ export function Md3Select({
   options,
   onChange,
   size = "md",
+  variant = "default",
+  wrapId,
+  triggerId: triggerIdProp,
+  menuId,
+  triggerText,
   disabled = false,
   ownerSheet,
   ariaLabel,
@@ -88,7 +112,7 @@ export function Md3Select({
   const selectedOpt = options.find((opt) => opt.value === value) || options[0];
   const selectedLabel = splitOptionLabel(selectedOpt ? selectedOpt.label : "");
   const overlayId = `md3-select:${id}`;
-  const triggerId = `${id}Trigger`;
+  const triggerId = triggerIdProp || `${id}Trigger`;
 
   const closeMenu = useCallback((restoreFocus = false) => {
     restoreFocusOnCloseRef.current = restoreFocus;
@@ -113,14 +137,14 @@ export function Md3Select({
     if (!open || !triggerRef.current || !menuRef.current) return;
     const trigger = triggerRef.current;
     const menu = menuRef.current;
-    positionPopover(trigger, menu);
+    positionPopover(trigger, menu, variant);
     const activeOpt =
       menu.querySelector<HTMLButtonElement>('.md-menu-option[aria-selected="true"]') ||
       menu.querySelector<HTMLButtonElement>(".md-menu-option");
     if (activeOpt) {
       activeOpt.focus({ preventScroll: true });
     }
-  }, [open, options.length]);
+  }, [open, options.length, variant]);
 
   useEffect(() => {
     if (!open) return;
@@ -161,7 +185,7 @@ export function Md3Select({
 
     const onResize = () => {
       if (triggerRef.current && menuRef.current) {
-        positionPopover(triggerRef.current, menuRef.current);
+        positionPopover(triggerRef.current, menuRef.current, variant);
       }
     };
 
@@ -182,7 +206,7 @@ export function Md3Select({
         dismissOverlay(overlayId, shouldRestore);
       }
     };
-  }, [open, overlayId, closeMenu]);
+  }, [open, overlayId, closeMenu, variant]);
 
   const handleOpen = () => {
     if (disabled) return;
@@ -229,12 +253,21 @@ export function Md3Select({
     }
   };
 
+  const isToolbar = variant === "toolbar";
+  const wrapClass = isToolbar
+    ? "tui-sim-select-wrap"
+    : size === "sm"
+    ? "md-select-wrap md-select-wrap-sm"
+    : "md-select-wrap";
+  const triggerClass = isToolbar ? "tui-sim-btn tui-sim-select-btn" : "md-select-trigger";
+  const popoverClass = isToolbar ? "md-menu-popover" : "md-menu-popover md-select-popover";
+
   return (
-    <div class={size === "sm" ? "md-select-wrap md-select-wrap-sm" : "md-select-wrap"}>
+    <div id={wrapId} class={wrapClass}>
       <button
         ref={triggerRef}
         type="button"
-        class="md-select-trigger"
+        class={triggerClass}
         id={triggerId}
         disabled={disabled}
         aria-haspopup="listbox"
@@ -251,12 +284,16 @@ export function Md3Select({
         }}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span class="md-select-value">
-          <span>{selectedLabel.main || "--"}</span>
-          {selectedLabel.sub ? <span class="md-select-value-sub">({selectedLabel.sub})</span> : null}
-        </span>
+        {isToolbar ? (
+          <span data-sim-res-label>{triggerText || selectedLabel.main || "--"}</span>
+        ) : (
+          <span class="md-select-value">
+            <span>{selectedLabel.main || "--"}</span>
+            {selectedLabel.sub ? <span class="md-select-value-sub">({selectedLabel.sub})</span> : null}
+          </span>
+        )}
         <svg
-          class="md-select-chevron"
+          class={isToolbar ? "tui-sim-chevron" : "md-select-chevron"}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -273,7 +310,8 @@ export function Md3Select({
         <BodyPortal>
           <div
             ref={menuRef}
-            class="md-menu-popover md-select-popover"
+            id={menuId}
+            class={popoverClass}
             role="listbox"
             tabIndex={-1}
             data-owner-sheet={ownerSheet}
@@ -309,10 +347,15 @@ export function Md3Select({
                   >
                     <polyline points="20 6 9 17 4 12" />
                   </svg>
-                  <span class="md-menu-item-body">
+                  {isToolbar && !sub ? (
                     <span class="md-menu-item-main">{main || opt.value}</span>
-                    {sub ? <span class="md-menu-item-sub">{sub}</span> : null}
-                  </span>
+                  ) : (
+                    <span class="md-menu-item-body">
+                      <span class="md-menu-item-main">{main || opt.value}</span>
+                      {sub ? <span class="md-menu-item-sub">{sub}</span> : null}
+                    </span>
+                  )}
+                  {opt.tag ? <span class="md-menu-item-tag">{opt.tag}</span> : null}
                 </button>
               );
             })}

@@ -24,17 +24,18 @@ import {
   uiPrefsSignal,
   wallpaperSeedHexSignal,
 } from "../state/appStore";
+import { syncSnapshotBoundsForReport } from "../state/simulatorStore";
 import { CompatTab } from "../tabs/CompatTab";
+import { DisplayTab } from "../tabs/DisplayTab";
 import { LogsTab } from "../tabs/LogsTab";
 import { NodeDetailModal } from "../tabs/NodeDetailModal";
 import { ReportTab } from "../tabs/ReportTab";
+import { RuntimeTab } from "../tabs/RuntimeTab";
 import { SavePathModal } from "../tabs/SavePathModal";
 import { BottomNavBar } from "./BottomNavBar";
 import { FloatingSaveBar } from "./FloatingSaveBar";
-import { LegacyDisplayTabHost } from "./LegacyDisplayTabHost";
-import { LegacyRuntimeTabHost } from "./LegacyRuntimeTabHost";
 import { LivePreviewShield } from "./LivePreviewShield";
-import { SimMiniDockHost } from "./SimMiniDockHost";
+import { MiniPreviewDock } from "./MiniPreviewDock";
 import { SnackbarToast } from "./SnackbarToast";
 import { StartupOverlay } from "./StartupOverlay";
 import { TopAppBar } from "./TopAppBar";
@@ -155,14 +156,7 @@ export function AppShell() {
     });
 
     const disposeBootSnap = effect(() => {
-      void bootReportSignal.value;
-      const win =
-        typeof window !== "undefined"
-          ? (window as unknown as {
-              BootvineUI?: { sim?: { syncSnapshotAvailability?: () => void } };
-            })
-          : null;
-      win?.BootvineUI?.sim?.syncSnapshotAvailability?.();
+      syncSnapshotBoundsForReport(bootReportSignal.value);
     });
 
     const mainEl = mainRef.current;
@@ -298,12 +292,6 @@ export function AppShell() {
 
       activeIndex = index;
       syncTopBarScrolled();
-      if (nextPanel.id === "panel-display") {
-        const win = window as unknown as {
-          BootvineUI?: { sim?: { sync?: (force?: boolean) => void } };
-        };
-        win.BootvineUI?.sim?.sync?.(true);
-      }
 
       if (!canAnimate) return;
 
@@ -531,7 +519,7 @@ export function AppShell() {
 
       <main class="md-main" ref={mainRef}>
         <TopBannerStack />
-        <SimMiniDockHost />
+        <MiniPreviewDock />
 
         <section
           class="tab-view"
@@ -563,7 +551,7 @@ export function AppShell() {
             panelRefs.current[2] = el;
           }}
         >
-          <LegacyDisplayTabHost />
+          <DisplayTab />
         </section>
 
         <section
@@ -574,7 +562,7 @@ export function AppShell() {
             panelRefs.current[3] = el;
           }}
         >
-          <LegacyRuntimeTabHost />
+          <RuntimeTab />
         </section>
 
         <section

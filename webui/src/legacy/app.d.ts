@@ -1,1 +1,0 @@
-export function bindLegacyConfigTabs(): void;

@@ -8,11 +8,10 @@ import {
   wallpaperSeedHexSignal,
 } from "../state/appStore";
 import { buildVerifyController } from "../state/buildVerify";
-import { draftConfigSignal, savedConfigSignal } from "../state/configStore";
+import { savedConfigSignal } from "../state/configStore";
 import { copyTextToClipboard, normalizeHexColor } from "./bridge";
 import { t } from "./i18n";
 import { applyMd3DynamicTheme } from "./overlay-history";
-import { syncMonetCanvasSwatch } from "./theme";
 import type { BootvineConfig, CompatCheck, CompatMeta, CompatReport, TierId } from "./types";
 
 export function tierLabel(tierId: string): string {
@@ -231,14 +230,6 @@ export function applyCompatReportSideEffects(report: CompatReport | null): void 
       applyMd3DynamicTheme();
     }
   }
-  syncMonetCanvasSwatch(undefined, {
-    configMonetSeed: draftConfigSignal.peek().monet_seed,
-    reportMonetSeed: meta.monet_seed,
-    isNativeBridge: isNativeBridgeSignal.peek(),
-    hostMonetTokens: hostMonetTokensSignal.peek(),
-    wallpaperSeedHex: wallpaperSeedHexSignal.peek(),
-  });
-
   if (isNativeBridgeSignal.peek()) {
     buildVerifyController.reconcileWithNativeMeta(meta);
     const nativeCleanRelease =
@@ -263,15 +254,6 @@ export function applyCompatReportSideEffects(report: CompatReport | null): void 
         meta: fallbackMeta,
       };
       buildVerifyController.renderBanner();
-    }
-  }
-
-  if (typeof window !== "undefined") {
-    const win = window as unknown as {
-      BootvineUI?: { sim?: { sync?: (force?: boolean) => void } };
-    };
-    if (win.BootvineUI?.sim && typeof win.BootvineUI.sim.sync === "function") {
-      win.BootvineUI.sim.sync();
     }
   }
 }

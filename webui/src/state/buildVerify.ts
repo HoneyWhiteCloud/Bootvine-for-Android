@@ -17,15 +17,4 @@ export const buildVerifyController = createBuildVerifyController({
     buildNoticeDismissedSignal.value = dismissed;
   },
   recordDiagEvent,
-  onSyncStickyColumns: () => {
-    const win =
-      typeof window !== "undefined"
-        ? (window as unknown as {
-            BootvineUI?: { sim?: { syncStickyColumns?: (force?: boolean) => void } };
-          })
-        : null;
-    if (win?.BootvineUI?.sim && typeof win.BootvineUI.sim.syncStickyColumns === "function") {
-      win.BootvineUI.sim.syncStickyColumns(false);
-    }
-  },
 });
