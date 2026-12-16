@@ -36,12 +36,25 @@ function finalizeHtml(html: string): string {
   // Strip crossorigin attributes so offline KernelSU/APatch/MMRL WebViews never reject local assets.
   out = out.replace(/\s+crossorigin(?:="[^"]*")?/gi, "");
 
-  // Ensure external runtime build-info.js is loaded right before the bundled module entry.
+  // Convert bundled Vite module tag to classic deferred script for file:// & custom MIME handler compatibility.
+  out = out.replace(
+    /<script\b[^>]*\bsrc=(["'])\.\/app\.js\1[^>]*>\s*<\/script>/gi,
+    '<script defer src="./app.js"></script>'
+  );
+
+  // Ensure external runtime build-info.js is loaded immediately before the bundled entry script.
   if (!out.includes('src="./js/build-info.js"')) {
-    out = out.replace(
-      /<script\s+type="module"(?=[\s>])/,
-      '<script src="./js/build-info.js"></script>\n  <script type="module"'
-    );
+    if (out.includes('<script defer src="./app.js"></script>')) {
+      out = out.replace(
+        '<script defer src="./app.js"></script>',
+        '<script src="./js/build-info.js"></script>\n  <script defer src="./app.js"></script>'
+      );
+    } else {
+      out = out.replace(
+        /<script\s+type="module"(?=[\s>])/,
+        '<script src="./js/build-info.js"></script>\n  <script type="module"'
+      );
+    }
   }
 
   if (stripDemo) {
@@ -93,6 +106,8 @@ export default defineConfig({
     cssCodeSplit: false,
     rollupOptions: {
       output: {
+        format: "iife",
+        name: "BootvineApp",
         entryFileNames: "app.js",
         chunkFileNames: "js/[name].js",
         assetFileNames: "assets/[name][extname]",
