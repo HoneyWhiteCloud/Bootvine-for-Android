@@ -2,10 +2,13 @@ use std::time::Duration;
 
 use unicode_width::UnicodeWidthStr;
 
-use super::screen_render_fixtures::{boot_in_progress, chain_boot, described_boot, render};
+use super::screen_render_fixtures::{
+    boot_in_progress, chain_boot, described_boot, render, render_with_panels,
+};
 use crate::{
     boot_model::{BootState, JobResult, Phase, TimeLimit, UnitTimeouts},
     boot_test_fixtures::{MS, queue_unit, queued_boot, running, waiting},
+    boot_view::PanelOptions,
 };
 
 #[test]
@@ -70,7 +73,10 @@ fn only_running_units_carry_a_timer() {
     let screen = lines.join("\n");
     assert!(lines[2].ends_with("multi-user.target"), "{screen}");
     assert!(lines[3].ends_with("6.40s"), "{screen}");
-    assert!(lines[5].ends_with("web"), "{screen}");
+    assert!(
+        lines[5].contains("web") && lines[5].ends_with("Service"),
+        "{screen}"
+    );
 }
 
 fn timing_out_boot() -> BootState {
@@ -159,22 +165,41 @@ fn chains_stay_unfolded_while_they_fit() {
 
 #[test]
 fn chains_fold_when_short_and_shorten_to_their_ends_when_narrow() {
-    let short = render(&chain_boot(), 5000 * MS, 110, 9);
+    let short_annotated = render(&chain_boot(), 5000 * MS, 140, 9);
     assert!(
-        short[3].starts_with("      └─ [ ] network-wait ─ network.target ─ network-manager ─ dbus"),
+        short_annotated[3]
+            .starts_with("      └─ [ ] network-wait ─ network.target ─ network-manager ─ dbus"),
         "{}",
-        short.join("\n")
+        short_annotated.join("\n")
     );
     assert!(
-        short[4].starts_with("         └─ [-] udev-settle"),
+        short_annotated[4].starts_with("         └─ [-] udev-settle"),
         "{}",
-        short.join("\n")
+        short_annotated.join("\n")
     );
-    let narrow = render(&chain_boot(), 5000 * MS, 46, 8);
+    let narrow_annotated = render(&chain_boot(), 5000 * MS, 81, 8);
     assert!(
-        narrow[3].starts_with("      └─ [ ] network-wait ─ … ─ dbus"),
+        narrow_annotated[3].starts_with("      └─ [ ] network-wait ─ … ─ dbus"),
         "{}",
-        narrow.join("\n")
+        narrow_annotated.join("\n")
+    );
+
+    let compact = PanelOptions {
+        compact_columns: true,
+        ..PanelOptions::default()
+    };
+    let short_compact = render_with_panels(&chain_boot(), 5000 * MS, 110, 9, compact);
+    assert!(
+        short_compact[3]
+            .starts_with("      └─ [ ] network-wait ─ network.target ─ network-manager ─ dbus"),
+        "{}",
+        short_compact.join("\n")
+    );
+    let narrow_compact = render_with_panels(&chain_boot(), 5000 * MS, 46, 8, compact);
+    assert!(
+        narrow_compact[3].starts_with("      └─ [ ] network-wait ─ … ─ dbus"),
+        "{}",
+        narrow_compact.join("\n")
     );
 }
 
@@ -247,4 +272,106 @@ fn overflowing_trees_are_cut_with_a_count() {
         "{}",
         lines.join("\n")
     );
+}
+
+#[test]
+fn leaf_services_targets_and_scopes_show_icons_while_stage_headings_omit_target_tag() {
+    use ratatui_core::layout::Size;
+
+    use super::screen_render_fixtures::{draw_in_font, screen_lines};
+    use crate::{
+        boot_model::{RowStatus, TreeRow, UnitDescription, UnitKind},
+        boot_view::unit_tree::UnitTree,
+        screen_settings::{
+            color_scheme::{Colors, TreeColors},
+            font_glyphs::Glyphs,
+        },
+    };
+    use ratatui_core::{buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
+
+    let mut state = described_boot();
+    queue_unit(
+        &mut state,
+        10,
+        waiting("multi-user.target", &["nested.target"]),
+        Duration::ZERO,
+    );
+    queue_unit(
+        &mut state,
+        11,
+        waiting("nested.target", &[]),
+        Duration::ZERO,
+    );
+
+    let nerd_buf = draw_in_font(
+        &state,
+        3000 * MS,
+        Size::new(110, 24),
+        &Glyphs::fitting(|_| true),
+        Colors::tokyo_night(),
+    );
+    let nerd_lines = screen_lines(&nerd_buf);
+    let nerd_screen = nerd_lines.join("\n");
+
+    let stage_row = line_with(&nerd_lines, "multi-user.target");
+    assert!(
+        !stage_row.contains("Target"),
+        "stage heading should not render a Target tag:\n{nerd_screen}"
+    );
+    let nested_target_row = line_with(&nerd_lines, "nested.target");
+    assert!(
+        nested_target_row.contains("\u{f140} Target"),
+        "nested target should render Target icon and tag:\n{nerd_screen}"
+    );
+    let service_row = line_with(&nerd_lines, "docker");
+    assert!(
+        service_row.contains("\u{f013} Service"),
+        "service row should render Service icon and tag:\n{nerd_screen}"
+    );
+
+    let scope_and_slice = [
+        TreeRow {
+            depth: 0,
+            label: "multi-user.target".to_owned(),
+            description: UnitDescription::Missing,
+            kind: UnitKind::Target,
+            status: RowStatus::Waiting,
+            chain: Vec::new(),
+        },
+        TreeRow {
+            depth: 1,
+            label: "pms-scan".to_owned(),
+            description: UnitDescription::Missing,
+            kind: UnitKind::Scope,
+            status: RowStatus::Waiting,
+            chain: Vec::new(),
+        },
+        TreeRow {
+            depth: 1,
+            label: "ksud-post-fs-data".to_owned(),
+            description: UnitDescription::Missing,
+            kind: UnitKind::Slice,
+            status: RowStatus::Done,
+            chain: Vec::new(),
+        },
+    ];
+    let glyphs = Glyphs::fitting(|_| true);
+    let tree = UnitTree {
+        phase: Line::from("Stage 2"),
+        rows: &scope_and_slice,
+        hidden: 0,
+        now: Duration::ZERO,
+        hide_runs_shorter_than: Duration::from_secs(1),
+        compact_columns: false,
+        colors: &TreeColors::default(),
+        glyphs: &glyphs,
+    };
+    let area = Rect::new(0, 0, 110, 5);
+    let mut buf = Buffer::empty(area);
+    tree.render(area, &mut buf);
+    let lines = screen_lines(&buf);
+    let screen = lines.join("\n");
+    assert!(!lines[1].contains("Target"), "{screen}");
+    assert!(lines[2].contains("\u{f1b2} Scope"), "{screen}");
+    assert!(lines[3].contains("\u{f0e8} Slice"), "{screen}");
 }

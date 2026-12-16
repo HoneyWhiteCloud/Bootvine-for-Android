@@ -140,7 +140,10 @@ const SWAP_ICON: &str = "\u{f04e1} ";
 const PATH_ICON: &str = "\u{f15b} ";
 const TIMER_ICON: &str = "\u{f017} ";
 const SLICE_ICON: &str = "\u{f0e8} ";
-const ALL_ICONS: [&str; 16] = [
+const SERVICE_ICON: &str = "\u{f013} ";
+const TARGET_ICON: &str = "\u{f140} ";
+const SCOPE_ICON: &str = "\u{f1b2} ";
+const ALL_ICONS: [&str; 19] = [
     HOST_ICON,
     NIXOS_ICON,
     LINUX_ICON,
@@ -157,6 +160,9 @@ const ALL_ICONS: [&str; 16] = [
     PATH_ICON,
     TIMER_ICON,
     SLICE_ICON,
+    SERVICE_ICON,
+    TARGET_ICON,
+    SCOPE_ICON,
 ];
 
 fn first_character(symbol: &str) -> char {
@@ -224,7 +230,9 @@ impl NerdIcons {
     #[must_use]
     pub fn kind_icon(self, kind: UnitKind) -> &'static str {
         self.shown(match kind {
-            UnitKind::Service | UnitKind::Target | UnitKind::Other => "",
+            UnitKind::Other => "",
+            UnitKind::Service => SERVICE_ICON,
+            UnitKind::Target => TARGET_ICON,
             UnitKind::Socket => SOCKET_ICON,
             UnitKind::Mount => MOUNT_ICON,
             UnitKind::Automount => AUTOMOUNT_ICON,
@@ -232,7 +240,8 @@ impl NerdIcons {
             UnitKind::Swap => SWAP_ICON,
             UnitKind::Path => PATH_ICON,
             UnitKind::Timer => TIMER_ICON,
-            UnitKind::Slice | UnitKind::Scope => SLICE_ICON,
+            UnitKind::Slice => SLICE_ICON,
+            UnitKind::Scope => SCOPE_ICON,
         })
     }
 }
@@ -423,6 +432,11 @@ mod tests {
         assert_eq!(glyphs.spinner, NERD_FONT_SPINNER);
         assert_eq!(glyphs.icons, NerdIcons::Covered);
         assert_eq!(glyphs.icons.kind_icon(UnitKind::Socket), SOCKET_ICON);
+        assert_eq!(glyphs.icons.kind_icon(UnitKind::Service), SERVICE_ICON);
+        assert_eq!(glyphs.icons.kind_icon(UnitKind::Target), TARGET_ICON);
+        assert_eq!(glyphs.icons.kind_icon(UnitKind::Scope), SCOPE_ICON);
+        assert_eq!(glyphs.icons.kind_icon(UnitKind::Slice), SLICE_ICON);
+        assert_eq!(glyphs.icons.kind_icon(UnitKind::Other), "");
         assert_eq!(
             glyphs.icons.origin_icon(OriginRole::System, "Fedora 43"),
             LINUX_ICON
@@ -436,6 +450,9 @@ mod tests {
             assert_eq!(glyphs.separator, " │ ");
             assert_eq!(glyphs.spinner, PLAIN_SPINNER);
             assert_eq!(glyphs.icons.kind_icon(UnitKind::Mount), "");
+            assert_eq!(glyphs.icons.kind_icon(UnitKind::Service), "");
+            assert_eq!(glyphs.icons.kind_icon(UnitKind::Target), "");
+            assert_eq!(glyphs.icons.kind_icon(UnitKind::Scope), "");
         });
         assert_eq!(Glyphs::fitting(covered_by("")).separator, " | ");
     }

@@ -1287,10 +1287,11 @@ mod auto_column_layout {
         for expected in [
             "Kind",
             "Description",
-            "Scope",
-            "Slice",
-            "Socket",
-            "Mount",
+            "\u{f1b2} Scope",
+            "\u{f0e8} Slice",
+            "\u{f1e6} Socket",
+            "\u{f07b} Mount",
+            "\u{f013} Service",
             "Filesystem integrity check",
             "KernelSU stage hook runner",
             "Enabled Root module script",
@@ -1302,6 +1303,10 @@ mod auto_column_layout {
                 "missing {expected:?} in:\n{multi}"
             );
         }
+        assert!(
+            !multi.contains("Target"),
+            "stage headings must not render Target leaf tag:\n{multi}"
+        );
     }
 
     #[test]
@@ -1348,7 +1353,8 @@ mod auto_column_layout {
         for expected in [
             "Kind",
             "Description",
-            "Scope",
+            "\u{f1b2} Scope",
+            "\u{f013} Service",
             "SystemServer timed startup",
             "Android system service",
             "System & user package",
@@ -1358,6 +1364,10 @@ mod auto_column_layout {
                 "missing {expected:?} in:\n{stage2_multi}"
             );
         }
+        assert!(
+            !stage2_multi.contains("Target"),
+            "stage headings must not render Target leaf tag:\n{stage2_multi}"
+        );
 
         let mut basic_state = BootState::new(Phase::Initrd, &vocabulary);
         let mut basic_synth = AndroidBootSynthesizer::new();
@@ -1372,7 +1382,12 @@ mod auto_column_layout {
             assert!(!compact.contains("Kind") && !compact.contains("Description"));
         }
         let basic_multi = render_auto_layout_text(&basic_state, stage2_now, (92, 16));
-        for expected in ["Kind", "Description", "Android framework &"] {
+        for expected in [
+            "Kind",
+            "Description",
+            "\u{f013} Service",
+            "Android framework &",
+        ] {
             assert!(
                 basic_multi.contains(expected),
                 "missing {expected:?} in:\n{basic_multi}"

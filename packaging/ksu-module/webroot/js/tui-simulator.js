@@ -363,12 +363,23 @@
     };
   }
 
-  function formatUnitKindTag(kind, nerd) {
+  function isStageHeadingRole(role) {
+    return role === "reached_stage" || role === "current_stage" || role === "upcoming_stage";
+  }
+
+  function formatUnitKindTag(kind, nerd, role = "") {
+    if (isStageHeadingRole(role)) {
+      return "";
+    }
     switch (String(kind || "").toLowerCase()) {
+      case "service":
+        return `${nerd ? "\uf013 " : ""}Service`;
+      case "target":
+        return `${nerd ? "\uf140 " : ""}Target`;
       case "mount":
         return `${nerd ? "\uf07b " : ""}Mount`;
       case "scope":
-        return `${nerd ? "\uf0e8 " : ""}Scope`;
+        return `${nerd ? "\uf1b2 " : ""}Scope`;
       case "slice":
       case "module":
         return `${nerd ? "\uf0e8 " : ""}Slice`;
@@ -380,10 +391,10 @@
         return `${nerd ? "\uf0a0 " : ""}Device`;
       case "automount":
         return `${nerd ? "\uf07c " : ""}Automount`;
+      case "swap":
+        return `${nerd ? "\u{f04e1} " : ""}Swap`;
       case "path":
         return `${nerd ? "\uf15b " : ""}Path`;
-      case "service":
-      case "target":
       default:
         return "";
     }
@@ -1065,7 +1076,50 @@
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    if (code === 0xf0e8) {
+    if (code === 0xf013) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * s * 0.28, cy + Math.sin(ang) * s * 0.28);
+        ctx.lineTo(cx + Math.cos(ang) * s * 0.44, cy + Math.sin(ang) * s * 0.44);
+        ctx.stroke();
+      }
+    } else if (code === 0xf140) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1, s * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (code === 0xf1b2) {
+      const rx = s * 0.38;
+      const ry = s * 0.22;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - s * 0.44);
+      ctx.lineTo(cx + rx, cy - ry);
+      ctx.lineTo(cx + rx, cy + ry);
+      ctx.lineTo(cx, cy + s * 0.44);
+      ctx.lineTo(cx - rx, cy + ry);
+      ctx.lineTo(cx - rx, cy - ry);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - rx, cy - ry);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + rx, cy - ry);
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx, cy + s * 0.44);
+      ctx.stroke();
+    } else if (code === 0xf0e8) {
       const bw = s * 0.28;
       const bh = s * 0.22;
       const topY = cy - s * 0.31;
@@ -1151,30 +1205,34 @@
 
   function drawUnitKindCell(ctx, kindTag, x, cy, cellW, textSize, color) {
     if (!kindTag) return;
-    const code = kindTag.charCodeAt(0);
-    if (!nerdFontLoaded && code >= 0xe000 && code <= 0xf8ff && kindTag.charAt(1) === " ") {
+    const code = kindTag.codePointAt(0);
+    const firstLen = code > 0xffff ? 2 : 1;
+    if (
+      !nerdFontLoaded &&
+      ((code >= 0xe000 && code <= 0xf8ff) || code >= 0xf0000) &&
+      kindTag.charAt(firstLen) === " "
+    ) {
       drawFallbackNerdKindIcon(ctx, code, x, cy, cellW, textSize, color);
       ctx.fillStyle = color;
-      ctx.fillText(kindTag.slice(2), x + cellW * 2, cy);
+      ctx.fillText(kindTag.slice(firstLen + 1), x + cellW * 2, cy);
       return;
     }
     ctx.fillStyle = color;
     ctx.fillText(kindTag, x, cy);
   }
 
-  function renderUnitTree(ctx, layout, pal, scene, startRow, treeHeight) {
-    if (treeHeight < TEXT_ROW_HEIGHT) return;
-    const { originX, cols, cellW, textSize, compactCols } = layout;
-
+  function computeTreeColumnLayout(cols, compactCols, scene) {
     const kindColWidth = scene.nerd ? ANNOTATION_COLUMN_WIDTH + 2 : ANNOTATION_COLUMN_WIDTH;
     const flexTotal = Math.max(
-      12,
+      0,
       cols - kindColWidth - ANNOTATION_COLUMN_WIDTH - COLUMN_GAP_WIDTH * 3
     );
     const candLabelCols = Math.floor((flexTotal * 3) / 5);
     const candDescCols = flexTotal - candLabelCols;
-    const hasAnnotatedRows = scene.treeRows.some((r) =>
-      Boolean((r.desc && String(r.desc).trim()) || formatUnitKindTag(r.kind, scene.nerd))
+    const hasAnnotatedRows = (scene.treeRows || []).some((r) =>
+      Boolean(
+        (r.desc && String(r.desc).trim()) || formatUnitKindTag(r.kind, scene.nerd, r.role)
+      )
     );
     const showsAnnotations =
       !compactCols && hasAnnotatedRows && candDescCols >= ANNOTATION_COLUMN_WIDTH;
@@ -1184,7 +1242,22 @@
       : Math.max(16, cols - ANNOTATION_COLUMN_WIDTH - COLUMN_GAP_WIDTH);
     const kindCol = labelCols + COLUMN_GAP_WIDTH;
     const descCol = kindCol + kindColWidth + COLUMN_GAP_WIDTH;
-    const descCols = candDescCols;
+    return {
+      kindColWidth,
+      showsAnnotations,
+      labelCols,
+      kindCol,
+      descCol,
+      descCols: candDescCols,
+    };
+  }
+
+  function renderUnitTree(ctx, layout, pal, scene, startRow, treeHeight) {
+    if (treeHeight < TEXT_ROW_HEIGHT) return;
+    const { originX, cols, cellW, textSize, compactCols } = layout;
+
+    const { kindColWidth, showsAnnotations, labelCols, kindCol, descCol, descCols } =
+      computeTreeColumnLayout(cols, compactCols, scene);
 
     // Header row of UnitTree (Stage 2 header + column names)
     const hy = rowCenterY(layout, startRow);
@@ -1246,7 +1319,10 @@
       if (showsAnnotations) {
         ctx.font = `500 ${Math.round(textSize * 0.88)}px ${activeFontStack}`;
         ctx.fillStyle = pal.muted;
-        const kindTag = truncateChars(formatUnitKindTag(row.kind, scene.nerd), kindColWidth);
+        const kindTag = truncateChars(
+          formatUnitKindTag(row.kind, scene.nerd, row.role),
+          kindColWidth
+        );
         drawUnitKindCell(ctx, kindTag, originX + kindCol * cellW, ry, cellW, textSize, pal.muted);
         ctx.fillStyle = pal.muted;
         ctx.fillText(truncateChars(row.desc, descCols), originX + descCol * cellW, ry);
@@ -3377,6 +3453,9 @@
     computeEffectiveColumns,
     resolveSelectedResolution,
     computeSurfaceGridLayout,
+    resolveSceneGlyphs,
+    formatUnitKindTag,
+    computeTreeColumnLayout,
     syncStickyColumns: () => {},
     setMarginHighlight,
     playFadePreview,

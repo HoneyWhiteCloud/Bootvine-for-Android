@@ -583,3 +583,56 @@ test("tui-simulator.js tracks real native device resolution instead of legacy si
     "2560x1600"
   );
 });
+
+test("tui-simulator.js formatUnitKindTag and computeTreeColumnLayout match Rust leaf icons and stage heading rules", () => {
+  const ctx = createWebUiContext({ includeTuiSim: true });
+  const { formatUnitKindTag, computeTreeColumnLayout, resolveSceneGlyphs } = ctx.BootvineUI.sim;
+
+  assert.equal(formatUnitKindTag("service", true), "\uf013 Service");
+  assert.equal(formatUnitKindTag("service", false), "Service");
+  assert.equal(formatUnitKindTag("target", true), "\uf140 Target");
+  assert.equal(formatUnitKindTag("target", false), "Target");
+  assert.equal(formatUnitKindTag("target", true, "reached_stage"), "");
+  assert.equal(formatUnitKindTag("target", true, "current_stage"), "");
+  assert.equal(formatUnitKindTag("target", true, "upcoming_stage"), "");
+  assert.equal(formatUnitKindTag("scope", true), "\uf1b2 Scope");
+  assert.equal(formatUnitKindTag("scope", false), "Scope");
+  assert.equal(formatUnitKindTag("slice", true), "\uf0e8 Slice");
+  assert.equal(formatUnitKindTag("module", true), "\uf0e8 Slice");
+  assert.equal(formatUnitKindTag("socket", true), "\uf1e6 Socket");
+  assert.equal(formatUnitKindTag("mount", true), "\uf07b Mount");
+  assert.equal(formatUnitKindTag("automount", true), "\uf07c Automount");
+  assert.equal(formatUnitKindTag("device", true), "\uf0a0 Device");
+  assert.equal(formatUnitKindTag("timer", true), "\uf017 Timer");
+  assert.equal(formatUnitKindTag("path", true), "\uf15b Path");
+  assert.equal(formatUnitKindTag("other", true), "");
+
+  const kmsconGlyphs = resolveSceneGlyphs({ style: "kmscon", nerd_icons: "auto" });
+  const consoleGlyphs = resolveSceneGlyphs({ style: "console", nerd_icons: "auto" });
+  const noNerdGlyphs = resolveSceneGlyphs({ style: "kmscon", nerd_icons: "never" });
+
+  assert.equal(kmsconGlyphs.nerd, true);
+  assert.equal(consoleGlyphs.nerd, false);
+  assert.equal(noNerdGlyphs.nerd, false);
+
+  const leafRows = {
+    nerd: kmsconGlyphs.nerd,
+    treeRows: [{ role: "done_unit", kind: "service", desc: "Android daemon" }],
+  };
+  const kmsconCols = computeTreeColumnLayout(92, false, leafRows);
+  assert.equal(kmsconCols.kindColWidth, 11);
+  assert.equal(kmsconCols.showsAnnotations, true);
+
+  const consoleCols = computeTreeColumnLayout(92, false, {
+    ...leafRows,
+    nerd: consoleGlyphs.nerd,
+  });
+  assert.equal(consoleCols.kindColWidth, 9);
+  assert.equal(consoleCols.showsAnnotations, true);
+
+  const stageOnlyCols = computeTreeColumnLayout(92, false, {
+    nerd: true,
+    treeRows: [{ role: "current_stage", kind: "target", desc: "" }],
+  });
+  assert.equal(stageOnlyCols.showsAnnotations, false);
+});

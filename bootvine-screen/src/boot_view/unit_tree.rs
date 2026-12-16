@@ -102,6 +102,14 @@ fn row_role(row: &TreeRow) -> RowRole {
     }
 }
 
+fn row_kind_tag(row: &TreeRow) -> Option<&'static str> {
+    if row_role(row) == RowRole::StageHeading {
+        None
+    } else {
+        row.kind.tag()
+    }
+}
+
 fn spinner_at(now: Duration, frames: &[char]) -> char {
     if frames.is_empty() {
         return ' ';
@@ -347,7 +355,7 @@ impl UnitTree<'_> {
         }
         let has_annotated_rows = self.rows.iter().any(|row| {
             row.chain.is_empty()
-                && (row.description != UnitDescription::Missing || row.kind.tag().is_some())
+                && (row.description != UnitDescription::Missing || row_kind_tag(row).is_some())
         });
         if !has_annotated_rows {
             return label_only_columns(width, timeout);
@@ -403,7 +411,7 @@ impl UnitTree<'_> {
                     Span::styled(self.chained_label(row, room), style),
                 ]),
                 Line::from(annotation(
-                    &row.kind.tag().map_or_else(String::new, |tag| {
+                    &row_kind_tag(row).map_or_else(String::new, |tag| {
                         format!("{}{tag}", self.glyphs.icons.kind_icon(row.kind))
                     }),
                     self.kind_column_width(),

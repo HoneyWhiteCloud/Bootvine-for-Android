@@ -138,7 +138,9 @@ impl UnitKind {
     #[must_use]
     pub fn tag(self) -> Option<&'static str> {
         match self {
-            Self::Service | Self::Target | Self::Other => None,
+            Self::Other => None,
+            Self::Service => Some("Service"),
+            Self::Target => Some("Target"),
             Self::Socket => Some("Socket"),
             Self::Mount => Some("Mount"),
             Self::Automount => Some("Automount"),
@@ -197,7 +199,10 @@ mod tests {
             "Samsung SSD"
         );
         assert_eq!(UnitKind::Socket.tag(), Some("Socket"));
-        assert_eq!(UnitKind::Target.tag(), None);
+        assert_eq!(UnitKind::Service.tag(), Some("Service"));
+        assert_eq!(UnitKind::Target.tag(), Some("Target"));
+        assert_eq!(UnitKind::Scope.tag(), Some("Scope"));
+        assert_eq!(UnitKind::Other.tag(), None);
     }
 
     #[test]
