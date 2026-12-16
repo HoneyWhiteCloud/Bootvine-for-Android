@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v0.3.2-alpha.3
+
+### 显示方向锁定修复与响应加速 / Display Orientation Stabilization & Fast Rotation Watch
+- **修复平板/手机锁定显示方向时系统切屏导致的 180° 翻转与漏检**：在 `SurfaceHost` 中新增 `LockedOrientationState` 与 `resolvePresentationTurns()`，在 `portrait` / `landscape` 锁定模式下锚定不变的物理面板目标朝向，并结合 SurfaceFlinger 实测 `BootProjection`、`installOrientation` 与 `DisplayManager.rotation` 计算完整四象限补偿 `(targetPhysicalRotation - sfRot) & 3`（解决小米平板 8 等 `install=3` 设备在 `orient=portrait` 下 `dmRot 0 -> 1` 倒转 180° 以及 `0 <-> 2` / `1 <-> 3` 漏检问题）。
+- **低延迟独立显示旋转监听与全锁同步**：将主循环轮询间隔降至 `100ms`，新增 `40ms` 独立守护线程 `bootvine-display-watch` 监听 `IDisplayManager` 方向变化并在 `overlay.lock` 下即时重建 BLAST 缓冲与重绘当前缓存帧（同步覆盖 `auto` 模式收尾交接阶段），将系统切屏时的瞬态错位窗口由 300–650ms 压缩至 ≤ 40ms；补充 `BootProjectionTest` 全四象限平板/手机与未知 `install` 校准回归用例。
+- **文档与海报视觉刷新**：更新三语 README 的 Tokyo Night SVG 海报与 v0.3.2 WebUI 截图展示。
+- **Locked Orientation 4-Quadrant Stabilization & <=40ms Rotation Watch (EN)**: Added `LockedOrientationState` and `resolvePresentationTurns()` in `SurfaceHost` to anchor an invariant physical target orientation for `portrait`/`landscape` modes using live `BootProjection`, `installOrientation`, and `DisplayManager.rotation`, fixing 180-degree flips on `install=3` tablets (e.g. Xiaomi Pad 8 `dmRot 0 -> 1` in `portrait`) and missed `0 <-> 2`/`1 <-> 3` rotations. Lowered main-loop display polling to `100ms` and added a `40ms` `bootvine-display-watch` thread under `overlay.lock` to immediately resize BLAST buffers and re-blit cached frames across both locked rotations and `auto` finishing handoffs (reducing transient lag from 300–650ms to <=40ms). Expanded `BootProjectionTest` across all 4 quadrants and unknown-install calibration, and refreshed trilingual README Tokyo Night SVG poster & v0.3.2 WebUI showcase assets.
+
+---
+
 ## v0.3.2-alpha.2
 
 ### 架构升级、性能优化与兼容性加固 / Architecture Modernization, Perf & Compatibility Hardening
