@@ -84,6 +84,28 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace
 
+      - name: Set up Node.js 22 for WebUI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "webui/package-lock.json"
+
+      - name: Install WebUI dependencies & typecheck
+        run: |
+          npm --prefix webui ci
+          npm --prefix webui run typecheck
+
+      - name: Build production WebUI & verify demo tree-shaking
+        env:
+          STRIP_WEBUI_DEMO: "1"
+        run: |
+          npm --prefix webui run build
+          if grep -rnEq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner|toast_demo_preview|@DEMO_START|@DEMO_END' webui/dist; then
+            echo "::error::webui/dist contains unstripped browser demo code when STRIP_WEBUI_DEMO=1!"
+            exit 1
+          fi
+
       - name: Run WebUI contract tests (Node.js)
         run: node --test scripts/test-webui-contracts.mjs
 
@@ -153,6 +175,18 @@ jobs:
       - name: Run SurfaceHost Host JVM unit tests
         run: bash ./scripts/test-surface-host-jvm.sh
 
+      - name: Set up Node.js 22 for WebUI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "webui/package-lock.json"
+
+      - name: Install WebUI dependencies & typecheck
+        run: |
+          npm --prefix webui ci
+          npm --prefix webui run typecheck
+
       - name: Build multi-ABI binaries & flashable KSU/Magisk module ZIPs
         env:
           BOOTVINE_BUILD_CHANNEL: ci
@@ -196,7 +230,7 @@ jobs:
             zip_file="dist/bootvine-android-${VERSION}-${suffix}.zip"
             [ -s "$zip_file" ] || { echo "::error::Missing package: $zip_file"; exit 1; }
             unzip -t "$zip_file" >/dev/null
-            for entry in module.prop config.toml customize.sh post-fs-data.sh action.sh bin/bootvine-surface.jar fonts/bootvine-mono.ttf webroot/index.html webroot/js/build-info.js webroot/js/build-verify.js; do
+            for entry in module.prop config.toml customize.sh post-fs-data.sh action.sh bin/bootvine-surface.jar fonts/bootvine-mono.ttf webroot/index.html webroot/app.js webroot/js/build-info.js; do
               unzip -l "$zip_file" "$entry" >/dev/null || { echo "::error::$zip_file missing $entry"; exit 1; }
             done
             if unzip -p "$zip_file" 'webroot/*' 2>/dev/null | grep -Eq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner'; then

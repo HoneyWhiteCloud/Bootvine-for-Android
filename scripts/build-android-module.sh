@@ -152,7 +152,6 @@ cp packaging/ksu-module/config.toml "$STAGE_BASE/config.toml"
 cp packaging/ksu-module/customize.sh "$STAGE_BASE/customize.sh"
 cp packaging/ksu-module/post-fs-data.sh "$STAGE_BASE/post-fs-data.sh"
 cp packaging/ksu-module/action.sh "$STAGE_BASE/action.sh"
-cp -a packaging/ksu-module/webroot/. "$STAGE_BASE/webroot/"
 cp packaging/ksu-module/META-INF/com/google/android/update-binary "$STAGE_BASE/META-INF/com/google/android/update-binary"
 cp packaging/ksu-module/META-INF/com/google/android/updater-script "$STAGE_BASE/META-INF/com/google/android/updater-script"
 : > "$STAGE_BASE/skip_mount"
@@ -167,11 +166,24 @@ for f in \
   "$STAGE_BASE/META-INF/com/google/android/updater-script"; do
   sed -i 's/\r$//' "$f"
 done
+
+STRIP_DEMO_FLAG="0"
+if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBUI_DEMO:-0}" == "1" ]]; then
+  STRIP_DEMO_FLAG="1"
+fi
+if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
+  echo "==> Installing WebUI dependencies..."
+  npm --prefix "$REPO_ROOT/webui" ci
+fi
+echo "==> Building WebUI bundle into staged webroot (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
+STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" npm --prefix "$REPO_ROOT/webui" run build -- --outDir "$STAGE_BASE/webroot" --emptyOutDir
 find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +
 
-if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBUI_DEMO:-0}" == "1" ]]; then
-  echo "==> Stripping browser demo code from staged WebUI (CI / production package)..."
-  python3 "$SCRIPT_DIR/strip-webui-demo.py" "$STAGE_BASE/webroot"
+if [ "$STRIP_DEMO_FLAG" = "1" ]; then
+  if grep -rnEq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner|toast_demo_preview|@DEMO_START|@DEMO_END' "$STAGE_BASE/webroot"; then
+    echo "error: staged webroot still contains browser demo tokens after STRIP_WEBUI_DEMO=1 build!" >&2
+    exit 1
+  fi
 fi
 
 if [ ! -s "packaging/ksu-module/fonts/bootvine-mono.ttf" ]; then

@@ -3,20 +3,65 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { generateKeyPairSync, sign as cryptoSign, webcrypto } from "node:crypto";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
-const WEBROOT_DIR = path.join(REPO_ROOT, "packaging", "ksu-module", "webroot");
+const WEBUI_DIR = path.join(REPO_ROOT, "webui");
+const LEGACY_WEBROOT_DIR = path.join(REPO_ROOT, "packaging", "ksu-module", "webroot");
 
-const BRIDGE_SRC = fs.readFileSync(path.join(WEBROOT_DIR, "js", "bridge.js"), "utf8");
-const BUILD_VERIFY_SRC = fs.readFileSync(path.join(WEBROOT_DIR, "js", "build-verify.js"), "utf8");
-const TUI_SIMULATOR_SRC = fs.readFileSync(path.join(WEBROOT_DIR, "js", "tui-simulator.js"), "utf8");
+const webuiRequire = createRequire(path.join(WEBUI_DIR, "package.json"));
+let esbuild;
+try {
+  esbuild = webuiRequire("esbuild");
+} catch {
+  const viteEntry = webuiRequire.resolve("vite");
+  const viteRequire = createRequire(viteEntry);
+  esbuild = viteRequire("esbuild");
+}
+
+function buildTestBundle(includeTuiSim) {
+  const entryLines = [
+    'import { mountCompatBridge } from "./legacy/mount-compat";',
+    'import { validateManifestShape } from "./core/build-verify";',
+    'import { generateMd3SchemeFromSeed, generateMonetTuiPalette } from "./core/theme";',
+    'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
+    'import { DEFAULT_CONFIG } from "./core/constants";',
+    includeTuiSim ? 'import { registerTuiSimulator } from "./legacy/tui-simulator.js";' : "",
+    "mountCompatBridge();",
+    includeTuiSim ? "registerTuiSimulator();" : "",
+    "globalThis.__testExports = { validateManifestShape, generateMd3SchemeFromSeed, generateMonetTuiPalette, BOOTVINE_I18N, langSignal, t, DEFAULT_CONFIG };",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = esbuild.buildSync({
+    stdin: {
+      contents: entryLines,
+      resolveDir: path.join(WEBUI_DIR, "src"),
+      loader: "ts",
+    },
+    absWorkingDir: WEBUI_DIR,
+    bundle: true,
+    write: false,
+    format: "iife",
+    target: "es2020",
+    platform: "browser",
+    define: {
+      __ENABLE_BROWSER_DEMO__: "true",
+      __BOOTVINE_MODULE_VERSION__: JSON.stringify("v0.3.1"),
+    },
+  });
+  return res.outputFiles[0].text;
+}
+
+const BUNDLE_CORE = buildTestBundle(false);
+const BUNDLE_CORE_WITH_SIM = buildTestBundle(true);
 
 function createWebUiContext({
   cryptoImpl = webcrypto,
-  buildVerifyOverride = BUILD_VERIFY_SRC,
   includeTuiSim = false,
   initialLocalStorage = null,
   documentImpl = null,
@@ -36,6 +81,9 @@ function createWebUiContext({
     Object,
     Map,
     Set,
+    WeakMap,
+    WeakSet,
+    Symbol,
     RegExp,
     JSON,
     Promise,
@@ -44,25 +92,27 @@ function createWebUiContext({
     Uint8Array,
     Uint32Array,
     DataView,
+    ArrayBuffer,
     TextEncoder,
     TextDecoder,
+    URLSearchParams,
     btoa: (str) => Buffer.from(str, "binary").toString("base64"),
     atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
     parseInt,
     setTimeout,
     clearTimeout,
+    queueMicrotask,
+    performance: { now: () => Date.now() },
     navigator: { languages: ["en-US"], language: "en-US" },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
     },
     document: documentImpl || {
       getElementById: () => null,
       documentElement: null,
-    },
-    BOOTVINE_I18N: {
-      "zh-CN": {},
-      "en": {},
+      querySelectorAll: () => [],
     },
   };
   if (typeof matchMediaImpl === "function") {
@@ -80,15 +130,18 @@ function createWebUiContext({
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(BRIDGE_SRC, sandbox, { filename: "bridge.js" });
-  vm.runInContext(buildVerifyOverride, sandbox, { filename: "build-verify.js" });
-  if (includeTuiSim) {
-    vm.runInContext(TUI_SIMULATOR_SRC, sandbox, { filename: "tui-simulator.js" });
-  }
+  vm.runInContext(includeTuiSim ? BUNDLE_CORE_WITH_SIM : BUNDLE_CORE, sandbox, {
+    filename: includeTuiSim ? "webui-core-sim.iife.js" : "webui-core.iife.js",
+  });
   return sandbox;
 }
 
-function makeSampleManifest({ channel = "release", version = "v0.3.1", versionCode = 310, commit = "abc1234" } = {}) {
+function makeSampleManifest({
+  channel = "release",
+  version = "v0.3.1",
+  versionCode = 310,
+  commit = "abc1234",
+} = {}) {
   const digestA = "a".repeat(64);
   const digestB = "b".repeat(64);
   return {
@@ -105,12 +158,7 @@ function makeSampleManifest({ channel = "release", version = "v0.3.1", versionCo
       "module.prop": digestB,
       "post-fs-data.sh": digestB,
       "webroot/app.js": digestB,
-      "webroot/i18n.js": digestB,
       "webroot/index.html": digestB,
-      "webroot/js/bridge.js": digestB,
-      "webroot/js/build-verify.js": digestB,
-      "webroot/js/navigation.js": digestB,
-      "webroot/styles.css": digestB,
     },
     signature: "0".repeat(512),
   };
@@ -131,7 +179,7 @@ function buildCanonicalMessage(info) {
   return Buffer.from(lines.join("\n"), "utf8");
 }
 
-test("bridge.js extractColorsTomlSections preserves [colors] tables while ignoring multiline strings", () => {
+test("bridge.ts extractColorsTomlSections preserves [colors] tables while ignoring multiline strings", () => {
   const ctx = createWebUiContext();
   const { extractColorsTomlSections } = ctx.BootvineUI.bridge;
 
@@ -171,13 +219,15 @@ test("bridge.js extractColorsTomlSections preserves [colors] tables while ignori
     ].join("\n")
   );
 
-  assert.equal(extractColorsTomlSections("[timing]\nkeep-final-frame-for = \"2s\"\n"), "");
+  assert.equal(extractColorsTomlSections('[timing]\nkeep-final-frame-for = "2s"\n'), "");
 
-  const quotedColors = extractColorsTomlSections('["colors".custom]\naccent = "#fff"\n[display]\nfps = 60\n');
+  const quotedColors = extractColorsTomlSections(
+    '["colors".custom]\naccent = "#fff"\n[display]\nfps = 60\n'
+  );
   assert.equal(quotedColors, '["colors".custom]\naccent = "#fff"');
 });
 
-test("bridge.js serializeConfigToToml round-trips defaults, clamps bounds, escapes strings, and retains [colors]", () => {
+test("bridge.ts serializeConfigToToml round-trips defaults, clamps bounds, escapes strings, and retains [colors]", () => {
   const ctx = createWebUiContext();
   const { DEFAULT_CONFIG } = ctx.BootvineUI.constants;
   const { extractColorsTomlSections, serializeConfigToToml } = ctx.BootvineUI.bridge;
@@ -218,7 +268,7 @@ test("bridge.js serializeConfigToToml round-trips defaults, clamps bounds, escap
   assert.equal(extractColorsTomlSections(toml), customColors);
 });
 
-test("build-verify.js rejects unsigned/forged manifests and classifies build statuses accurately", async () => {
+test("build-verify.ts rejects unsigned/forged manifests and classifies build statuses accurately", async () => {
   const ctx = createWebUiContext();
   const {
     verifyManifestSignature,
@@ -246,7 +296,13 @@ test("build-verify.js rejects unsigned/forged manifests and classifies build sta
     { visible: false, kind: "release", meta: "v1.0.0 · abc" }
   );
   assert.deepEqual(
-    { ...classifyBuildStatus({ channel: "prerelease", version: "v1.0.0-rc.1", commit: "abc" }, true, true) },
+    {
+      ...classifyBuildStatus(
+        { channel: "prerelease", version: "v1.0.0-rc.1", commit: "abc" },
+        true,
+        true
+      ),
+    },
     { visible: true, kind: "prerelease", meta: "v1.0.0-rc.1 · abc" }
   );
   assert.deepEqual(
@@ -268,7 +324,29 @@ test("build-verify.js rejects unsigned/forged manifests and classifies build sta
   );
 });
 
-test("build-verify.js WebCrypto fast path and BigInt fallback both verify valid RSA-2048 signatures and reject tampering", async () => {
+test("build-verify.ts validateManifestShape checks 6 core required files and >= 6 file count", () => {
+  const ctx = createWebUiContext();
+  const { validateManifestShape } = ctx.__testExports;
+
+  const minimalSix = makeSampleManifest();
+  delete minimalSix.files["webroot/app.js"];
+  assert.equal(Object.keys(minimalSix.files).length, 6);
+  assert.equal(validateManifestShape(minimalSix), true);
+
+  const tooFew = makeSampleManifest();
+  delete tooFew.files["webroot/app.js"];
+  delete tooFew.files["action.sh"];
+  assert.equal(Object.keys(tooFew.files).length, 5);
+  assert.equal(validateManifestShape(tooFew), false);
+
+  const missingIndexHtml = makeSampleManifest();
+  delete missingIndexHtml.files["webroot/index.html"];
+  missingIndexHtml.files["webroot/assets/style.css"] = "b".repeat(64);
+  assert.equal(Object.keys(missingIndexHtml.files).length, 7);
+  assert.equal(validateManifestShape(missingIndexHtml), false);
+});
+
+test("build-verify.ts WebCrypto fast path and BigInt fallback both verify valid RSA-2048 signatures and reject tampering", async () => {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
     publicExponent: 0x10001,
@@ -276,12 +354,6 @@ test("build-verify.js WebCrypto fast path and BigInt fallback both verify valid 
   const pubJwk = publicKey.export({ format: "jwk" });
   const testModulusHex = Buffer.from(pubJwk.n, "base64url").toString("hex");
   assert.equal(testModulusHex.length, 512);
-
-  const patchedBuildVerify = BUILD_VERIFY_SRC.replace(
-    /const OFFICIAL_PUBLIC_MODULUS_HEX =\s*[\s\S]*?;/,
-    `const OFFICIAL_PUBLIC_MODULUS_HEX = "${testModulusHex}";`
-  );
-  assert.ok(patchedBuildVerify.includes(testModulusHex), "modulus patched in test VM");
 
   const validManifest = makeSampleManifest();
   const sigBuf = cryptoSign("sha256", buildCanonicalMessage(validManifest), privateKey);
@@ -296,24 +368,57 @@ test("build-verify.js WebCrypto fast path and BigInt fallback both verify valid 
   };
 
   // 1. Sync BigInt path & WebCrypto path
-  const webCryptoCtx = createWebUiContext({
-    cryptoImpl: webcrypto,
-    buildVerifyOverride: patchedBuildVerify,
-  });
-  assert.equal(webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(validManifest), true);
-  assert.equal(webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedManifest), false);
-  assert.equal(webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedSig), false);
-  assert.equal(await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(validManifest), true);
-  assert.equal(await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(tamperedManifest), false);
-  assert.equal(await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(tamperedSig), false);
+  const webCryptoCtx = createWebUiContext({ cryptoImpl: webcrypto });
+  assert.equal(
+    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(validManifest, testModulusHex),
+    true
+  );
+  assert.equal(
+    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedManifest, testModulusHex),
+    false
+  );
+  assert.equal(
+    webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignature(tamperedSig, testModulusHex),
+    false
+  );
+  assert.equal(
+    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      validManifest,
+      testModulusHex
+    ),
+    true
+  );
+  assert.equal(
+    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      tamperedManifest,
+      testModulusHex
+    ),
+    false
+  );
+  assert.equal(
+    await webCryptoCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      tamperedSig,
+      testModulusHex
+    ),
+    false
+  );
 
   // 2. Fallback when crypto.subtle is unavailable (non-secure context / legacy WebView)
-  const noSubtleCtx = createWebUiContext({
-    cryptoImpl: {},
-    buildVerifyOverride: patchedBuildVerify,
-  });
-  assert.equal(await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(validManifest), true);
-  assert.equal(await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(tamperedManifest), false);
+  const noSubtleCtx = createWebUiContext({ cryptoImpl: {} });
+  assert.equal(
+    await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      validManifest,
+      testModulusHex
+    ),
+    true
+  );
+  assert.equal(
+    await noSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      tamperedManifest,
+      testModulusHex
+    ),
+    false
+  );
 
   // 3. Fallback when crypto.subtle.verify throws
   const throwingSubtleCtx = createWebUiContext({
@@ -325,13 +430,24 @@ test("build-verify.js WebCrypto fast path and BigInt fallback both verify valid 
         },
       },
     },
-    buildVerifyOverride: patchedBuildVerify,
   });
-  assert.equal(await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(validManifest), true);
-  assert.equal(await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(tamperedSig), false);
+  assert.equal(
+    await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      validManifest,
+      testModulusHex
+    ),
+    true
+  );
+  assert.equal(
+    await throwingSubtleCtx.BootvineUI.buildVerify.verifyManifestSignatureAsync(
+      tamperedSig,
+      testModulusHex
+    ),
+    false
+  );
 });
 
-test("build-verify.js compensates scrolled .tab-view panels when banner collapses or expands", () => {
+test("build-verify.ts compensates scrolled .tab-view panels when banner collapses or expands", () => {
   const ops = [];
   const cssVars = new Map();
   const rafQueue = new Map();
@@ -387,7 +503,9 @@ test("build-verify.js compensates scrolled .tab-view panels when banner collapse
   const bannerListeners = new Map();
   const banner = {
     id: "buildNoticeBanner",
+    dataset: {},
     classList: makeClassList("buildNoticeBanner"),
+    removeAttribute() {},
     addEventListener(type, fn) {
       if (!bannerListeners.has(type)) bannerListeners.set(type, new Set());
       bannerListeners.get(type).add(fn);
@@ -511,6 +629,145 @@ test("build-verify.js compensates scrolled .tab-view panels when banner collapse
     cb(16);
   }
   assert.equal(panelReport.classList.contains("no-banner-offset-transition"), false);
+});
+
+test("i18n.ts provides reactive langSignal, t() interpolation, and full parity with legacy i18n.js", () => {
+  const legacySrc = fs.readFileSync(path.join(LEGACY_WEBROOT_DIR, "i18n.js"), "utf8");
+  const legacySandbox = { window: {} };
+  vm.createContext(legacySandbox);
+  vm.runInContext(legacySrc, legacySandbox);
+  const legacyDict = legacySandbox.window.BOOTVINE_I18N;
+
+  const ctx = createWebUiContext();
+  const { BOOTVINE_I18N, langSignal, t } = ctx.__testExports;
+  const { updateUiPrefs, setCompatReport } = ctx.BootvineUI.stores.app;
+
+  for (const locale of ["zh-CN", "zh-TW", "en"]) {
+    const legacyKeys = Object.keys(legacyDict[locale]).sort();
+    const tsKeys = Object.keys(BOOTVINE_I18N[locale]).sort();
+    assert.deepEqual(tsKeys, legacyKeys, `i18n key parity mismatch for ${locale}`);
+    for (const k of legacyKeys) {
+      assert.equal(BOOTVINE_I18N[locale][k], legacyDict[locale][k]);
+    }
+  }
+
+  assert.equal(langSignal.value, "en");
+  assert.equal(t("ready_ratio", { ok: 3, total: 5 }), "3/5 ready");
+
+  setCompatReport({ hardware_tier: "full", effective_tier: "full", meta: { detected_lang: "zh-Hant-TW" }, checks: [] });
+  assert.equal(langSignal.value, "zh-TW");
+  assert.equal(t("ready_ratio", { ok: 3, total: 5 }), "3/5 就緒");
+
+  updateUiPrefs({ lang: "zh-CN" });
+  assert.equal(langSignal.value, "zh-CN");
+  assert.equal(t("ready_ratio", { ok: 3, total: 5 }), "3/5 就绪");
+});
+
+test("configStore.ts tracks Signals draft/saved state, dirty/TOML computeds, undo stack, resetSection, and [colors]", () => {
+  const ctx = createWebUiContext();
+  const configStore = ctx.BootvineUI.stores.config;
+  const {
+    draftConfigSignal,
+    preservedColorsTomlSignal,
+    isDirtyComputed,
+    changedFieldCountComputed,
+    tomlPreviewComputed,
+    hasPreservedColorsComputed,
+    updateConfigField,
+    undoConfig,
+    resetSection,
+    commitSavedBaseline,
+  } = configStore;
+
+  assert.equal(isDirtyComputed.value, false);
+  assert.equal(changedFieldCountComputed.value, 0);
+  assert.equal(hasPreservedColorsComputed.value, false);
+
+  preservedColorsTomlSignal.value = '[colors]\nbg = "#111111"';
+  assert.equal(hasPreservedColorsComputed.value, true);
+  assert.match(tomlPreviewComputed.value, /\[colors\]\nbg = "#111111"/);
+
+  updateConfigField("columns", 80, "cols");
+  assert.equal(draftConfigSignal.value.columns, 80);
+  assert.equal(isDirtyComputed.value, true);
+  assert.equal(changedFieldCountComputed.value, 1);
+  assert.match(tomlPreviewComputed.value, /columns = 80\b/);
+
+  updateConfigField("fps", 90, "fps");
+  assert.equal(changedFieldCountComputed.value, 2);
+
+  assert.equal(undoConfig(), true);
+  assert.equal(draftConfigSignal.value.fps, 60);
+  assert.equal(draftConfigSignal.value.columns, 80);
+  assert.equal(isDirtyComputed.value, true);
+
+  resetSection(["columns"], "reset:display");
+  assert.equal(draftConfigSignal.value.columns, 68);
+  assert.equal(isDirtyComputed.value, false);
+
+  updateConfigField("theme", "nord", "theme");
+  assert.equal(isDirtyComputed.value, true);
+  commitSavedBaseline();
+  assert.equal(isDirtyComputed.value, false);
+  assert.match(tomlPreviewComputed.value, /theme = "nord"/);
+  assert.match(tomlPreviewComputed.value, /\[colors\]\nbg = "#111111"/);
+});
+
+test("appStore.ts manages activeTab, uiPrefs localStorage persistence, overlayStack, and toastSignal", () => {
+  const ctx = createWebUiContext();
+  const appStore = ctx.BootvineUI.stores.app;
+  const { PREFS_KEY } = ctx.BootvineUI.constants;
+  const {
+    activeTabSignal,
+    uiPrefsSignal,
+    overlayStackSignal,
+    toastSignal,
+    setActiveTab,
+    updateUiPrefs,
+    pushOverlay,
+    popOverlay,
+    closeTopOverlay,
+    hasOpenOverlay,
+    showToast,
+  } = appStore;
+
+  assert.equal(activeTabSignal.value, "panel-report");
+  setActiveTab("panel-display");
+  assert.equal(activeTabSignal.value, "panel-display");
+
+  updateUiPrefs({ colorMode: "dark", simScaleMode: "fill" });
+  assert.equal(uiPrefsSignal.value.colorMode, "dark");
+  const stored = JSON.parse(ctx.localStorage.getItem(PREFS_KEY));
+  assert.equal(stored.colorMode, "dark");
+  assert.equal(stored.simScaleMode, "fill");
+
+  pushOverlay("modalA", () => {});
+  pushOverlay("modalB", () => {});
+  assert.equal(hasOpenOverlay(), true);
+  assert.equal(overlayStackSignal.value.length, 2);
+  assert.equal(closeTopOverlay()?.id, "modalB");
+  assert.equal(popOverlay("modalA")?.id, "modalA");
+  assert.equal(hasOpenOverlay(), false);
+
+  showToast("hello bootvine");
+  assert.equal(toastSignal.value.visible, true);
+  assert.equal(toastSignal.value.message, "hello bootvine");
+});
+
+test("theme.ts generates MD3 dark/light schemes and Monet TUI palettes cleanly", () => {
+  const ctx = createWebUiContext();
+  const { generateMd3SchemeFromSeed, generateMonetTuiPalette } = ctx.__testExports;
+
+  const darkScheme = generateMd3SchemeFromSeed("#4f63ac", true);
+  const lightScheme = generateMd3SchemeFromSeed("#4f63ac", false);
+  assert.match(darkScheme["--md-sys-color-primary"], /^hsl\(/);
+  assert.match(lightScheme["--md-sys-color-primary"], /^hsl\(/);
+  assert.notEqual(darkScheme["--md-sys-color-surface"], lightScheme["--md-sys-color-surface"]);
+
+  const monetPal = generateMonetTuiPalette("#7aa2f7");
+  assert.equal(monetPal.seedHex, "#7aa2f7");
+  assert.equal(monetPal.bg, "#000000");
+  assert.match(monetPal.primary, /^#[0-9a-f]{6}$/);
 });
 
 test("tui-simulator.js tracks real native device resolution instead of legacy simDemoRes and matches auto multi-col threshold", () => {

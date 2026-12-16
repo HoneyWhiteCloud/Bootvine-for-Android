@@ -5,6 +5,8 @@
 /dist/
 /build/
 /out/
+/webui/node_modules/
+/webui/dist/
 *.class
 *.dex
 *.jar

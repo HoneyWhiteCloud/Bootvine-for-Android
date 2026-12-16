@@ -36,12 +36,7 @@ const REQUIRED_MANIFEST_FILES: &[&str] = &[
     "module.prop",
     "post-fs-data.sh",
     "webroot/app.js",
-    "webroot/i18n.js",
     "webroot/index.html",
-    "webroot/js/bridge.js",
-    "webroot/js/build-verify.js",
-    "webroot/js/navigation.js",
-    "webroot/styles.css",
 ];
 
 const SHA256_K: [u32; 64] = [
@@ -1115,5 +1110,36 @@ mod tests {
         let mut expected = [0_u64; RSA_LIMBS];
         expected[0] = (13 * 19) % 97;
         assert_eq!(mul_mod_2048(&x, &y, &small_odd_mod), expected);
+    }
+
+    #[test]
+    fn manifest_shape_requires_vite_webroot_core_files() {
+        let digest = "a".repeat(64);
+        let sig = "0".repeat(512);
+        let mut files = BTreeMap::new();
+        for req in REQUIRED_MANIFEST_FILES {
+            files.insert((*req).to_owned(), digest.clone());
+        }
+        files.insert("webroot/assets/style.css".to_owned(), digest.clone());
+
+        let valid = ParsedBuildInfo {
+            schema: 1,
+            channel: "release".to_owned(),
+            version: "v0.3.1".to_owned(),
+            version_code: 310,
+            commit: "abc1234".to_owned(),
+            bins: vec![digest],
+            files,
+            signature: sig,
+        };
+        assert!(validate_manifest_shape(&valid));
+
+        let mut missing_app = valid.clone();
+        missing_app.files.remove("webroot/app.js");
+        assert!(!validate_manifest_shape(&missing_app));
+
+        let mut missing_html = valid;
+        missing_html.files.remove("webroot/index.html");
+        assert!(!validate_manifest_shape(&missing_html));
     }
 }

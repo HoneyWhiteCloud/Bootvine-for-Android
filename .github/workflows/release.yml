@@ -127,21 +127,25 @@ jobs:
               prop_text = re.sub(r"(?m)^versionCode=.*$", f"versionCode={version_code}", prop_text)
               prop_path.write_text(prop_text, encoding="utf-8", newline="\n")
 
-              # 2. Sync packaging/ksu-module/webroot/index.html version badge
+              # 2. Sync WebUI index.html version badge
               #    (bootvine-android reads module_version dynamically from module.prop at
               #    runtime so WebUI-only tag bumps keep deterministic ELF SHA-256 hashes
               #    for zero-reboot hot upgrades.)
-              html_path = pathlib.Path("packaging/ksu-module/webroot/index.html")
-              html_text = html_path.read_text(encoding="utf-8")
-              html_text, html_count = re.subn(
-                  r'(<span[^>]*\bid="moduleVersionPill"[^>]*>)[^<]*(</span>)',
-                  rf"\g<1>{module_version}\g<2>",
-                  html_text,
-                  count=1,
-              )
-              if html_count != 1:
-                  raise SystemExit("Failed to update moduleVersionPill in packaging/ksu-module/webroot/index.html")
-              html_path.write_text(html_text, encoding="utf-8", newline="\n")
+              html_targets = [pathlib.Path("webui/index.html")]
+              legacy_html = pathlib.Path("packaging/ksu-module/webroot/index.html")
+              if legacy_html.is_file():
+                  html_targets.append(legacy_html)
+              for html_path in html_targets:
+                  html_text = html_path.read_text(encoding="utf-8")
+                  html_text, html_count = re.subn(
+                      r'(<span[^>]*\bid="moduleVersionPill"[^>]*>)[^<]*(</span>)',
+                      rf"\g<1>{module_version}\g<2>",
+                      html_text,
+                      count=1,
+                  )
+                  if html_count != 1:
+                      raise SystemExit(f"Failed to update moduleVersionPill in {html_path}")
+                  html_path.write_text(html_text, encoding="utf-8", newline="\n")
           else:
               # Tagless dry-run precheck: read current version & versionCode from module.prop
               vm = re.search(r"(?m)^version=(.+)$", prop_text)
@@ -217,6 +221,18 @@ jobs:
 
       - name: Prepare Nerd Font & compile SurfaceHost DEX jar
         run: bash ./scripts/prepare-ci-assets.sh
+
+      - name: Set up Node.js 22 for WebUI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "webui/package-lock.json"
+
+      - name: Install WebUI dependencies & typecheck
+        run: |
+          npm --prefix webui ci
+          npm --prefix webui run typecheck
 
       - name: Build multi-ABI universal module ZIP
         env:
