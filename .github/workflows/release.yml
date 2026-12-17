@@ -122,11 +122,11 @@ jobs:
 
               module_version = raw_tag
               if pre is None:
-                  release_title = f"{release_tag} [E] 内啡肽版 · Endorphin (Stable)"
+                  release_title = f"Bootvine for Android {release_tag} [E] Endorphin (Stable)"
               elif pre in ("beta", "rc"):
-                  release_title = f"{release_tag} [D] 多巴胺版 · Dopamine (Preview)"
+                  release_title = f"Bootvine for Android {release_tag} [D] Dopamine (Preview)"
               else:
-                  release_title = f"{release_tag} [A] 肾上腺素版 · Adrenaline (Alpha)"
+                  release_title = f"Bootvine for Android {release_tag} [A] Adrenaline (Alpha)"
 
               # 1. Sync packaging/ksu-module/module.prop
               prop_text = re.sub(r"(?m)^version=.*$", f"version={module_version}", prop_text)
