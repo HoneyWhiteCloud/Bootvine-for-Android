@@ -1,6 +1,6 @@
 # Changelog / 更新日志
 
-## v0.3.2 [E] 内啡肽版 · Endorphin (Stable)
+## v0.3.2 [E] Endorphin (Stable)
 
 ### 全面重构与稳定性里程碑 / Architecture Modernization, Orientation Stabilization & Neuro-Channel Release
 - **WebUI v2 现代架构重构与黄金排版对账**：基于 `Vite` + `TypeScript` + `Preact` + `@preact/signals` 重构完整前端工程并替代原 `webroot/` 下的 15 个原生脚本；采用经典 `IIFE` 单包（`<script defer src="./app.js">`）与三语 `<noscript>` 回退保证离线 WebView 兼容，实现非首屏 Tab 闲时懒挂载（`requestIdleCallback`）、`TopAppBar` 细粒度 Signal 订阅与紧凑 Neuro-Channel 版本徽章、`locales/{zh-CN,zh-TW,en}.ts` 静态拆分及 `CompatTab` 分组卡片默认展开；实现编译期 Demo 剥离（`STRIP_WEBUI_DEMO=1`）、三端 RSA-2048 溯源清单 1:1 对齐以及 CI 中 Rust ↔ TypeScript 五大核心排版算法黄金向量自动对账。
@@ -11,7 +11,7 @@
 
 ---
 
-## v0.3.2-alpha.3
+## v0.3.2-alpha.3 [A] Adrenaline (Alpha)
 
 ### 显示方向锁定修复与响应加速 / Display Orientation Stabilization & Fast Rotation Watch
 - **修复平板/手机锁定显示方向时系统切屏导致的 180° 翻转与漏检**：在 `SurfaceHost` 中新增 `LockedOrientationState` 与 `resolvePresentationTurns()`，在 `portrait` / `landscape` 锁定模式下锚定不变的物理面板目标朝向，并结合 SurfaceFlinger 实测 `BootProjection`、`installOrientation` 与 `DisplayManager.rotation` 计算完整四象限补偿 `(targetPhysicalRotation - sfRot) & 3`（解决小米平板 8 等 `install=3` 设备在 `orient=portrait` 下 `dmRot 0 -> 1` 倒转 180° 以及 `0 <-> 2` / `1 <-> 3` 漏检问题）。
@@ -21,7 +21,7 @@
 
 ---
 
-## v0.3.2-alpha.2
+## v0.3.2-alpha.2 [A] Adrenaline (Alpha)
 
 ### 架构升级、性能优化与兼容性加固 / Architecture Modernization, Perf & Compatibility Hardening
 - **WebUI 工程化全面重构与按需懒挂载（`Vite` + `TypeScript` + `Preact` + `@preact/signals`）**：在根目录新建 `webui/` 前端工程，采用零外部 CDN 依赖的 `es2020` 离线打包替换 `packaging/ksu-module/webroot/` 下原有的 15 个手写原生 JS/CSS 脚本，并拆分为强类型 `locales/{zh-CN,zh-TW,en}.ts` 三语词典；`AppShell` 在启动遮罩退场后通过 `requestIdleCallback` 闲时分片挂载非首屏 Tab 降低首屏耗时，`TopAppBar` 抽离模块级 `effectiveTierComputed` 与 `<UnsavedTopBadge />` 实现滑块拖动零重绘，`panel-compat` 下 `cardCheckSystem` / `cardCheckKernel` / `cardCheckDevice` 三组兼容性卡片改为默认展开。
@@ -32,7 +32,7 @@
 
 ---
 
-## v0.3.1
+## v0.3.1 [E] Endorphin (Stable)
 
 ### 性能优化与问题修复 / Performance Optimizations & Bug Fixes
 - **冷启动零高频 `fork`、`/dev/kmsg` 事件唤醒与收尾零多余 I/O**：`SurfaceHost` 缓存高频反射调用并经 stdout `STATE` 同步 `boot_completed` / `bootanim_exited`，Stage 2 彻底消除每 160ms 派生 `getprop` 与冗余 `service check SurfaceFlinger`；`/dev/kmsg` 监听由 25ms 空转休眠改为 `rustix::event::poll()`，厂商探针与帧差分复用预分配缓冲区并对齐 `SingleInstanceGuard` PID 写入；冷启动结束不再重复全包 SHA-256 扫盘。
@@ -43,7 +43,7 @@
 
 ---
 
-## v0.3.1-rc.2
+## v0.3.1-rc.2 [D] Dopamine (Preview)
 
 ### 问题修复与界面优化 / Bug Fixes & UI Refinements
 - **修复构建提示横幅退场期间卡片提前上冲遮挡与首帧跳帧**：在 `build-notice-banner` 处于 `.is-closing` 退场动画期间，保留 `#topBannerStack` 内边距与 `--banner-offset` 占位直至退场完成再统一回收，消除无 `demo-banner` 时下方 `md-card` 提前上冲遮挡与首帧跳帧问题。
@@ -52,7 +52,7 @@
 
 ---
 
-## v0.3.1-rc.1
+## v0.3.1-rc.1 [D] Dopamine (Preview)
 
 ### 新增特性与问题修复 / Highlights & Bug Fixes
 - **WebUI 预览与诊断体验全面升级**：新增全屏预览防穿透遮罩（支持双击／`Esc` 发送 `SIGTERM` 中止预览）、窄屏等比悬浮迷你预览窗、本机上次启动快照时间轴拖动回放、动态加载 `BootvineMono` Nerd Font、启动耗时基线钉选对比、节点详情一键忽略报错、启动探针合并加速以及芯片式标签输入框（默认清空 `ignored-failures = []`）。
@@ -61,7 +61,8 @@
 - **WebUI UX Overhaul, SurfaceHost Grid Parity & Landscape/History Fixes (EN)**: Added live-preview anti-passthrough shield (double-tap/`Esc` `SIGTERM` abort), docked 1:1 mini-preview, boot snapshot timeline scrubber, dynamic `BootvineMono` loading, baseline delta pinning, one-click failure ignore, coalesced startup probes, and chip inputs (with empty default `ignored-failures = []`). Aligned `SurfaceHost` cell-width rounding with WebUI 92-col auto multi-column layout and enriched Stage 1/2 unit annotations. Fixed landscape switch-toggle scroll jumps, vertical rail clipping below top bar, short-viewport mini-dock & IME overlap, `popstate` overlay/dirty-guard history inversion, `Escape` multi-layer dismissal, `ignored_failures` exact-token parity with Rust, chip-blur Undo race, light-mode `tertiary` baseline tokens, touch `:hover` guards, and ARIA states.
 
 ---
-## v0.3.0
+
+## v0.3.0 [E] Endorphin (Stable)
 
 ### 问题修复与稳定性增强 / Bug Fixes & Stability
 - **修复高通等设备开机时钟跳变导致 Stage 1 / `hero-summary` 秒数异常（17 亿秒 / Stage 2 0ms）**：开机早期 `vendor.time_daemon` 校正 `CLOCK_REALTIME` 后，`logcat -v monotonic` 行首时间戳会整体跳变至 ~17.9 亿秒（已在 OnePlus 13 / ColorOS 16 与 Xiaomi Pad 8 / Android 17 真机冷启动日志中复现）。`MonotonicLogcatRebaser`（实时流）与 `parse_monotonic_logcat_lines`（`--reconstruct` 批量重建）会借助 `boot_progress_*` 锚点把时间戳重校准回真实 `CLOCK_MONOTONIC`，并进一步加固：精确锚点出现后立即收紧由实时时钟估算的偏移、拒绝跳变后孤立的陈旧负值行、对明显的向后时钟回拨重新校准、仅按同向跳变判定偏移锚点，完整保留 Stage 2 服务树与耗时排行。
@@ -74,7 +75,7 @@
 
 ---
 
-## v0.3.0-rc.1
+## v0.3.0-rc.1 [D] Dopamine (Preview)
 
 ### 问题修复与稳定性增强 / Bug Fixes & Stability
 - **修复高通等设备开机时钟跳变导致 Stage 1 / `hero-summary` 秒数异常（17 亿秒 / Stage 2 0ms）**：针对开机早期 `vendor.time_daemon` 校正 `CLOCK_REALTIME` 后，`logcat -v monotonic` 沿用旧转换偏移导致行首时间戳整体跳变至 ~17.9 亿秒的问题（已在 OnePlus 13 / ColorOS 16 与 Xiaomi Pad 8 / Android 17 真机冷启动日志中复现定位），新增 `MonotonicLogcatRebaser` 与批次重建解析 `parse_monotonic_logcat_lines`，实时将偏移后的 `logcat` 时间戳平滑重校准回真实 `CLOCK_MONOTONIC`（并结合 `boot_progress_*` 毫秒埋点锁定时钟域、兼容负值向后跳变及过滤重启后多日运行期日志），完整保留全部 Stage 2 服务树与耗时排行。
@@ -83,7 +84,7 @@
 
 ---
 
-## v0.2.9
+## v0.2.9 [E] Endorphin (Stable)
 
 ### 新增特性与体验优化 / Highlights & UX Refinements
 - **底部耗时条形图防压缩锁定（`[panels].pin-timeline`）**：在 `bootvine-screen` 新增 `PanelOptions.pin_timeline`（核心默认 `false` 保持上游兼容，Android 端默认开启），当上方服务等待树节点过多或异常面板占高时，自适应为底部 `Timeline` 保留所需行高（上限为可用非异常高度的一半且至少 6 行，同时为树状图保留至少 4 行并自动折叠溢出项），防止底部耗时条形图被压缩隐藏；WebUI「子面板裁剪与顶栏信息定制」同步新增三语开关与真机比例画布模拟器高度算法联动。
@@ -94,7 +95,7 @@
 
 ---
 
-## v0.2.9-rc.2
+## v0.2.9-rc.2 [D] Dopamine (Preview)
 
 ### 界面与交互优化 / UI & UX Refinements
 - **WebUI 构建提示横幅关闭动效**：为 `buildNoticeBanner` 新增关闭过渡动画（上移、微缩并淡出，220ms，遵循 `prefers-reduced-motion`），配合 `transitionend` 与超时兜底回收顶部 `--banner-offset`，让下方内容区同步平滑上移归位。
@@ -104,7 +105,7 @@
 
 ---
 
-## v0.2.9-rc.1
+## v0.2.9-rc.1 [D] Dopamine (Preview)
 
 ### 新增特性与体验优化 / Highlights & UX Refinements
 - **底部耗时条形图防压缩锁定（`[panels].pin-timeline`）**：在 `bootvine-screen` 新增 `PanelOptions.pin_timeline`（核心默认 `false` 保持上游兼容，Android 端默认开启），当上方服务等待树节点过多或异常面板占高时，自适应为底部 `Timeline` 保留所需行高（上限为可用非异常高度的一半且至少 6 行，同时为树状图保留至少 4 行并自动折叠溢出项），防止底部耗时条形图被压缩隐藏；WebUI「子面板裁剪与顶栏信息定制」同步新增三语开关与真机比例画布模拟器高度算法联动。
@@ -113,7 +114,7 @@
 
 ---
 
-## v0.2.8
+## v0.2.8 [E] Endorphin (Stable)
 
 - WebUI 可为开机动画和预览选择跟随设备、锁定横屏或锁定竖屏。启动中途切换分辨率或方向时，锁定模式按实际输出矩形等比绘制，跟随模式在平板启动动画交接时更新方向。
 - 横屏显示按变化行绘制到已转向的缓存，减少计时器更新时整帧旋转的开销。三种模式均在小米平板 8 的 HyperOS 4 / Android 17 上完成冷启动验证。
@@ -123,7 +124,7 @@
 
 ---
 
-## v0.2.7
+## v0.2.7 [E] Endorphin (Stable)
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades
 - **同步上游 `bootvine v0.2.0` 视图引擎与五分栏「启动报告」看板**：同步共享渲染核心 `bootvine-screen v0.2.0`，支持 `kmscon`（Powerline / Nerd Font）与 `console`（Linux VT 串珠）双显示字形风格；WebUI 升级为五大功能分栏，新增**启动报告与节点溯源（Boot Report & Node Provenance）**看板，基于内存快照 `/dev/bootvine-report.json` 直观呈现两阶段耗时占比、关键里程碑、最慢任务排行以及单节点时间来源与置信度（`Exact` / `Derived` / `Estimated`）溯源抽屉。
@@ -134,7 +135,7 @@
 
 ---
 
-## v0.2.7-rc.1
+## v0.2.7-rc.1 [D] Dopamine (Preview)
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades
 - **同步上游 `bootvine v0.2.0` 视图引擎与五分栏「启动报告」看板**：同步共享渲染核心 `bootvine-screen v0.2.0`，支持 `kmscon`（Powerline / Nerd Font）与 `console`（Linux VT 串珠）双显示字形风格；WebUI 升级为五大功能分栏，新增**启动报告与节点溯源（Boot Report & Node Provenance）**看板，直观呈现两阶段耗时占比、关键里程碑与慢任务明细。
@@ -145,7 +146,7 @@
 
 ---
 
-## v0.2.6
+## v0.2.6 [E] Endorphin (Stable)
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades
 - **「莫奈取色（Monet Auto）」开机画布动态配色（`theme = "monet"`）**：`bootvine-android` 在冷启动与桌面预览阶段直接读取系统安全配置（兼容明文 XML 与 Android 12+ `ABX0` 二进制格式的 `settings_secure.xml` 及 `settings` 回退）提取设备壁纸莫奈种子色，配合 `config.toml` 的 `monet-seed` 兜底，自动推导高对比度 OLED 专属色板。
@@ -156,7 +157,7 @@
 
 ---
 
-## v0.2.6-rc.2
+## v0.2.6-rc.2 [D] Dopamine (Preview)
 
 ### 界面与交互升级 / UI & UX Refinements
 - **导航栏升级为 Material 3 Expressive 悬浮胶囊栏（Floating Capsule Dock）**：移除贴边通栏样式，移动端（`<768px`）改为底部居中悬浮跑道胶囊，宽屏/平板/桌面端（`>=768px`）改为左侧垂直居中的紧凑纵向悬浮胶囊（移除通高侧栏背景墙与分割线，顶栏与双栏工作台像素级对齐）；叠加毛玻璃背景模糊（`backdrop-filter`）、深浅双模式分层阴影与 `1px` 半透明轮廓线。
@@ -165,7 +166,7 @@
 
 ---
 
-## v0.2.6-rc.1
+## v0.2.6-rc.1 [D] Dopamine (Preview)
 
 ### 新增特性与体验升级 / Highlights & UX Upgrades
 - **新增「莫奈取色（Monet Auto）」开机画布动态配色（`theme = "monet"`）**：`bootvine-android` 在 Stage 1 冷启动与桌面预览阶段直接读取系统安全配置（兼容明文 XML 与 Android 12+ `ABX0` 二进制格式的 `settings_secure.xml` 及 `settings` 回退）提取设备壁纸莫奈种子色，配合 `config.toml` 的 `monet-seed` 兜底，更换壁纸后无需重开 WebUI 即可在下次开机自动生成高对比度 OLED 专属色板（含主副色阶推导与完成/运行/报错语义色相和谐偏移）；WebUI 画布主题栏同步新增实时三色环芯片与 `#RRGGBB` 徽章联动。
@@ -176,7 +177,7 @@
 
 ---
 
-## v0.2.5
+## v0.2.5 [E] Endorphin (Stable)
 
 ### Highlights / 更新内容
 - feat(ksu-module): adapt metadata and immutable release workflow for KernelSU Modules (da96088)
@@ -184,7 +185,7 @@
 
 ---
 
-## v0.2.4
+## v0.2.4 [E] Endorphin (Stable)
 
 ### 修复与改进 / Bug Fixes & Improvements
 - **修复 HyperOS 4.0 / KernelSU-Next 等环境下因 `getprop` 隐私拦截返回 `Android 6.0.1 (SDK 21)` 导致刷入预检失败的问题（#5）**：新增多源 SDK 判定链（`BOOTVINE_INSTALLER_API`、直读 `/system/build.prop`、`ro.system.build.version.sdk`、`ro.build.version.sdk`）与 `sdk_diagnostics` 溯源日志，优先采信有效 `SDK >= 29` 读值；同时按 `odm -> vendor -> product -> system` 优先级补齐 Treble 分区 `build.prop` 兜底与逐行 UTF-8 容错解码，过滤 `missi` / `qssi` 等共享镜像占位名并准确还原真实机型代号（如 `haotian`）与完整 HyperOS 版本号。
@@ -194,7 +195,7 @@
 
 ---
 
-## v0.2.3
+## v0.2.3 [E] Endorphin (Stable)
 
 ### 修复与改进 / Bug Fixes & Improvements
 - **修复 Android 10（SDK 29）冷启动无法显示开机动画树的问题**：`wait_for_surfaceflinger_ready` 现同时识别 `/apex/com.android.art`、`/apex/com.android.runtime` 及 `/system/lib*/libart.so` 就绪状态，解决 Android 10 冷启动超时退出问题。
@@ -204,7 +205,7 @@
 
 ---
 
-## v0.2.2
+## v0.2.2 [E] Endorphin (Stable)
 
 ### 新增特性与修复 / Highlights & Bug Fixes
 - **兼容 Android 17（SDK 37）与 16KB 页大小（`ps16k`）**：`SurfaceHost` 自动回退至 `BLASTBufferQueue(String, boolean)` + `update(...)` 两步初始化（感谢 `@xrh0905` 在 #3 / #4 贡献）；64 位守护进程默认启用 `16KB` 页大小对齐链接。
@@ -213,7 +214,7 @@
 
 ---
 
-## v0.2.1
+## v0.2.1 [E] Endorphin (Stable)
 
 ### 修复与改进 / Bug Fixes & Improvements
 - **修复中文等双宽字符（CJK）背景断裂与偏移问题**：`SurfaceHost` 支持跨两格连续绘制胶囊底色并水平居中对齐双宽字形（感谢 `@GlassFoxowo` 在 #1 贡献）。
@@ -222,7 +223,7 @@
 
 ---
 
-## v0.2.0
+## v0.2.0 [E] Endorphin (Stable)
 
 ### 更新亮点 / Highlights
 - **Material Design 3 莫奈动态取色 WebUI & 三语支持**：内置离线 WebUI，支持提取系统壁纸主色生成 MD3 色板、简/繁/英语言自动跟随与切换、兼容性检测看板与全参数可视化调节。

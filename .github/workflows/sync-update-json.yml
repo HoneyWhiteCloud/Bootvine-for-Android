@@ -154,7 +154,21 @@ jobs:
                   maxsplit=1,
               )[0].strip()
               if cleaned:
-                  changelog_entry = f"## {version}\n\n{cleaned}\n\n---\n\n"
+                  release_name = (release.get("name") or "").strip()
+                  channel_match = re.search(r"(\[[ACMDES]\][^\n]*)$", release_name)
+                  if channel_match:
+                      channel_suffix = channel_match.group(1).strip()
+                  elif re.search(r"-(?:rc|beta)(?:\.\d+)?$", version, re.IGNORECASE):
+                      channel_suffix = "[D] Dopamine (Preview)"
+                  elif re.search(r"-alpha\.0\.\d{8}$", version, re.IGNORECASE):
+                      channel_suffix = "[C] Cortisol (Canary)"
+                  elif re.search(r"-alpha\.\d{8}$", version, re.IGNORECASE):
+                      channel_suffix = "[M] Melatonin (Nightly)"
+                  elif re.search(r"-alpha(?:\.\d+)?$", version, re.IGNORECASE):
+                      channel_suffix = "[A] Adrenaline (Alpha)"
+                  else:
+                      channel_suffix = "[E] Endorphin (Stable)"
+                  changelog_entry = f"## {version} {channel_suffix}\n\n{cleaned}\n\n---\n\n"
                   header_match = re.match(r"^#\s+[^\n]+\n+", changelog_text)
                   if header_match:
                       idx = header_match.end()
