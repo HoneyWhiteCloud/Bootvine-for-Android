@@ -350,7 +350,7 @@ jobs:
                   tag_body_only = body
                   is_generic_title = bool(
                       re.fullmatch(
-                          rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(tag)}",
+                          rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(tag)}(?:\s+\[[ACMDES]\][^\n]*)?",
                           subj,
                           re.IGNORECASE,
                       )
@@ -379,7 +379,11 @@ jobs:
           generic_subject = bool(
               tag_notes
               and not tag_body_only
-              and re.fullmatch(rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(lookup_ver)}", tag_notes, re.IGNORECASE)
+              and re.fullmatch(
+                  rf"(?:Release\s+|Bootvine(?:\s+for\s+Android)?\s+)?{re.escape(lookup_ver)}(?:\s+\[[ACMDES]\][^\n]*)?",
+                  tag_notes,
+                  re.IGNORECASE,
+              )
           )
           if tag_notes and (tag_body_only or not generic_subject or not changelog_notes):
               notes = tag_notes

@@ -31,10 +31,11 @@ The project separates strict machine-readable versioning from human-facing chann
 
 | Format | Example | Meaning |
 | :--- | :--- | :--- |
-| Chinese title | `v1.3.0-rc.1 [D] 多巴胺版 · Preview` | Feature preview (`Pre-release`); usable for early feedback with moderate risk |
-| Bilingual title | `v1.2.0 [E] 内啡肽版 · Endorphin (Stable)` | Thoroughly tested everyday recommended release (`Latest Release`) |
-| English title | `v1.2.1 [A] Adrenaline · Hotfix` | Emergency patch fixing a critical crash or security issue |
-| Compact badge suffix | `[A]` / `[C]` / `[M]` / `[D]` / `[E]` / `[S]` | Single-letter channel tag used in logs, CLI output, and compact version labels |
+| GitHub Release title (Stable) | `Bootvine for Android v0.3.2 [E] Endorphin (Stable)` | Thoroughly tested everyday recommended release (`Latest Release`) |
+| GitHub Release title (Preview) | `Bootvine for Android v0.3.2-rc.1 [D] Dopamine (Preview)` | Feature preview (`Pre-release`); usable for early feedback with moderate risk |
+| GitHub Release title (Alpha / Hotfix) | `Bootvine for Android v0.3.2-alpha.3 [A] Adrenaline (Alpha)`<br/>`Bootvine for Android v0.3.3 [A] Adrenaline (Hotfix)` | Experimental prototype (`Pre-release`) or emergency hotfix patch |
+| `CHANGELOG.md` heading | `## v0.3.2 [E] Endorphin (Stable)` | Standardized changelog section heading (parsed automatically by release workflows) |
+| WebUI top-bar / log badge | `v0.3.2 [E]` · `v0.3.2-rc.1 [D]` · `v0.3.2-alpha.3 [A]` | Single-letter bracketed channel code (`[A]`–`[S]`) shown in the WebUI header, logs, and CLI output |
 
 ### Underlying Git Tags & Strict SemVer Mapping
 

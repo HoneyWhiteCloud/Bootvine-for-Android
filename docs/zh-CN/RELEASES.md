@@ -31,10 +31,11 @@
 
 | 展示形式 | 示例 | 含义 |
 | :--- | :--- | :--- |
-| 中文主标题 | `v1.3.0-rc.1 [D] 多巴胺版 · Preview` | 抢先预览版（Pre-release），包含新特性但仍有风险 |
-| 中英双语标题 | `v1.2.0 [E] 内啡肽版 · Endorphin (Stable)` | 经过充分打磨测试的日常推荐稳定版（Latest Release） |
-| 英文主标题 | `v1.2.1 [A] Adrenaline · Hotfix` | 针对严重问题或安全缺陷的紧急热修复补丁 |
-| 紧凑代号后缀 | `[A]` / `[C]` / `[M]` / `[D]` / `[E]` / `[S]` | 用于日志、CLI 输出与版本徽章的单字母通道标识 |
+| GitHub Release 标题（稳定版） | `Bootvine for Android v0.3.2 [E] Endorphin (Stable)` | 经过充分打磨测试的日常推荐稳定版（`Latest Release`） |
+| GitHub Release 标题（预览版） | `Bootvine for Android v0.3.2-rc.1 [D] Dopamine (Preview)` | 抢先预览版（`Pre-release`），包含新特性但仍有风险 |
+| GitHub Release 标题（Alpha / 热修） | `Bootvine for Android v0.3.2-alpha.3 [A] Adrenaline (Alpha)`<br/>`Bootvine for Android v0.3.3 [A] Adrenaline (Hotfix)` | 极限实验原型（`Pre-release`）或针对严重缺陷的紧急热修复补丁 |
+| `CHANGELOG.md` 版本标题 | `## v0.3.2 [E] Endorphin (Stable)` | 更新日志中的统一版本小节标题（同步供发布工作流自动提取） |
+| WebUI 顶栏 / 日志紧凑徽章 | `v0.3.2 [E]` · `v0.3.2-rc.1 [D]` · `v0.3.2-alpha.3 [A]` | WebUI 顶栏、日志与 CLI 输出使用的单字母方括号通道标识（`[A]`～`[S]`） |
 
 ### 底层 Git Tag 与 SemVer 对应规则
 
