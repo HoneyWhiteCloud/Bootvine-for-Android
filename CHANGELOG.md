@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## v0.3.2 [E] 内啡肽版 · Endorphin (Stable)
+
+### 全面重构与稳定性里程碑 / Architecture Modernization, Orientation Stabilization & Neuro-Channel Release
+- **WebUI v2 现代架构重构与黄金排版对账**：基于 `Vite` + `TypeScript` + `Preact` + `@preact/signals` 重构完整前端工程并替代原 `webroot/` 下的 15 个原生脚本；采用经典 `IIFE` 单包（`<script defer src="./app.js">`）与三语 `<noscript>` 回退保证离线 WebView 兼容，实现非首屏 Tab 闲时懒挂载（`requestIdleCallback`）、`TopAppBar` 细粒度 Signal 订阅与紧凑 Neuro-Channel 版本徽章、`locales/{zh-CN,zh-TW,en}.ts` 静态拆分及 `CompatTab` 分组卡片默认展开；实现编译期 Demo 剥离（`STRIP_WEBUI_DEMO=1`）、三端 RSA-2048 溯源清单 1:1 对齐以及 CI 中 Rust ↔ TypeScript 五大核心排版算法黄金向量自动对账。
+- **平板/手机方向锁定四象限防翻转与低延迟切屏监听**：在 `SurfaceHost` 中新增 `LockedOrientationState` 与 `resolvePresentationTurns()`，在 `portrait` / `landscape` 锁定模式下锚定不变的物理面板目标朝向并按 `(targetPhysicalRotation - sfRot) & 3` 执行完整四象限补偿（修复小米平板 8 等 `install=3` 设备在系统切屏时倒转 180° 及 `0 <-> 2` / `1 <-> 3` 漏检问题）；将主循环轮询降至 `100ms`，新增 `40ms` 独立线程 `bootvine-display-watch` 在 `overlay.lock` 下即时同步 BLAST 缓冲与重绘（覆盖 `auto` 收尾交接阶段），将切屏瞬态延迟压缩至 ≤ 40ms，并补全 `BootProjectionTest` 回归用例。
+- **失败诊断面板与服务树体验升级**：重构 `Failure Panel` 为单行紧凑错误原因展示并应用主题强调色，新增日志严重级别前缀分类与剥离；为 `Service` / `Target` / `Scope` 节点引入语义类型图标并保护 Stage 标题行；修复排队单元转入失败状态时的渲染与计数遗漏。
+- **Neuro-Channel 发布规范接入与三语文档刷新**：正式引入神经递质六通道规范（`A/C/M/D/E/S`），新增三语 `RELEASES.md` 并接入 `release.yml` 自动化标题与日志匹配；刷新三语 README 的 Tokyo Night SVG 海报与 v0.3.2 WebUI 截图展示。
+- **WebUI v2, Locked Orientation Stabilization, Failure Panel Polish & Neuro-Channel Spec (EN)**: Migrated the WebUI to `Vite` + `TypeScript` + `Preact` + `@preact/signals` with classic `IIFE` offline bundling (`<script defer>` + trilingual `<noscript>`), `requestIdleCallback` deferred tab mounting, fine-grained `TopAppBar` Signal subscriptions with a compact Neuro-Channel version badge, statically split `locales/{zh-CN,zh-TW,en}.ts`, default-expanded `CompatTab` cards, compile-time demo stripping (`STRIP_WEBUI_DEMO=1`), 3-layer RSA-2048 provenance alignment, and CI-enforced Rust-to-TS golden layout parity. Added 4-quadrant `LockedOrientationState`, `resolvePresentationTurns()`, `100ms` polling, and a `40ms` `bootvine-display-watch` thread under `overlay.lock` in `SurfaceHost` (fixing 180-degree flips on `install=3` tablets like Xiaomi Pad 8 and missed 180-degree rotations while cutting transient rotation lag to <=40ms, backed by new `BootProjectionTest` cases). Upgraded `bootvine-screen`/`bootvine-android` failure rows (single-line telling reasons, themed colors, severity classification/stripping), `Service`/`Target`/`Scope` kind icons with guarded stage headings, and queued-to-failed unit accounting. Integrated Neuro-Channel Release Spec (`A/C/M/D/E/S`) into `release.yml` and trilingual `RELEASES.md`, and refreshed README Tokyo Night SVG poster and v0.3.2 showcase assets.
+
+---
+
 ## v0.3.2-alpha.3
 
 ### 显示方向锁定修复与响应加速 / Display Orientation Stabilization & Fast Rotation Watch
