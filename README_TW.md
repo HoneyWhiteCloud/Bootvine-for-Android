@@ -14,7 +14,7 @@
 
 不同於傳統將 `logcat` / `dmesg` 文字逐行洗版輸出的開機紀錄工具（例如 `LiveBoot`），**Bootvine for Android** 延續了上游 `bootvine-screen` 終端機狀態機架構，原生支援 **`kmscon`（彩色絲帶 · 圓角樹 · 實線時間軸）** 與 **`console`（純文字頂欄 · `[√]` 方括號 · `■` 串珠條）** 雙套顯示風格，在 Android `SurfaceFlinger` 最頂層建立純黑（`#000000` OLED 真黑，亦可調整半透明遮罩）畫布取代原廠開機動畫，即時呈現**雙階段啟動里程碑、動態摺疊的有向等待服務樹（Waiting Tree）、異常結束診斷面板（Failure Panel）以及底部最慢任務耗時時間軸（Timeline）**，並內建**開機耗時報告與節點溯源、實機等比硬體畫布模擬器與 MD3 日誌匯出選擇器**。
 
-**文件導覽**：[安裝、WebUI 與救磚](./docs/zh-TW/USAGE.md) · [相容性與核心設定](./docs/zh-TW/COMPATIBILITY.md) · [安全與溯源驗證](./docs/zh-TW/SECURITY.md) · [系統架構](./docs/zh-TW/ARCHITECTURE.md) · [原始碼編譯](./docs/zh-TW/BUILD.md) · [更新紀錄](./CHANGELOG.md)
+**文件導覽**：[安裝、WebUI 與救磚](./docs/zh-TW/USAGE.md) · [相容性與核心設定](./docs/zh-TW/COMPATIBILITY.md) · [安全與溯源驗證](./docs/zh-TW/SECURITY.md) · [系統架構](./docs/zh-TW/ARCHITECTURE.md) · [原始碼編譯](./docs/zh-TW/BUILD.md) · [版本與發布通道](./docs/zh-TW/RELEASES.md) · [更新紀錄](./CHANGELOG.md)
 
 ---
 

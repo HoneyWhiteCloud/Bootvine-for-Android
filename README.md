@@ -14,7 +14,7 @@
 
 不同于传统将 `logcat` / `dmesg` 文本逐行滚屏输出的开机日志工具（如 `LiveBoot`），**Bootvine for Android** 复用了上游 `bootvine-screen` 终端渲染状态机，原生支持 **`kmscon`（彩色丝带 · 圆角树 · 实线时间轴）** 与 **`console`（纯文本顶栏 · `[√]` 方括号 · `■` 串珠条）** 双套显示排版风格，在 Android `SurfaceFlinger` 顶层创建纯黑（`#000000` OLED 真黑，或可调半透明）画布取代原厂开机动画，实时呈现**双阶段启动里程碑、动态折叠的有向等待服务树（Waiting Tree）、异常退出诊断面板（Failure Panel）以及底部最慢任务耗时时间轴（Timeline）**，并内置**开机耗时报告与节点溯源、真机等比硬件画布模拟器及 MD3 日志导出器**。
 
-**文档导航**：[安装、WebUI 与救砖](./docs/zh-CN/USAGE.md) · [兼容性与内核配置](./docs/zh-CN/COMPATIBILITY.md) · [安全与溯源验证](./docs/zh-CN/SECURITY.md) · [系统架构](./docs/zh-CN/ARCHITECTURE.md) · [源码编译](./docs/zh-CN/BUILD.md) · [更新日志](./CHANGELOG.md)
+**文档导航**：[安装、WebUI 与救砖](./docs/zh-CN/USAGE.md) · [兼容性与内核配置](./docs/zh-CN/COMPATIBILITY.md) · [安全与溯源验证](./docs/zh-CN/SECURITY.md) · [系统架构](./docs/zh-CN/ARCHITECTURE.md) · [源码编译](./docs/zh-CN/BUILD.md) · [版本与发布渠道](./docs/zh-CN/RELEASES.md) · [更新日志](./CHANGELOG.md)
 
 ---
 

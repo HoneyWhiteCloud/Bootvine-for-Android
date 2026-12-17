@@ -14,7 +14,7 @@
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine—supporting both **`kmscon` (Powerline ribbon · rounded tree · line bars)** and **`console` (plain VT header · `[√]` brackets · `■` bead bars)** styles—with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**, alongside a live **Boot Report & Node Provenance Inspector**, **Proportional Hardware Canvas TUI Simulator**, and **MD3 Save-Path Log Exporter**.
 
-**Documentation**: [Usage, WebUI & Rescue](./docs/en/USAGE.md) · [Compatibility & Kernel](./docs/en/COMPATIBILITY.md) · [Security & Provenance](./docs/en/SECURITY.md) · [Architecture](./docs/en/ARCHITECTURE.md) · [Build Guide](./docs/en/BUILD.md) · [Changelog](./CHANGELOG.md)
+**Documentation**: [Usage, WebUI & Rescue](./docs/en/USAGE.md) · [Compatibility & Kernel](./docs/en/COMPATIBILITY.md) · [Security & Provenance](./docs/en/SECURITY.md) · [Architecture](./docs/en/ARCHITECTURE.md) · [Build Guide](./docs/en/BUILD.md) · [Versioning & Channels](./docs/en/RELEASES.md) · [Changelog](./CHANGELOG.md)
 
 ---
 
