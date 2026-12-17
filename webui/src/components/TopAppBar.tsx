@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { normalizeHexColor } from "../core/bridge";
-import { effectiveTierComputed, subtitleTierLabel } from "../core/compat-helpers";
+import { effectiveTierComputed, formatNeuroVersionBadge, subtitleTierLabel } from "../core/compat-helpers";
 import { MODULE_VERSION } from "../core/constants";
 import { langSignal, t } from "../core/i18n";
 import { triggerLivePreview } from "../core/live-preview";
@@ -58,7 +58,7 @@ export function TopAppBar() {
     report && effectiveTier
       ? `${meta.host_label || "Android"} · ${subtitleTierLabel(effectiveTier)}`
       : "...";
-  const versionText = meta.module_version || MODULE_VERSION;
+  const versionText = formatNeuroVersionBadge(meta.module_version || MODULE_VERSION);
 
   const preferredPickerHex =
     (prefs.seedSource && prefs.seedSource !== "monet"

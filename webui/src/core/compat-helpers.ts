@@ -15,6 +15,29 @@ import { t } from "./i18n";
 import { applyMd3DynamicTheme } from "./overlay-history";
 import type { BootvineConfig, CompatCheck, CompatMeta, CompatReport, TierId } from "./types";
 
+export function formatNeuroVersionBadge(version: string): string {
+  const trimmed = String(version || "").trim();
+  if (!trimmed || /\[[ACMDES]\]/.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^v?\d+\.\d+\.\d+$/.test(trimmed)) {
+    return `${trimmed} [E]`;
+  }
+  if (/-(?:rc|beta)(?:\.\d+)?$/i.test(trimmed)) {
+    return `${trimmed} [D]`;
+  }
+  if (/(?:-alpha\.0\.\d{8}|^canary)$/i.test(trimmed)) {
+    return `${trimmed} [C]`;
+  }
+  if (/(?:-alpha\.\d{8}|^nightly)$/i.test(trimmed)) {
+    return `${trimmed} [M]`;
+  }
+  if (/-alpha(?:\.\d+)?$/i.test(trimmed)) {
+    return `${trimmed} [A]`;
+  }
+  return trimmed;
+}
+
 export function tierLabel(tierId: string): string {
   if (tierId === "full") return t("tier_full");
   if (tierId === "advanced") return t("tier_advanced");

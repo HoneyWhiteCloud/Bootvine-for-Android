@@ -1896,3 +1896,20 @@ test("Rust bootvine-screen / bootvine-android golden layout vectors match TS tui
     assert.equal(got, row.expected, `effective_columns mismatch for ${JSON.stringify(row.input)}`);
   }
 });
+
+test("formatNeuroVersionBadge appends Neuro-Channel codes without altering SemVer badges", () => {
+  const ctx = createWebUiContext();
+  const { formatNeuroVersionBadge } = ctx.__testExports.compatHelpers;
+
+  assert.equal(formatNeuroVersionBadge("v0.3.2"), "v0.3.2 [E]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2-rc.1"), "v0.3.2-rc.1 [D]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2-beta.1"), "v0.3.2-beta.1 [D]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2-alpha.3"), "v0.3.2-alpha.3 [A]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2-alpha.20261217"), "v0.3.2-alpha.20261217 [M]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2-alpha.0.20261217"), "v0.3.2-alpha.0.20261217 [C]");
+  assert.equal(formatNeuroVersionBadge("canary"), "canary [C]");
+  assert.equal(formatNeuroVersionBadge("nightly"), "nightly [M]");
+  assert.equal(formatNeuroVersionBadge("v0.3.2 [S]"), "v0.3.2 [S]");
+  assert.equal(formatNeuroVersionBadge("dev-local"), "dev-local");
+  assert.equal(formatNeuroVersionBadge(""), "");
+});

@@ -26,7 +26,7 @@ Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or
   - Survives Qualcomm-style mid-boot `CLOCK_REALTIME` steps: `logcat -v monotonic` timestamps are automatically re-based onto the real monotonic clock so Stage 1 / Stage 2 timings stay accurate.
   - Gracefully adapts from **Full Edition** to **Advanced Edition** or **Basic Edition** even on stripped kernels with `CONFIG_PRINTK` disabled and `logd` removed.
 - **Dynamic Multi-Resolution Tracking & 16KB Page Alignment**:
-  - Tracks mid-boot panel mode switches (e.g., QHD+ switching to FHD+ power-saving mode) every 2 frames to resize `BLASTBufferQueue` seamlessly without sudden zoom jumps, with legacy `Surface` fallback on Android 10–12.
+  - Tracks mid-boot panel mode switches (e.g., QHD+ switching to FHD+ power-saving mode) via 100ms main-loop polling plus a dedicated 40ms display watcher to resize `BLASTBufferQueue` and preserve locked physical orientation seamlessly without 180-degree flips or sudden zoom jumps, with legacy `Surface` fallback on Android 10–12.
   - Ships `16KB` (`0x4000`) ELF page-aligned 64-bit binaries out of the box for Android 15–17 `ps16k` kernels, written in 100% safe Rust (`#![forbid(unsafe_code)]`).
 
 ---

@@ -121,6 +121,12 @@ jobs:
                       raise SystemExit(f"Computed versionCode {version_code} must be positive")
 
               module_version = raw_tag
+              if pre is None:
+                  release_title = f"{release_tag} [E] 内啡肽版 · Endorphin (Stable)"
+              elif pre in ("beta", "rc"):
+                  release_title = f"{release_tag} [D] 多巴胺版 · Dopamine (Preview)"
+              else:
+                  release_title = f"{release_tag} [A] 肾上腺素版 · Adrenaline (Alpha)"
 
               # 1. Sync packaging/ksu-module/module.prop
               prop_text = re.sub(r"(?m)^version=.*$", f"version={module_version}", prop_text)
@@ -152,17 +158,19 @@ jobs:
               module_version = vm.group(1).strip()
               version_code = int(cm.group(1).strip())
               is_prerelease = "-" in module_version
+              release_title = ""
 
           safe_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", module_version).strip("._-")[:64] or "unknown"
           expected_asset = f"bootvine-{version_code}-{safe_ver}.zip"
 
           print(
               f"Release metadata: version={module_version}, versionCode={version_code}, "
-              f"tag={release_tag or '(none)'}, prerelease={is_prerelease}, dry_run={dry_run}, asset={expected_asset}"
+              f"tag={release_tag or '(none)'}, title={release_title or '(none)'}, prerelease={is_prerelease}, dry_run={dry_run}, asset={expected_asset}"
           )
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"module_version={module_version}\n")
               out.write(f"release_tag={release_tag}\n")
+              out.write(f"release_title={release_title}\n")
               out.write(f"version_code={version_code}\n")
               out.write(f"expected_asset={expected_asset}\n")
               out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
@@ -359,7 +367,7 @@ jobs:
           if changelog_path.is_file():
               text = changelog_path.read_text(encoding="utf-8")
               pattern = re.compile(
-                  rf"^##\s+\[?{re.escape(lookup_ver)}\]?\s*$\n(.*?)(?=^##\s+|\Z)",
+                  rf"^##\s+\[?{re.escape(lookup_ver)}\]?(?:\s[^\n]*)?$\n(.*?)(?=^##\s+|\Z)",
                   re.MULTILINE | re.DOTALL,
               )
               m = pattern.search(text)
@@ -450,7 +458,7 @@ jobs:
           zip: dist/bootvine-android-${{ steps.meta.outputs.module_version }}-universal.zip
           manifest: module.yaml
           tag: ${{ steps.meta.outputs.release_tag }}
-          name: ${{ steps.meta.outputs.release_tag && format('Bootvine for Android {0}', steps.meta.outputs.release_tag) || '' }}
+          name: ${{ steps.meta.outputs.release_title || '' }}
           prerelease: ${{ steps.meta.outputs.is_prerelease }}
           release-notes-file: dist/RELEASE_NOTES.md
           require-immutable: true
