@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "lts/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "lts/**"]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/lts/') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -61,6 +61,11 @@ jobs:
             packaging/ksu-module/*.sh \
             packaging/ksu-module/META-INF/com/google/android/update-binary
 
+      - name: Run Neuro-Channel & ZIP verifier self-tests
+        run: |
+          python3 ./scripts/neuro_channel.py --self-test
+          python3 ./scripts/verify-module-zip.py --self-test
+
       - name: Install Rust toolchain (from rust-toolchain.toml)
         run: |
           rustup show active-toolchain
@@ -72,11 +77,8 @@ jobs:
         with:
           shared-key: "host-lint"
 
-      - name: Check Rust formatting (advisory)
-        run: |
-          if ! cargo fmt --all -- --check; then
-            echo "::warning::Rust formatting differs from rustfmt defaults (run 'cargo fmt --all' locally)."
-          fi
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
       - name: Run Cargo Clippy (strict workspace lints, zero warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -87,7 +89,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Set up Node.js 22 for WebUI
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: "npm"
@@ -113,11 +115,20 @@ jobs:
           BOOTVINE_GOLDEN_JSON: /tmp/bootvine-layout-golden.json
         run: node --test scripts/test-webui-contracts.mjs
 
+      - name: Upload prebuilt production WebUI artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bootvine-webui-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: webui/dist/
+          if-no-files-found: error
+          retention-days: 1
+
   # ============================================================================
   # Job 2: Multi-ABI Android NDK Cross-Compilation & Module Packaging Smoke Test
   # ============================================================================
   build-android:
     name: Android Cross-Compile & Package
+    needs: lint-and-test
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_RELEASE_LTO: thin
@@ -179,23 +190,17 @@ jobs:
       - name: Run SurfaceHost Host JVM unit tests
         run: bash ./scripts/test-surface-host-jvm.sh
 
-      - name: Set up Node.js 22 for WebUI
-        uses: actions/setup-node@v4
+      - name: Download prebuilt production WebUI artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: "webui/package-lock.json"
-
-      - name: Install WebUI dependencies & typecheck
-        run: |
-          npm --prefix webui ci
-          npm --prefix webui run typecheck
+          name: bootvine-webui-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/prebuilt-webroot
 
       - name: Build multi-ABI binaries & flashable KSU/Magisk module ZIPs
         env:
           BOOTVINE_BUILD_CHANNEL: ci
           BOOTVINE_BUILD_SIGN_KEY: ${{ secrets.BOOTVINE_BUILD_SIGN_KEY }}
-        run: bash ./scripts/build-android-module.sh
+        run: bash ./scripts/build-android-module.sh --skip-checks --prebuilt-webroot /tmp/prebuilt-webroot
 
       - name: Verify ELF binaries, 16KB page alignment & ZIP layout
         id: pkg_meta
@@ -230,18 +235,12 @@ jobs:
 
           VERSION="$(grep -E '^version=' packaging/ksu-module/module.prop | head -n 1 | cut -d= -f2 | tr -d '\r[:space:]')"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          for suffix in arm64-v8a armeabi-v7a x86_64 x86 universal; do
-            zip_file="dist/bootvine-android-${VERSION}-${suffix}.zip"
-            [ -s "$zip_file" ] || { echo "::error::Missing package: $zip_file"; exit 1; }
-            unzip -t "$zip_file" >/dev/null
-            for entry in module.prop config.toml customize.sh post-fs-data.sh action.sh bin/bootvine-surface.jar fonts/bootvine-mono.ttf webroot/index.html webroot/app.js webroot/js/build-info.js; do
-              unzip -l "$zip_file" "$entry" >/dev/null || { echo "::error::$zip_file missing $entry"; exit 1; }
-            done
-            if unzip -p "$zip_file" 'webroot/*' 2>/dev/null | grep -Eq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner'; then
-              echo "::error::$zip_file still contains unstripped browser demo code!"
-              exit 1
-            fi
-          done
+          python3 ./scripts/verify-module-zip.py \
+            "dist/bootvine-android-${VERSION}-arm64-v8a.zip" \
+            "dist/bootvine-android-${VERSION}-armeabi-v7a.zip" \
+            "dist/bootvine-android-${VERSION}-x86_64.zip" \
+            "dist/bootvine-android-${VERSION}-x86.zip" \
+            "dist/bootvine-android-${VERSION}-universal.zip"
 
           (cd dist && sha256sum bootvine-android-*.zip > SHA256SUMS && cat SHA256SUMS)
 

@@ -18,7 +18,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'workflow_call' ||
-      (!github.event.release.draft && !github.event.release.prerelease)
+      (!github.event.release.draft && !github.event.release.prerelease && !contains(github.event.release.name, '[S]'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main branch
@@ -117,6 +117,38 @@ jobs:
           if not version_code_str.isdigit():
               raise SystemExit(f"Invalid or missing integer versionCode: {version_code_str!r}")
           version_code = int(version_code_str)
+          release_name = (release.get("name") or "").strip()
+
+          # Monotonic versionCode Downgrade Guard + [S] LTS isolation:
+          # Never allow an LTS release or an older maintenance-line release to downgrade main:update.json.
+          sys.path.insert(0, str(pathlib.Path("scripts").resolve()))
+          import neuro_channel
+
+          current_version_code = 0
+          current_version = ""
+          update_json_path = pathlib.Path("update.json")
+          if update_json_path.is_file():
+              try:
+                  current_payload = json.loads(update_json_path.read_text(encoding="utf-8"))
+                  if isinstance(current_payload, dict):
+                      current_version = str(current_payload.get("version") or "")
+                      cvc = current_payload.get("versionCode")
+                      if isinstance(cvc, int) and cvc > 0:
+                          current_version_code = cvc
+              except (ValueError, TypeError):
+                  pass
+
+          allowed, guard_reason = neuro_channel.check_downgrade_guard(
+              candidate_version_code=version_code,
+              current_version_code=current_version_code,
+              release_name=release_name,
+          )
+          if not allowed:
+              print(
+                  f"::notice::{guard_reason} "
+                  f"(candidate={version}/{version_code}, current_main={current_version or '(none)'}/{current_version_code})"
+              )
+              sys.exit(0)
 
           changelog_url = f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md"
           update_payload = {
@@ -125,7 +157,7 @@ jobs:
               "zipUrl": zip_url,
               "changelog": changelog_url,
           }
-          pathlib.Path("update.json").write_text(
+          update_json_path.write_text(
               json.dumps(update_payload, indent=2, ensure_ascii=False) + "\n",
               encoding="utf-8",
               newline="\n",
@@ -154,20 +186,19 @@ jobs:
                   maxsplit=1,
               )[0].strip()
               if cleaned:
-                  release_name = (release.get("name") or "").strip()
                   channel_match = re.search(r"(\[[ACMDES]\][^\n]*)$", release_name)
                   if channel_match:
                       channel_suffix = channel_match.group(1).strip()
                   elif re.search(r"-(?:rc|beta)(?:\.\d+)?$", version, re.IGNORECASE):
-                      channel_suffix = "[D] Dopamine (Preview)"
+                      channel_suffix = "[D] 多巴胺版 · Dopamine (Preview)"
                   elif re.search(r"-alpha\.0\.\d{8}$", version, re.IGNORECASE):
-                      channel_suffix = "[C] Cortisol (Canary)"
+                      channel_suffix = "[C] 皮质醇版 · Cortisol (Canary)"
                   elif re.search(r"-alpha\.\d{8}$", version, re.IGNORECASE):
-                      channel_suffix = "[M] Melatonin (Nightly)"
+                      channel_suffix = "[M] 褪黑素版 · Melatonin (Nightly)"
                   elif re.search(r"-alpha(?:\.\d+)?$", version, re.IGNORECASE):
-                      channel_suffix = "[A] Adrenaline (Alpha)"
+                      channel_suffix = "[A] 肾上腺素版 · Adrenaline (Alpha)"
                   else:
-                      channel_suffix = "[E] Endorphin (Stable)"
+                      channel_suffix = "[E] 内啡肽版 · Endorphin (Stable)"
                   changelog_entry = f"## {version} {channel_suffix}\n\n{cleaned}\n\n---\n\n"
                   header_match = re.match(r"^#\s+[^\n]+\n+", changelog_text)
                   if header_match:
@@ -203,7 +234,9 @@ jobs:
 
           repo = os.environ["REPO"]
           update_bytes = pathlib.Path("update.json").read_bytes()
-          version = json.loads(update_bytes.decode("utf-8"))["version"]
+          new_update_data = json.loads(update_bytes.decode("utf-8"))
+          version = new_update_data["version"]
+          new_version_code = int(new_update_data["versionCode"])
           entry_file = pathlib.Path("/tmp/bootvine_changelog_entry.md")
           changelog_entry = entry_file.read_text(encoding="utf-8") if entry_file.is_file() else ""
           heading_pattern = re.compile(
@@ -212,11 +245,23 @@ jobs:
 
           def build_changed_files(base_ref: str) -> list[dict[str, str]]:
               files: list[dict[str, str]] = []
-              # Always check update.json against base_ref
+              # Always check update.json against base_ref and enforce atomic Downgrade Guard
               base_update = subprocess.run(
                   ["git", "show", f"{base_ref}:update.json"],
                   capture_output=True,
               )
+              if base_update.returncode == 0:
+                  try:
+                      base_payload = json.loads(base_update.stdout.decode("utf-8"))
+                      base_vc = int(base_payload.get("versionCode") or 0)
+                      if base_vc > 0 and new_version_code < base_vc:
+                          print(
+                              f"::notice::Atomic downgrade guard against {base_ref}: "
+                              f"candidate versionCode={new_version_code} < {base_vc}; skipping commit."
+                          )
+                          return []
+                  except (ValueError, TypeError):
+                      pass
               if base_update.returncode != 0 or base_update.stdout != update_bytes:
                   files.append({
                       "path": "update.json",

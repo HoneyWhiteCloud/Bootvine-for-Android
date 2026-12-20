@@ -4,6 +4,75 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+SKIP_CHECKS=0
+PREBUILT_WEBROOT=""
+LOCAL_TEST=0
+SYNC_UPDATE_JSON=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build-android-module.sh [OPTIONS]
+
+Options:
+  --skip-checks                Skip host cargo clippy and cargo test (when already run in CI)
+  --prebuilt-webroot <dir>     Copy prebuilt production WebUI assets instead of invoking npm build
+  --local-test                 Only package arm64-v8a + universal ZIPs and exit
+  --sync-update-json           Also copy generated dist/update.json to repo root update.json
+  -h, --help                   Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --skip-checks)
+      SKIP_CHECKS=1
+      shift
+      ;;
+    --prebuilt-webroot)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "error: --prebuilt-webroot requires a directory path" >&2
+        exit 1
+      fi
+      PREBUILT_WEBROOT="$2"
+      shift 2
+      ;;
+    --prebuilt-webroot=*)
+      PREBUILT_WEBROOT="${1#*=}"
+      if [ -z "$PREBUILT_WEBROOT" ]; then
+        echo "error: --prebuilt-webroot requires a non-empty directory path" >&2
+        exit 1
+      fi
+      shift
+      ;;
+    --local-test)
+      LOCAL_TEST=1
+      shift
+      ;;
+    --sync-update-json)
+      SYNC_UPDATE_JSON=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ -n "$PREBUILT_WEBROOT" ]; then
+  if [ ! -d "$PREBUILT_WEBROOT" ]; then
+    echo "error: --prebuilt-webroot directory not found: $PREBUILT_WEBROOT" >&2
+    exit 1
+  fi
+  PREBUILT_WEBROOT="$(cd "$PREBUILT_WEBROOT" && pwd)"
+fi
+
 cd "$REPO_ROOT"
 
 VERSION="$(awk -F= '/^version=/{sub(/\r$/, "", $2); gsub(/[[:space:]]/, "", $2); print $2; exit}' packaging/ksu-module/module.prop)"
@@ -24,8 +93,12 @@ else
 fi
 mkdir -p "$CARGO_TARGET_DIR"
 
-cargo clippy -p bootvine-screen -p bootvine-android --all-targets -- -D warnings
-cargo test -p bootvine-screen -p bootvine-android
+if [ "$SKIP_CHECKS" -eq 0 ]; then
+  cargo clippy -p bootvine-screen -p bootvine-android --all-targets -- -D warnings
+  cargo test -p bootvine-screen -p bootvine-android
+else
+  echo "==> Skipping host cargo clippy & cargo test (--skip-checks)..."
+fi
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 if [ -z "$SDK_ROOT" ] && command -v cmd.exe >/dev/null 2>&1; then
@@ -179,35 +252,44 @@ if [[ "${STRIP_WEBUI_DEMO:-${GITHUB_ACTIONS:-false}}" == "true" || "${STRIP_WEBU
   STRIP_DEMO_FLAG="1"
 fi
 
-NPM_BIN="$(command -v npm || true)"
-if [ -z "$NPM_BIN" ]; then
-  echo "error: npm not found on PATH; install Node.js 22+ to build WebUI" >&2
-  exit 1
-fi
-
-if [[ "$NPM_BIN" == /mnt/* ]]; then
-  if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
-    echo "==> Installing WebUI dependencies via Windows npm interop..."
-    (cd "$REPO_ROOT/webui" && npm ci)
+if [ -n "$PREBUILT_WEBROOT" ]; then
+  if [ ! -s "$PREBUILT_WEBROOT/index.html" ] || [ ! -s "$PREBUILT_WEBROOT/app.js" ]; then
+    echo "error: --prebuilt-webroot ($PREBUILT_WEBROOT) must contain non-empty index.html and app.js" >&2
+    exit 1
   fi
-  WEBUI_TMP_OUT="$(mktemp -d "$REPO_ROOT/webui/.stage-webroot.XXXXXX")"
-  echo "==> Building WebUI bundle into staged webroot via Windows npm interop (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
-  (
-    cd "$REPO_ROOT/webui"
-    WSLENV="${WSLENV:+${WSLENV}:}STRIP_WEBUI_DEMO" \
-      STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" \
-      npm run build -- --outDir "$(basename "$WEBUI_TMP_OUT")" --emptyOutDir
-  )
-  cp -R -L "$WEBUI_TMP_OUT/." "$STAGE_BASE/webroot/"
-  rm -rf "$WEBUI_TMP_OUT"
-  WEBUI_TMP_OUT=""
+  echo "==> Copying prebuilt WebUI bundle from $PREBUILT_WEBROOT into staged webroot..."
+  cp -R -L "$PREBUILT_WEBROOT/." "$STAGE_BASE/webroot/"
 else
-  if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
-    echo "==> Installing WebUI dependencies..."
-    npm --prefix "$REPO_ROOT/webui" ci
+  NPM_BIN="$(command -v npm || true)"
+  if [ -z "$NPM_BIN" ]; then
+    echo "error: npm not found on PATH; install Node.js 22+ to build WebUI (or pass --prebuilt-webroot <dir>)" >&2
+    exit 1
   fi
-  echo "==> Building WebUI bundle into staged webroot (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
-  STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" npm --prefix "$REPO_ROOT/webui" run build -- --outDir "$STAGE_BASE/webroot" --emptyOutDir
+
+  if [[ "$NPM_BIN" == /mnt/* ]]; then
+    if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
+      echo "==> Installing WebUI dependencies via Windows npm interop..."
+      (cd "$REPO_ROOT/webui" && npm ci)
+    fi
+    WEBUI_TMP_OUT="$(mktemp -d "$REPO_ROOT/webui/.stage-webroot.XXXXXX")"
+    echo "==> Building WebUI bundle into staged webroot via Windows npm interop (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
+    (
+      cd "$REPO_ROOT/webui"
+      WSLENV="${WSLENV:+${WSLENV}:}STRIP_WEBUI_DEMO" \
+        STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" \
+        npm run build -- --outDir "$(basename "$WEBUI_TMP_OUT")" --emptyOutDir
+    )
+    cp -R -L "$WEBUI_TMP_OUT/." "$STAGE_BASE/webroot/"
+    rm -rf "$WEBUI_TMP_OUT"
+    WEBUI_TMP_OUT=""
+  else
+    if [ ! -d "$REPO_ROOT/webui/node_modules" ]; then
+      echo "==> Installing WebUI dependencies..."
+      npm --prefix "$REPO_ROOT/webui" ci
+    fi
+    echo "==> Building WebUI bundle into staged webroot (STRIP_WEBUI_DEMO=${STRIP_DEMO_FLAG})..."
+    STRIP_WEBUI_DEMO="$STRIP_DEMO_FLAG" npm --prefix "$REPO_ROOT/webui" run build -- --outDir "$STAGE_BASE/webroot" --emptyOutDir
+  fi
 fi
 
 if [ -n "$(find "$STAGE_BASE/webroot" -type l -print -quit)" ]; then
@@ -269,6 +351,7 @@ python3 "$SCRIPT_DIR/generate-build-info.py" \
   --bin "$CARGO_TARGET_DIR/i686-linux-android/release/bootvine-android"
 verify_no_cr "$STAGE_BASE/webroot/js/build-info.js"
 chmod 0755 \
+  "$STAGE_BASE/bin/bootvine-surface.jar" \
   "$STAGE_BASE/post-fs-data.sh" \
   "$STAGE_BASE/action.sh" \
   "$STAGE_BASE/customize.sh" \
@@ -286,7 +369,7 @@ package_single_abi() {
   cp -a "$STAGE_BASE/." "$pkg_stage/"
   cp "$CARGO_TARGET_DIR/$rust_target/release/bootvine-android" "$pkg_stage/bin/bootvine-android"
   printf '%s\n' "$ksu_arch" > "$pkg_stage/bin/target_arch"
-  chmod 0755 "$pkg_stage/bin/bootvine-android"
+  chmod -R 0755 "$pkg_stage/bin"
 
   local zip_name="bootvine-android-${VERSION}-${abi_suffix}.zip"
   local out_zip="$REPO_ROOT/dist/$zip_name"
@@ -308,11 +391,7 @@ package_universal() {
   cp "$CARGO_TARGET_DIR/armv7-linux-androideabi/release/bootvine-android" "$pkg_stage/bin/arm/bootvine-android"
   cp "$CARGO_TARGET_DIR/x86_64-linux-android/release/bootvine-android"    "$pkg_stage/bin/x64/bootvine-android"
   cp "$CARGO_TARGET_DIR/i686-linux-android/release/bootvine-android"      "$pkg_stage/bin/x86/bootvine-android"
-  chmod 0755 \
-    "$pkg_stage/bin/arm64/bootvine-android" \
-    "$pkg_stage/bin/arm/bootvine-android" \
-    "$pkg_stage/bin/x64/bootvine-android" \
-    "$pkg_stage/bin/x86/bootvine-android"
+  chmod -R 0755 "$pkg_stage/bin"
 
   local zip_name="bootvine-android-${VERSION}-universal.zip"
   local out_zip="$REPO_ROOT/dist/$zip_name"
@@ -325,7 +404,7 @@ package_universal() {
 }
 
 package_single_abi "arm64-v8a"   "arm64" "aarch64-linux-android"
-if [[ "${1:-}" == "--local-test" ]]; then
+if [ "$LOCAL_TEST" -eq 1 ]; then
   package_universal
   exit 0
 fi
@@ -346,6 +425,6 @@ cat > "$REPO_ROOT/dist/update.json" <<EOF
   "changelog": "https://raw.githubusercontent.com/HoneyWhiteCloud/Bootvine-for-Android/main/CHANGELOG.md"
 }
 EOF
-if [[ "${1:-}" == "--sync-update-json" ]]; then
+if [ "$SYNC_UPDATE_JSON" -eq 1 ]; then
   cp "$REPO_ROOT/dist/update.json" "$REPO_ROOT/update.json"
 fi

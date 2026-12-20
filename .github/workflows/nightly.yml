@@ -1,0 +1,276 @@
+name: Nightly & Canary Rolling Release
+
+on:
+  schedule:
+    # Daily at 18:00 UTC (02:00 UTC+8 Beijing Time) -> [M] Melatonin (Nightly)
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Rolling Neuro-Channel to publish (M = Melatonin Nightly, C = Cortisol Canary)"
+        required: false
+        default: "M"
+        type: choice
+        options:
+          - M
+          - C
+      target_version:
+        description: "Optional target base version X.Y.Z (defaults to next patch above released module.prop/tags)"
+        required: false
+        type: string
+      force:
+        description: "Build even if HEAD has no new commits since the last Nightly/Canary release"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Dry-run build & precheck without publishing a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-rolling-${{ inputs.channel || 'M' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  ANDROID_NDK_VERSION: "28.2.13676358"
+  ANDROID_PLATFORM_VERSION: "android-36"
+  ANDROID_BUILD_TOOLS_VERSION: "36.0.0"
+  NERD_FONTS_VERSION: "v3.3.0"
+
+jobs:
+  # ============================================================================
+  # Job 1: Fast Idle-Skip Check & Date-Based SemVer Tag Resolution (Seconds)
+  # ============================================================================
+  check:
+    name: Check New Commits & Resolve Rolling Tag
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      skip_reason: ${{ steps.resolve.outputs.skip_reason }}
+      module_version: ${{ steps.resolve.outputs.module_version }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_title: ${{ steps.resolve.outputs.release_title }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      anchor: ${{ steps.resolve.outputs.anchor }}
+      version_code: ${{ steps.resolve.outputs.version_code }}
+      expected_asset: ${{ steps.resolve.outputs.expected_asset }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+    steps:
+      - name: Checkout repository (full tags for idle-skip check)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve rolling SemVer tag & check whether main advanced
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'M' }}
+          INPUT_TARGET_VERSION: ${{ inputs.target_version || '' }}
+          INPUT_FORCE: ${{ inputs.force && 'true' || 'false' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: python3 ./scripts/neuro_channel.py resolve-rolling
+
+  # ============================================================================
+  # Job 2: Build, Validate, Attest & Publish Immutable Rolling Pre-release
+  # ============================================================================
+  publish-rolling:
+    name: Build & Publish Rolling Pre-release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync module.prop & WebUI version to rolling SemVer tag
+        env:
+          MODULE_VERSION: ${{ needs.check.outputs.module_version }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+        run: |
+          python3 ./scripts/neuro_channel.py apply-version \
+            --version "${MODULE_VERSION}" \
+            --version-code "${VERSION_CODE}"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, Build-Tools & NDK ${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+
+          PACKAGES=()
+          [ -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM_VERSION}" ] || PACKAGES+=("platforms;${ANDROID_PLATFORM_VERSION}")
+          [ -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS_VERSION}" ] || PACKAGES+=("build-tools;${ANDROID_BUILD_TOOLS_VERSION}")
+          [ -d "$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" ] || PACKAGES+=("ndk;${ANDROID_NDK_VERSION}")
+
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" --install "${PACKAGES[@]}"
+          fi
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Rust Android targets
+        run: |
+          rustup show active-toolchain
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android
+
+      - name: Cache Cargo rolling artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "android-nightly"
+
+      - name: Cache Nerd Font asset
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/bootvine-fonts
+          key: nerd-font-jetbrainsmono-${{ env.NERD_FONTS_VERSION }}
+
+      - name: Prepare Nerd Font & compile SurfaceHost DEX jar
+        run: bash ./scripts/prepare-ci-assets.sh
+
+      - name: Set up Node.js 22 for WebUI
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "webui/package-lock.json"
+
+      - name: Install WebUI dependencies & typecheck
+        run: |
+          npm --prefix webui ci
+          npm --prefix webui run typecheck
+
+      - name: Build multi-ABI rolling module ZIP
+        env:
+          BOOTVINE_BUILD_CHANNEL: prerelease
+          BOOTVINE_BUILD_SIGN_KEY: ${{ secrets.BOOTVINE_BUILD_SIGN_KEY }}
+          BOOTVINE_REQUIRE_SIGNATURE: ${{ needs.check.outputs.dry_run == 'false' && '1' || '0' }}
+        run: bash ./scripts/build-android-module.sh
+
+      - name: Verify stripped ELF binaries, 16KB alignment, ZIP byte checks & compose release notes
+        env:
+          MODULE_VERSION: ${{ needs.check.outputs.module_version }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+          EXPECTED_ASSET: ${{ needs.check.outputs.expected_asset }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
+          ANCHOR: ${{ needs.check.outputs.anchor }}
+          REPO: ${{ github.repository }}
+        run: |
+          for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
+            bin_path="target/$target/release/bootvine-android"
+            file_desc="$(file "$bin_path")"
+            if printf '%s\n' "$file_desc" | grep -q "not stripped" || ! printf '%s\n' "$file_desc" | grep -Eq '(^|, )stripped($|,)'; then
+              echo "::error::Packaged binary $bin_path is not stripped! ($file_desc)"
+              exit 1
+            fi
+          done
+
+          READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for target in aarch64-linux-android x86_64-linux-android; do
+            bin_path="target/$target/release/bootvine-android"
+            echo "Inspecting 64-bit binary $bin_path for 16KB (0x4000) page alignment on ALL LOAD segments..."
+            if ! "$READELF" -l "$bin_path" | awk '
+              function hex2dec(s,   i, c, v) {
+                sub(/^0[xX]/, "", s);
+                v = 0;
+                for (i = 1; i <= length(s); i++) {
+                  c = index("0123456789abcdef", tolower(substr(s, i, 1))) - 1;
+                  if (c < 0) return -1;
+                  v = v * 16 + c;
+                }
+                return v;
+              }
+              $1 == "LOAD" {
+                load_count++;
+                if (hex2dec($NF) < 16384) bad = 1;
+              }
+              END { exit (load_count > 0 && !bad) ? 0 : 1 }
+            '; then
+              echo "::error::$bin_path has missing or < 16KB (0x4000) LOAD segment alignment!"
+              "$READELF" -l "$bin_path"
+              exit 1
+            fi
+          done
+
+          python3 ./scripts/verify-module-zip.py dist/bootvine-android-*-*.zip
+          python3 ./scripts/neuro_channel.py compose-notes --force-git-log
+
+      - name: Precheck module.yaml & universal ZIP with KernelSU validator (dry-run)
+        id: ksu_precheck
+        uses: KernelSU-Modules/tools/actions/module-release@424471eacf6c0bd00e8e3708980f6b1882b5bf33
+        with:
+          zip: dist/bootvine-android-${{ needs.check.outputs.module_version }}-universal.zip
+          manifest: module.yaml
+          dry-run: true
+
+      - name: Attest SLSA build provenance (Sigstore / GitHub Artifact Attestations)
+        if: needs.check.outputs.dry_run == 'false'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: /tmp/${{ needs.check.outputs.expected_asset }}
+
+      - name: Publish atomic immutable rolling Pre-release (prerelease=true, make_latest=false)
+        id: rolling_release
+        if: needs.check.outputs.dry_run == 'false'
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          MODULE_VERSION: ${{ needs.check.outputs.module_version }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          TARGET_COMMITISH: ${{ github.sha }}
+          RELEASE_TITLE: ${{ needs.check.outputs.release_title }}
+          EXPECTED_ASSET: ${{ needs.check.outputs.expected_asset }}
+          VERSION_CODE: ${{ needs.check.outputs.version_code }}
+          PRERELEASE: "true"
+          MAKE_LATEST: "false"
+          REQUIRE_IMMUTABLE: "true"
+        run: |
+          python3 ./scripts/neuro_channel.py publish-github-release \
+            --zip "dist/bootvine-android-${MODULE_VERSION}-universal.zip" \
+            --notes-file dist/RELEASE_NOTES.md
+
+      - name: Record rolling release summary
+        env:
+          DRY_RUN: ${{ needs.check.outputs.dry_run }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
+          ASSET_NAME: ${{ steps.rolling_release.outputs.asset-name || steps.ksu_precheck.outputs.asset-name }}
+          SHA256: ${{ steps.rolling_release.outputs.sha256 || steps.ksu_precheck.outputs.sha256 }}
+          RELEASE_URL: ${{ steps.rolling_release.outputs.release-url || '' }}
+          VERSION_CODE: ${{ steps.rolling_release.outputs.version-code || steps.ksu_precheck.outputs.version-code }}
+        run: |
+          echo "Channel: [${CHANNEL}]"
+          echo "Asset: ${ASSET_NAME} (versionCode=${VERSION_CODE})"
+          echo "SHA-256: ${SHA256}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "Dry-run rolling precheck completed cleanly; no GitHub Release was published."
+          else
+            echo "Immutable Rolling Pre-release URL: ${RELEASE_URL}"
+          fi
