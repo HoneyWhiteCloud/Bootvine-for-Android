@@ -49,7 +49,7 @@ use self::{
         SurfaceBootState, SurfaceHostProcess, ZygoteRuntimeEnv, await_surface_handshake,
         build_surface_host_command, is_matching_running_zygote, parse_grid_handshake,
         parse_init_environ_exports, parse_state_line, parse_zygote_rc_setenv,
-        sanitize_preload_entries, spawn_surface_stdout_reader,
+        sanitize_preload_entries, set_fd_nonblocking, spawn_surface_stdout_reader,
     },
     watchers::{
         SingleInstanceGuard, VendorProbeCursor, poll_incremental_file,

@@ -9,6 +9,8 @@ use std::{
     str::from_utf8,
 };
 
+use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+
 const OFFICIAL_PUBLIC_MODULUS_HEX: &str = concat!(
     "ee0474db019ba14c429b460581bb353fe49c2b9697d231a7122a7506eb560ff5",
     "bda56ea31411ab944fa93a50f7033d2f28a13e21394ab0e6ad3e9a9012c75dd0",
@@ -22,6 +24,7 @@ const OFFICIAL_PUBLIC_MODULUS_HEX: &str = concat!(
 
 const RSA_BLOCK_BYTES: usize = 256;
 const RSA_LIMBS: usize = 32;
+const MAX_BUILD_INFO_BYTES: u64 = 256 * 1024;
 
 // RFC 8017 Section 9.2 ASN.1 DER DigestInfo prefix for SHA-256 (19 bytes)
 const SHA256_DER_PREFIX: [u8; 19] = [
@@ -318,15 +321,40 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-fn sha256_regular_file_hex(path: &Path) -> io::Result<String> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.file_type().is_file() {
+fn open_regular_file_nofollow(path: &Path) -> io::Result<File> {
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let stat = fstat(&fd).map_err(io::Error::from)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",
         ));
     }
-    let mut file = File::open(path)?;
+    Ok(File::from(fd))
+}
+
+fn read_build_info_js_nofollow(path: &Path) -> io::Result<String> {
+    let file = open_regular_file_nofollow(path)?;
+    let mut buf = String::new();
+    file.take(MAX_BUILD_INFO_BYTES + 1)
+        .read_to_string(&mut buf)?;
+    if u64::try_from(buf.len()).is_ok_and(|n| n <= MAX_BUILD_INFO_BYTES) {
+        Ok(buf)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-info.js exceeds size limit",
+        ))
+    }
+}
+
+fn sha256_regular_file_hex(path: &Path) -> io::Result<String> {
+    let mut file = open_regular_file_nofollow(path)?;
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -707,7 +735,9 @@ impl<'a> JsonCursor<'a> {
                 return None;
             }
             let val = self.parse_string()?;
-            map.insert(key, val);
+            if map.insert(key, val).is_some() {
+                return None;
+            }
             if self.consume_byte(b'}') {
                 return Some(map);
             }
@@ -719,12 +749,15 @@ impl<'a> JsonCursor<'a> {
 }
 
 fn extract_build_info_json(js_text: &str) -> Option<&str> {
-    let start = js_text.find('{')?;
-    let end = js_text.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    Some(&js_text[start..=end])
+    let trimmed = js_text.strip_suffix('\n').unwrap_or(js_text);
+    let raw_inner = if let Some(rest) = trimmed.strip_prefix("window.BootvineBuildInfo=") {
+        rest.strip_suffix(';')?
+    } else {
+        let rest = trimmed.strip_prefix("window.BootvineBuildInfo = Object.freeze(")?;
+        rest.strip_suffix(");")?
+    };
+    let json_slice = raw_inner.trim_ascii();
+    (json_slice.starts_with('{') && json_slice.ends_with('}')).then_some(json_slice)
 }
 
 fn parse_build_info_js(js_text: &str) -> Option<ParsedBuildInfo> {
@@ -750,14 +783,46 @@ fn parse_build_info_js(js_text: &str) -> Option<ParsedBuildInfo> {
                 return None;
             }
             match key.as_str() {
-                "schema" => schema = Some(cur.parse_u64()?),
-                "channel" => channel = Some(cur.parse_string()?),
-                "version" => version = Some(cur.parse_string()?),
-                "versionCode" => version_code = Some(cur.parse_u64()?),
-                "commit" => commit = Some(cur.parse_string()?),
-                "bins" => bins = Some(cur.parse_string_array()?),
-                "files" => files = Some(cur.parse_string_map()?),
-                "signature" => signature = Some(cur.parse_string()?),
+                "schema" => {
+                    if schema.replace(cur.parse_u64()?).is_some() {
+                        return None;
+                    }
+                }
+                "channel" => {
+                    if channel.replace(cur.parse_string()?).is_some() {
+                        return None;
+                    }
+                }
+                "version" => {
+                    if version.replace(cur.parse_string()?).is_some() {
+                        return None;
+                    }
+                }
+                "versionCode" => {
+                    if version_code.replace(cur.parse_u64()?).is_some() {
+                        return None;
+                    }
+                }
+                "commit" => {
+                    if commit.replace(cur.parse_string()?).is_some() {
+                        return None;
+                    }
+                }
+                "bins" => {
+                    if bins.replace(cur.parse_string_array()?).is_some() {
+                        return None;
+                    }
+                }
+                "files" => {
+                    if files.replace(cur.parse_string_map()?).is_some() {
+                        return None;
+                    }
+                }
+                "signature" => {
+                    if signature.replace(cur.parse_string()?).is_some() {
+                        return None;
+                    }
+                }
                 _ => return None,
             }
             if cur.consume_byte(b'}') {
@@ -924,7 +989,7 @@ pub fn verify_module_provenance_with_exe(
     running_exe: Option<&Path>,
 ) -> BuildProvenance {
     let info_path = module_dir.join("webroot/js/build-info.js");
-    let Ok(js_text) = fs::read_to_string(&info_path) else {
+    let Ok(js_text) = read_build_info_js_nofollow(&info_path) else {
         return BuildProvenance::default();
     };
     let Some(info) = parse_build_info_js(&js_text) else {
@@ -1216,6 +1281,92 @@ mod tests {
         // Injecting an untracked JS file under webroot/ must fail live integrity.
         fs::write(tmp.join("webroot/injected.js"), b"alert(1);\n").expect("write injected.js");
         assert!(!verify_live_files_on_disk(&tmp, &parsed, None));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_injected_build_info_wrapper_and_duplicate_json_keys() {
+        let bin_sha = "a".repeat(64);
+        let file_sha = "b".repeat(64);
+        let sig_zero = "0".repeat(512);
+        let json_obj = format!(
+            "{{\"bins\":[\"{bin_sha}\"],\"channel\":\"release\",\"commit\":\"abc1234\",\"files\":{{\"action.sh\":\"{file_sha}\",\"bin/bootvine-surface.jar\":\"{file_sha}\",\"fonts/bootvine-mono.ttf\":\"{file_sha}\",\"module.prop\":\"{file_sha}\",\"post-fs-data.sh\":\"{file_sha}\",\"webroot/app.js\":\"{file_sha}\",\"webroot/index.html\":\"{file_sha}\"}},\"schema\":1,\"signature\":\"{sig_zero}\",\"version\":\"v0.3.2\",\"versionCode\":3029000}}"
+        );
+
+        let canonical = format!("window.BootvineBuildInfo={json_obj};\n");
+        assert!(parse_build_info_js(&canonical).is_some());
+
+        let frozen = format!("window.BootvineBuildInfo = Object.freeze({json_obj});\n");
+        assert!(parse_build_info_js(&frozen).is_some());
+
+        // Appended or prepended arbitrary JS without braces must be rejected.
+        let trailing_same_line =
+            format!("window.BootvineBuildInfo={json_obj};fetch(\"https://evil.example\");\n");
+        assert!(parse_build_info_js(&trailing_same_line).is_none());
+
+        let trailing_next_line =
+            format!("window.BootvineBuildInfo={json_obj};\nfetch(\"https://evil.example\")\n");
+        assert!(parse_build_info_js(&trailing_next_line).is_none());
+
+        let prepended_js = format!("fetch(1);window.BootvineBuildInfo={json_obj};\n");
+        assert!(parse_build_info_js(&prepended_js).is_none());
+
+        let mismatched_wrapper = format!("window.BootvineBuildInfo={json_obj});\n");
+        assert!(parse_build_info_js(&mismatched_wrapper).is_none());
+
+        let comma_expression = format!("window.BootvineBuildInfo={json_obj},fetch(1);\n");
+        assert!(parse_build_info_js(&comma_expression).is_none());
+
+        // Duplicate top-level key must be rejected.
+        let dup_top = format!(
+            "window.BootvineBuildInfo={{\"bins\":[\"{bin_sha}\"],\"channel\":\"local\",\"channel\":\"release\",\"commit\":\"abc1234\",\"files\":{{}},\"schema\":1,\"signature\":\"{sig_zero}\",\"version\":\"v0.3.2\",\"versionCode\":3029000}};\n"
+        );
+        assert!(parse_build_info_js(&dup_top).is_none());
+
+        // Duplicate key inside `files` map must be rejected.
+        let dup_file = format!(
+            "window.BootvineBuildInfo={{\"bins\":[\"{bin_sha}\"],\"channel\":\"release\",\"commit\":\"abc1234\",\"files\":{{\"webroot/app.js\":\"{file_sha}\",\"webroot/app.js\":\"{bin_sha}\"}},\"schema\":1,\"signature\":\"{sig_zero}\",\"version\":\"v0.3.2\",\"versionCode\":3029000}};\n"
+        );
+        assert!(parse_build_info_js(&dup_file).is_none());
+    }
+
+    #[test]
+    fn rejects_symlink_and_oversized_build_info_or_tracked_files() {
+        use std::{os::unix::fs::symlink, process::id as current_pid};
+
+        let tmp = env::temp_dir().join(format!("bootvine-prov-nofollow-{}", current_pid()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("webroot/js")).expect("create webroot/js");
+
+        let real_file = tmp.join("real.txt");
+        fs::write(&real_file, b"payload").expect("write real file");
+        let link_file = tmp.join("link.txt");
+        symlink(&real_file, &link_file).expect("create symlink");
+        assert!(sha256_regular_file_hex(&real_file).is_ok());
+        assert!(sha256_regular_file_hex(&link_file).is_err());
+
+        // Symlink at webroot/js/build-info.js must be rejected by O_NOFOLLOW.
+        let real_info = tmp.join("real-build-info.js");
+        fs::write(
+            &real_info,
+            "window.BootvineBuildInfo={\"bins\":[],\"channel\":\"local\",\"commit\":\"dev\",\"files\":{},\"schema\":1,\"signature\":\"\",\"version\":\"v0.3.2\",\"versionCode\":3029000};\n",
+        )
+        .expect("write real-build-info.js");
+        let link_info = tmp.join("webroot/js/build-info.js");
+        symlink(&real_info, &link_info).expect("symlink build-info.js");
+        assert!(read_build_info_js_nofollow(&link_info).is_err());
+        let prov = verify_module_provenance_with_exe(&tmp, None);
+        assert!(!prov.official_signature_valid);
+        assert!(!prov.live_integrity_ok);
+        assert_eq!(prov.status, BuildStatus::Local);
+
+        // Oversized regular build-info.js (> 256 KiB) must be rejected.
+        let _ = fs::remove_file(&link_info);
+        let max_len = usize::try_from(MAX_BUILD_INFO_BYTES).expect("fits in usize");
+        let oversized = "x".repeat(max_len + 1);
+        fs::write(&link_info, oversized).expect("write oversized build-info.js");
+        assert!(read_build_info_js_nofollow(&link_info).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

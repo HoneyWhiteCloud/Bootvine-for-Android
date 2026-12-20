@@ -46,6 +46,9 @@ jobs:
           import urllib.request
           import zipfile
 
+          sys.path.insert(0, str(pathlib.Path("scripts").resolve()))
+          import neuro_channel
+
           repo = os.environ["REPO"]
           proc = subprocess.run(
               ["gh", "api", f"repos/{repo}/releases/latest"],
@@ -87,13 +90,37 @@ jobs:
               return 3
 
           chosen_asset = sorted(zip_assets, key=asset_priority)[0]
-          zip_url = chosen_asset["browser_download_url"]
-          print(f"Selected release asset: {chosen_asset['name']} -> {zip_url}")
+          try:
+              zip_url, expected_size, expected_sha256 = (
+                  neuro_channel.validate_release_asset_metadata(chosen_asset)
+              )
+          except neuro_channel.NeuroChannelError as err:
+              print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"Selected release asset: {chosen_asset['name']} "
+              f"({expected_size} bytes, sha256:{expected_sha256[:12]}...) -> {zip_url}"
+          )
 
           prop_values: dict[str, str] = {}
           req = urllib.request.Request(zip_url, headers={"User-Agent": "bootvine-update-sync"})
           with urllib.request.urlopen(req, timeout=60) as resp:
-              zip_bytes = resp.read()
+              zip_bytes = resp.read(neuro_channel.MAX_RELEASE_ASSET_BYTES + 1)
+
+          try:
+              actual_sha256 = neuro_channel.verify_downloaded_release_asset(
+                  zip_bytes,
+                  expected_size,
+                  expected_sha256,
+                  asset_name=chosen_asset["name"],
+              )
+          except neuro_channel.NeuroChannelError as err:
+              print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"Verified release asset {chosen_asset['name']} "
+              f"({len(zip_bytes)} bytes, sha256={actual_sha256})"
+          )
 
           with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
               prop_entry = next(
@@ -103,6 +130,11 @@ jobs:
               if not prop_entry:
                   raise SystemExit(
                       f"Release asset {chosen_asset['name']} is missing module.prop at archive root"
+                  )
+              if zf.getinfo(prop_entry).file_size > 65536:
+                  raise SystemExit(
+                      f"Release asset {chosen_asset['name']} has oversized module.prop "
+                      f"({zf.getinfo(prop_entry).file_size} bytes)"
                   )
               zip_prop = zf.read(prop_entry).decode("utf-8", errors="replace")
               for line in zip_prop.splitlines():
@@ -121,9 +153,6 @@ jobs:
 
           # Monotonic versionCode Downgrade Guard + [S] LTS isolation:
           # Never allow an LTS release or an older maintenance-line release to downgrade main:update.json.
-          sys.path.insert(0, str(pathlib.Path("scripts").resolve()))
-          import neuro_channel
-
           current_version_code = 0
           current_version = ""
           update_json_path = pathlib.Path("update.json")

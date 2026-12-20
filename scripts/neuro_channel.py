@@ -29,7 +29,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 PROJECT_NAME = "Bootvine for Android"
 REPO_SLUG_DEFAULT = "HoneyWhiteCloud/Bootvine-for-Android"
@@ -37,6 +37,8 @@ INT32_MAX = 2_147_483_647
 EPOCH_DATE = datetime.date(2026, 1, 1)
 MAX_DATE_SPAN_DAYS = 3000  # 2026-01-01 through 2034-03-19 (~8.21 years)
 UTC_PLUS_8 = datetime.timezone(datetime.timedelta(hours=8))
+MAX_RELEASE_ASSET_BYTES = 100 * 1024 * 1024  # 100 MiB download ceiling
+SHA256_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$", re.IGNORECASE)
 
 CHANNEL_SPECS: dict[str, dict[str, str]] = {
     "A": {"zh": "肾上腺素版", "en": "Adrenaline", "anchor": "Hotfix"},
@@ -381,16 +383,17 @@ def evaluate_sync_policy(
     dry_run: bool,
 ) -> tuple[bool, bool]:
     """Return (is_legacy_maintenance, should_sync_update_json)."""
-    if (
-        not dry_run
-        and channel == "E"
-        and main_version_code > 0
-        and version_code <= main_version_code
-    ):
-        raise NeuroChannelError(
-            f"[E] Stable release versionCode={version_code} must be strictly greater than "
-            f"main update.json versionCode={main_version_code}."
-        )
+    if not dry_run and not is_prerelease and main_version_code > 0:
+        if channel == "E" and version_code <= main_version_code:
+            raise NeuroChannelError(
+                f"[E] Stable release versionCode={version_code} must be strictly greater than "
+                f"main update.json versionCode={main_version_code}."
+            )
+        if channel == "A" and version_code == main_version_code:
+            raise NeuroChannelError(
+                f"[A] Hotfix release versionCode={version_code} must not equal "
+                f"main update.json versionCode={main_version_code}; increment patch version first."
+            )
 
     is_legacy_maintenance = (
         (not is_prerelease)
@@ -425,6 +428,69 @@ def check_downgrade_guard(
             f"< current main update.json versionCode={current_version_code}; skipping.",
         )
     return True, "ok"
+
+
+def validate_release_asset_metadata(
+    asset: Mapping[str, Any],
+    max_bytes: int = MAX_RELEASE_ASSET_BYTES,
+) -> tuple[str, int, str]:
+    """Validate GitHub Release asset URL, byte size cap, and sha256 API digest.
+
+    Returns (download_url, expected_size, expected_sha256_lower).
+    """
+    name = str(asset.get("name") or "<unnamed>")
+    url = str(asset.get("browser_download_url") or "").strip()
+    parsed_url = urllib.parse.urlsplit(url)
+    if parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise NeuroChannelError(
+            f"Release asset {name!r} has non-HTTPS or invalid download URL: {url!r}."
+        )
+
+    size = asset.get("size")
+    if (
+        not isinstance(size, int)
+        or isinstance(size, bool)
+        or size <= 0
+        or size > max_bytes
+    ):
+        raise NeuroChannelError(
+            f"Release asset {name!r} size={size!r} is outside allowed bounds (1..={max_bytes} bytes)."
+        )
+
+    raw_digest = str(asset.get("digest") or "").strip()
+    match = SHA256_DIGEST_RE.match(raw_digest)
+    if not match:
+        raise NeuroChannelError(
+            f"Release asset {name!r} is missing a valid sha256:<64-hex> API digest ({raw_digest!r})."
+        )
+    return url, size, match.group(1).lower()
+
+
+def verify_downloaded_release_asset(
+    zip_bytes: bytes,
+    expected_size: int,
+    expected_sha256: str,
+    asset_name: str = "",
+    max_bytes: int = MAX_RELEASE_ASSET_BYTES,
+) -> str:
+    """Verify downloaded release ZIP fits within cap, matches API size, and matches SHA-256 digest."""
+    label = asset_name or "<unnamed>"
+    if len(zip_bytes) > max_bytes:
+        raise NeuroChannelError(
+            f"Downloaded release asset {label!r} exceeded maximum allowed size ({max_bytes} bytes)."
+        )
+    if len(zip_bytes) != expected_size:
+        raise NeuroChannelError(
+            f"Downloaded release asset {label!r} byte length ({len(zip_bytes)}) "
+            f"does not match GitHub API size ({expected_size})."
+        )
+    actual_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+    if actual_sha256 != expected_sha256.lower():
+        raise NeuroChannelError(
+            f"Downloaded release asset {label!r} SHA-256 mismatch: "
+            f"computed {actual_sha256} != expected {expected_sha256.lower()}."
+        )
+    return actual_sha256
 
 
 def sanitize_version_for_asset(version: str) -> str:
@@ -1666,11 +1732,27 @@ class NeuroChannelSelfTest(unittest.TestCase):
         self.assertTrue(legacy)
         self.assertFalse(sync)
 
-        # [E] Regression below main must raise
+        # [E] Regression or equality against main must raise
         with self.assertRaises(NeuroChannelError):
             evaluate_sync_policy(
                 "E", False, parse_semver_tag("v0.3.3").version_code, main_vc, dry_run=False
             )
+        with self.assertRaises(NeuroChannelError):
+            evaluate_sync_policy("E", False, main_vc, main_vc, dry_run=False)
+
+        # [A] Non-prerelease Hotfix with equal versionCode against main must raise
+        with self.assertRaises(NeuroChannelError):
+            evaluate_sync_policy("A", False, main_vc, main_vc, dry_run=False)
+
+        # [A] Dry-run or prerelease Hotfix does not trip equal-versionCode guard
+        legacy, sync = evaluate_sync_policy("A", False, main_vc, main_vc, dry_run=True)
+        self.assertFalse(legacy)
+        self.assertFalse(sync)
+        legacy, sync = evaluate_sync_policy(
+            "A", True, parse_semver_tag("v0.4.0-rc.1").version_code, main_vc, dry_run=False
+        )
+        self.assertFalse(legacy)
+        self.assertFalse(sync)
 
         # Downgrade guard helper
         ok, _ = check_downgrade_guard(4_019_000, 4_009_000, "Bootvine v0.4.1 [E] Stable")
@@ -1715,6 +1797,56 @@ class NeuroChannelSelfTest(unittest.TestCase):
             "M", "20261221", "v0.3.99", existing_tags=["v0.3.99"]
         )
         self.assertEqual(p_wrap.tag, "v0.4.0-alpha.20261221")
+
+    def test_release_asset_metadata_and_digest_verification(self) -> None:
+        payload = b"PK\x03\x04bootvine-test-zip-bytes"
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        valid_asset = {
+            "name": "bootvine-3029000-v0.3.2.zip",
+            "browser_download_url": "https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases/download/v0.3.2/bootvine-3029000-v0.3.2.zip",
+            "size": len(payload),
+            "digest": f"sha256:{expected_sha.upper()}",
+        }
+        url, size, digest = validate_release_asset_metadata(valid_asset)
+        self.assertEqual(url, valid_asset["browser_download_url"])
+        self.assertEqual(size, len(payload))
+        self.assertEqual(digest, expected_sha)
+        self.assertEqual(
+            verify_downloaded_release_asset(
+                payload, size, digest, asset_name=valid_asset["name"]
+            ),
+            expected_sha,
+        )
+
+        # Non-HTTPS URL, bad sizes, and missing/invalid digests must fail.
+        bad_assets = [
+            {**valid_asset, "browser_download_url": "http://example.com/a.zip"},
+            {**valid_asset, "browser_download_url": "file:///tmp/a.zip"},
+            {**valid_asset, "size": 0},
+            {**valid_asset, "size": -1},
+            {**valid_asset, "size": True},
+            {**valid_asset, "size": MAX_RELEASE_ASSET_BYTES + 1},
+            {**valid_asset, "digest": ""},
+            {**valid_asset, "digest": None},
+            {**valid_asset, "digest": f"md5:{expected_sha}"},
+            {**valid_asset, "digest": "sha256:not-hex"},
+        ]
+        for bad in bad_assets:
+            with self.subTest(bad=bad):
+                with self.assertRaises(NeuroChannelError):
+                    validate_release_asset_metadata(bad)
+
+        # Oversized, truncated, or SHA-256-tampered payloads must fail.
+        with self.assertRaises(NeuroChannelError):
+            verify_downloaded_release_asset(
+                b"x" * 17, 17, expected_sha, max_bytes=16
+            )
+        with self.assertRaises(NeuroChannelError):
+            verify_downloaded_release_asset(payload[:-1], len(payload), expected_sha)
+        with self.assertRaises(NeuroChannelError):
+            verify_downloaded_release_asset(
+                payload[:-1] + b"X", len(payload), expected_sha
+            )
 
 
 def run_self_test() -> int:

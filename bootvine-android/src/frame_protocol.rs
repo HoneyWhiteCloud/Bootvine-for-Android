@@ -6,6 +6,7 @@ use ratatui_core::{
 };
 
 pub const FRAME_MAGIC: [u8; 4] = *b"BVF1";
+pub const MAX_GRID_CELLS: usize = 131_072;
 pub const CELL_FLAG_BOLD: u8 = 0x01;
 pub const CELL_FLAG_WIDE_LEAD: u8 = 0x02;
 pub const CELL_FLAG_SKIP_TRAIL: u8 = 0x04;
@@ -273,6 +274,9 @@ pub fn decode_frame_packet(packet: &[u8]) -> Option<DecodedFrame> {
     }
     let cols = u16::from_be_bytes([packet[4], packet[5]]);
     let rows = u16::from_be_bytes([packet[6], packet[7]]);
+    if cols == 0 || rows == 0 {
+        return None;
+    }
     let full_clear = packet[8] != 0;
     let count = usize::try_from(u32::from_be_bytes([
         packet[9], packet[10], packet[11], packet[12],
@@ -280,7 +284,7 @@ pub fn decode_frame_packet(packet: &[u8]) -> Option<DecodedFrame> {
     .inspect_err(|_| ())
     .ok()?;
     let max_cells = usize::from(cols).checked_mul(usize::from(rows))?;
-    if count > max_cells {
+    if max_cells > MAX_GRID_CELLS || count > max_cells {
         return None;
     }
     let mut cursor = 13usize;
@@ -388,6 +392,21 @@ mod tests {
         bogus_huge.push(0);
         bogus_huge.extend_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(decode_frame_packet(&bogus_huge), None);
+
+        // Zero or oversized grids (> MAX_GRID_CELLS) must be rejected even with count == 0.
+        for (bad_cols, bad_rows) in [
+            (0_u16, 10_u16),
+            (10_u16, 0_u16),
+            (513_u16, 256_u16),
+            (u16::MAX, u16::MAX),
+        ] {
+            let mut bad_hdr = Vec::new();
+            encode_unchanged_header_into(bad_cols, bad_rows, &mut bad_hdr);
+            assert_eq!(decode_frame_packet(&bad_hdr), None);
+        }
+        let mut max_ok_hdr = Vec::new();
+        encode_unchanged_header_into(512, 256, &mut max_ok_hdr);
+        assert!(decode_frame_packet(&max_ok_hdr).is_some());
 
         let mut long_buf = Buffer::empty(Rect::new(0, 0, 1, 1));
         let mut overlong = String::from("a");

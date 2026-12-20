@@ -7,6 +7,22 @@ use super::{
 fn parses_valid_grid_handshake_and_rejects_broken_pipe_lines() {
     assert_eq!(parse_grid_handshake("GRID 76 58 1\n"), Some((76, 58, true)));
     assert_eq!(parse_grid_handshake("GRID 30 12 0"), Some((40, 20, false)));
+    assert_eq!(
+        parse_grid_handshake("GRID 512 256 1"),
+        Some((512, 256, true))
+    );
+    assert_eq!(
+        parse_grid_handshake("GRID 256 512 0"),
+        Some((256, 512, false))
+    );
+    assert_eq!(parse_grid_handshake("GRID 513 256 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 512 257 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 512 512 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 65535 65535 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 0 40 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 80 0 1"), None);
+    assert_eq!(parse_grid_handshake("GRID 80 40 2"), None);
+    assert_eq!(parse_grid_handshake("GRID 80 40 1 extra"), None);
     assert_eq!(parse_grid_handshake(""), None);
     assert_eq!(parse_grid_handshake("FATAL EXCEPTION"), None);
 }
@@ -406,6 +422,71 @@ fn surface_handshake_enforces_timeout_and_skips_noise_lines() {
     assert_eq!(grid, (72, 44, true));
     noisy_proc.close_gracefully();
     assert!(noisy_proc.exited);
+}
+
+#[test]
+fn surface_send_frame_times_out_and_kills_hung_child_when_pipe_fills() {
+    use std::{
+        io::ErrorKind,
+        path::Path,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    use bootvine_android::monotonic_clock::monotonic_now;
+
+    use super::{SurfaceHostProcess, set_fd_nonblocking};
+
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+
+    let mut hung_child = Command::new("/bin/sh")
+        .args(["-c", "exec sleep 30"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn hung child");
+    let hung_stdin = hung_child.stdin.take().expect("stdin");
+    set_fd_nonblocking(&hung_stdin).expect("set stdin nonblocking");
+    let mut proc = SurfaceHostProcess {
+        child: hung_child,
+        stdin: Some(hung_stdin),
+        fade_out_ms: 2000,
+        exited: false,
+    };
+
+    let chunk = vec![0xAB_u8; 65_536];
+    let started = monotonic_now();
+    let mut timed_out_err = None;
+    for _ in 0..32 {
+        if let Err(err) = proc.send_frame_with_timeout(&chunk, Duration::from_millis(80)) {
+            timed_out_err = Some(err);
+            break;
+        }
+    }
+    let elapsed = monotonic_now()
+        .checked_sub(started)
+        .unwrap_or(Duration::ZERO);
+
+    let err = timed_out_err.expect("writing to unresponsive pipe must time out");
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "send_frame_with_timeout blocked too long: {elapsed:?}"
+    );
+    assert!(
+        proc.exited,
+        "hung SurfaceHost child must be killed and reaped"
+    );
+
+    // Subsequent graceful close must return immediately without waiting fade_out_ms + 800ms.
+    let close_start = monotonic_now();
+    proc.close_gracefully();
+    let close_elapsed = monotonic_now()
+        .checked_sub(close_start)
+        .unwrap_or(Duration::ZERO);
+    assert!(close_elapsed < Duration::from_millis(100));
 }
 
 #[test]

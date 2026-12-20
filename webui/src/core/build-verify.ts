@@ -168,6 +168,61 @@ export function buildCanonicalBytes(info: BuildInfoManifest): Uint8Array {
   return new TextEncoder().encode(lines.join("\n"));
 }
 
+function encodeJsonAsciiString(val: string): string {
+  return JSON.stringify(val).replace(
+    /[\u007f-\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+export function buildCanonicalBuildInfoJs(info: BuildInfoManifest): string {
+  const binsJson = `[${info.bins.map((h) => encodeJsonAsciiString(h)).join(",")}]`;
+  const fileEntries = Object.keys(info.files)
+    .sort()
+    .map((rel) => `${encodeJsonAsciiString(rel)}:${encodeJsonAsciiString(info.files[rel])}`)
+    .join(",");
+  const payloadJson =
+    `{"bins":${binsJson}` +
+    `,"channel":${encodeJsonAsciiString(info.channel)}` +
+    `,"commit":${encodeJsonAsciiString(info.commit)}` +
+    `,"files":{${fileEntries}}` +
+    `,"schema":${info.schema}` +
+    `,"signature":${encodeJsonAsciiString(info.signature)}` +
+    `,"version":${encodeJsonAsciiString(info.version)}` +
+    `,"versionCode":${info.versionCode}}`;
+  return `window.BootvineBuildInfo=${payloadJson};\n`;
+}
+
+export function expectedBuildInfoJsSha256(info: BuildInfoManifest): string {
+  const bytes = sha256Bytes(new TextEncoder().encode(buildCanonicalBuildInfoJs(info)));
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export function extractBuildInfoJson(jsText: string): string | null {
+  const trimmed = jsText.endsWith("\n") ? jsText.slice(0, -1) : jsText;
+  let rawInner: string;
+  if (trimmed.startsWith("window.BootvineBuildInfo=")) {
+    const rest = trimmed.slice("window.BootvineBuildInfo=".length);
+    if (!rest.endsWith(";")) return null;
+    rawInner = rest.slice(0, -1);
+  } else if (trimmed.startsWith("window.BootvineBuildInfo = Object.freeze(")) {
+    const rest = trimmed.slice("window.BootvineBuildInfo = Object.freeze(".length);
+    if (!rest.endsWith(");")) return null;
+    rawInner = rest.slice(0, -2);
+  } else {
+    return null;
+  }
+  const jsonSlice = rawInner.trim();
+  if (!jsonSlice.startsWith("{") || !jsonSlice.endsWith("}")) {
+    return null;
+  }
+  return jsonSlice;
+}
+
 export function validateManifestShape(info: unknown): info is BuildInfoManifest {
   if (!info || typeof info !== "object") return false;
   const cand = info as Partial<BuildInfoManifest>;
@@ -423,7 +478,11 @@ export async function verifyLiveFilesOnDisk(
   info: BuildInfoManifest
 ): Promise<{ status: "ok" | "mismatch" | "timeout" }> {
   const fileKeys = Object.keys(info.files).filter(isSafeRelPath).sort();
-  const quotedTargets = ["'bin/bootvine-android'", ...fileKeys.map((p) => `'${p}'`)].join(" ");
+  const quotedTargets = [
+    "'bin/bootvine-android'",
+    "'webroot/js/build-info.js'",
+    ...fileKeys.map((p) => `'${p}'`),
+  ].join(" ");
   const cmd =
     `cd "${MODULE_DIR}" 2>/dev/null || exit 2; ` +
     `(command -v sha256sum >/dev/null 2>&1 && sha256sum -- ${quotedTargets}) || ` +
@@ -442,7 +501,12 @@ export async function verifyLiveFilesOnDisk(
       }
     }
     const liveBinHash = observed.get("bin/bootvine-android");
-    if (liveBinHash && info.bins.includes(liveBinHash)) {
+    const liveBuildInfoHash = observed.get("webroot/js/build-info.js");
+    if (
+      liveBinHash &&
+      info.bins.includes(liveBinHash) &&
+      liveBuildInfoHash === expectedBuildInfoJsSha256(info)
+    ) {
       const allMatch = fileKeys.every((rel) => observed.get(rel) === info.files[rel]);
       if (allMatch) return { status: "ok" };
     }

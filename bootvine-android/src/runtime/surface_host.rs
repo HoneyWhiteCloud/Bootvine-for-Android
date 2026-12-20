@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    io::{self, BufRead, BufReader, ErrorKind, Write},
+    io::{self, BufRead, BufReader, ErrorKind},
     mem::take,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -14,7 +14,14 @@ use std::{
 
 use bootvine_android::{
     android_config::{FullAndroidConfig, IconMode, decode_utf8_lenient},
+    frame_protocol::MAX_GRID_CELLS,
     monotonic_clock::monotonic_now,
+};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fd::AsFd,
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    io::{Errno, write as rustix_write},
 };
 
 use super::is_sys_boot_completed;
@@ -49,6 +56,13 @@ const ZYGOTE_RC_CANDIDATES: &[&str] = &[
 
 const INIT_ENVIRON_RC_CANDIDATES: &[&str] =
     &["/system/etc/init/hw/init.environ.rc", "/init.environ.rc"];
+const FRAME_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
+const MAX_HANDSHAKE_COLS: u16 = 512;
+const MAX_HANDSHAKE_ROWS: u16 = 512;
+const FRAME_WRITE_FALLBACK_POLL: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 250_000_000,
+};
 
 const PASSTHROUGH_ZYGOTE_ENV_KEYS: &[&str] = &[
     "ANDROID_ROOT",
@@ -69,6 +83,87 @@ const PASSTHROUGH_ZYGOTE_ENV_KEYS: &[&str] = &[
     "VIRTGPU_KUMQUAT",
     "VIRTGPU_KUMQUAT_SOCKET",
 ];
+
+pub(super) fn set_fd_nonblocking(fd: impl AsFd) -> io::Result<()> {
+    let flags = fcntl_getfl(&fd).map_err(io::Error::from)?;
+    fcntl_setfl(&fd, flags | OFlags::NONBLOCK).map_err(io::Error::from)
+}
+
+pub(super) fn write_all_nonblocking_with_timeout(
+    fd: impl AsFd,
+    mut packet: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let deadline = monotonic_now()
+        .checked_add(timeout)
+        .unwrap_or(Duration::MAX);
+
+    while !packet.is_empty() {
+        match rustix_write(&fd, packet) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    ErrorKind::WriteZero,
+                    "SurfaceHost stdin write returned 0 bytes",
+                ));
+            }
+            Ok(written) => {
+                packet = &packet[written..];
+            }
+            Err(Errno::INTR) => {
+                if monotonic_now() >= deadline {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        "SurfaceHost stdin write timed out",
+                    ));
+                }
+            }
+            Err(err) if err == Errno::AGAIN || err == Errno::WOULDBLOCK => {
+                let Some(remaining) = deadline
+                    .checked_sub(monotonic_now())
+                    .filter(|dur| !dur.is_zero())
+                else {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        "SurfaceHost stdin write timed out",
+                    ));
+                };
+                let ts = Timespec::try_from(remaining).unwrap_or(FRAME_WRITE_FALLBACK_POLL);
+                let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+                match poll(&mut fds, Some(&ts)) {
+                    Ok(0) => {
+                        if monotonic_now() >= deadline {
+                            return Err(io::Error::new(
+                                ErrorKind::TimedOut,
+                                "SurfaceHost stdin write timed out",
+                            ));
+                        }
+                    }
+                    Ok(_) => {
+                        let revents = fds[0].revents();
+                        if revents.contains(PollFlags::NVAL) {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidInput,
+                                "SurfaceHost stdin fd invalid",
+                            ));
+                        }
+                        if revents.intersects(PollFlags::ERR | PollFlags::HUP)
+                            && !revents.contains(PollFlags::OUT)
+                        {
+                            return Err(io::Error::new(
+                                ErrorKind::BrokenPipe,
+                                "SurfaceHost stdin closed",
+                            ));
+                        }
+                    }
+                    Err(Errno::INTR) => {}
+                    Err(poll_err) => return Err(io::Error::from(poll_err)),
+                }
+            }
+            Err(other_err) => return Err(io::Error::from(other_err)),
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct SurfaceHostProcess {
     pub(super) child: Child,
@@ -103,6 +198,27 @@ impl SurfaceHostProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.exited = true;
+    }
+
+    pub(super) fn send_frame_with_timeout(
+        &mut self,
+        packet: &[u8],
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let result = {
+            let stdin = self
+                .stdin
+                .as_ref()
+                .ok_or_else(|| io::Error::new(ErrorKind::BrokenPipe, "SurfaceHost stdin closed"))?;
+            write_all_nonblocking_with_timeout(stdin, packet, timeout)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let status_note = self.kill_and_reap();
+                Err(io::Error::new(err.kind(), format!("{err} ({status_note})")))
+            }
+        }
     }
 
     pub(super) fn kill_and_reap(&mut self) -> String {
@@ -572,6 +688,12 @@ impl SurfaceSession {
             let _ = child.wait();
             return Err(io::Error::other("missing stdin from SurfaceHost"));
         };
+        if let Err(err) = set_fd_nonblocking(&stdin) {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
         let mut proc = SurfaceHostProcess {
             child,
             stdin: Some(stdin),
@@ -626,13 +748,8 @@ impl SurfaceSession {
     }
 
     pub(super) fn send_frame(&mut self, packet: &[u8]) -> io::Result<()> {
-        let stdin = self
-            .proc
-            .stdin
-            .as_mut()
-            .ok_or_else(|| io::Error::new(ErrorKind::BrokenPipe, "SurfaceHost stdin closed"))?;
-        stdin.write_all(packet)?;
-        stdin.flush()
+        self.proc
+            .send_frame_with_timeout(packet, FRAME_WRITE_TIMEOUT)
     }
 
     pub(super) fn close(mut self) {
@@ -645,8 +762,24 @@ pub(super) fn parse_grid_handshake(line: &str) -> Option<(u16, u16, bool)> {
     let mut parts = rest.split_whitespace();
     let cols: u16 = parts.next()?.parse().inspect_err(|_| ()).ok()?;
     let rows: u16 = parts.next()?.parse().inspect_err(|_| ()).ok()?;
-    let nerd = parts.next()? == "1";
-    Some((cols.max(40), rows.max(20), nerd))
+    if cols == 0 || rows == 0 || cols > MAX_HANDSHAKE_COLS || rows > MAX_HANDSHAKE_ROWS {
+        return None;
+    }
+    let nerd = match parts.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    let clamped_cols = cols.max(40);
+    let clamped_rows = rows.max(20);
+    let total_cells = usize::from(clamped_cols).checked_mul(usize::from(clamped_rows))?;
+    if total_cells > MAX_GRID_CELLS {
+        return None;
+    }
+    Some((clamped_cols, clamped_rows, nerd))
 }
 
 pub(super) fn parse_state_line(line: &str) -> Option<(bool, bool)> {

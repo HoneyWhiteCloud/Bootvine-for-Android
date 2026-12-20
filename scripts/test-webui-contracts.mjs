@@ -7,7 +7,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { generateKeyPairSync, sign as cryptoSign, webcrypto } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as cryptoSign, webcrypto } from "node:crypto";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -30,7 +30,7 @@ function buildTestBundle() {
     'import * as appStore from "./state/appStore";',
     'import * as configStore from "./state/configStore";',
     'import { buildVerifyController } from "./state/buildVerify";',
-    'import { OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape } from "./core/build-verify";',
+    'import { OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk } from "./core/build-verify";',
     'import * as theme from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
     'import * as overlayHistory from "./core/overlay-history";',
@@ -44,7 +44,7 @@ function buildTestBundle() {
     'import { splitOptionLabel } from "./components/Md3Select";',
     'import * as tuiSim from "./engine/tui-simulator";',
     'import * as simulatorStore from "./state/simulatorStore";',
-    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBytes, validateManifestShape, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
   ].join("\n");
 
   const res = esbuild.buildSync({
@@ -1604,7 +1604,10 @@ test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus &
   const {
     constants,
     OFFICIAL_PUBLIC_MODULUS_HEX: tsModulusHex,
+    buildCanonicalBuildInfoJs,
     buildCanonicalBytes,
+    expectedBuildInfoJsSha256,
+    extractBuildInfoJson,
     buildVerifyController,
     validateManifestShape,
   } = ctx.__testExports;
@@ -1715,6 +1718,16 @@ test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus &
     assert.ok(parsedInfo.files["webroot/assets/style.css"]);
     assert.equal("webroot/js/build-info.js" in parsedInfo.files, false);
 
+    // Exact byte-for-byte & SHA-256 parity between Python generate-build-info.py and TS verifier.
+    assert.equal(buildCanonicalBuildInfoJs(parsedInfo), emittedJs);
+    assert.equal(
+      expectedBuildInfoJsSha256(parsedInfo),
+      createHash("sha256").update(emittedJs, "utf8").digest("hex")
+    );
+    assert.ok(extractBuildInfoJson(emittedJs));
+    assert.equal(extractBuildInfoJson(`${emittedJs};fetch("https://evil.example");\n`), null);
+    assert.equal(extractBuildInfoJson(`fetch(1);${emittedJs}`), null);
+
     // Fetch exact Python build_canonical_message output via importlib and compare byte-for-byte with TS.
     const pyCanonBase64 = execFileSync(
       pythonBin,
@@ -1761,6 +1774,49 @@ test("provenance tri-layer parity: Rust, Python, and TS share RSA-2048 modulus &
   } finally {
     fs.rmSync(stageTmp, { recursive: true, force: true });
   }
+});
+
+test("build-verify.ts verifyLiveFilesOnDisk checks webroot/js/build-info.js canonical hash and rejects appended JS", async () => {
+  const ctx = createWebUiContext();
+  const { buildCanonicalBuildInfoJs, expectedBuildInfoJsSha256, verifyLiveFilesOnDisk } =
+    ctx.__testExports;
+
+  const manifest = makeSampleManifest();
+  const validBuildInfoJs = buildCanonicalBuildInfoJs(manifest);
+  const expectedInfoSha = expectedBuildInfoJsSha256(manifest);
+  const tamperedInfoSha = createHash("sha256")
+    .update(`${validBuildInfoJs};fetch("https://evil.example")\n`, "utf8")
+    .digest("hex");
+
+  const makeShaOutput = (buildInfoSha) => {
+    const lines = [
+      `${manifest.bins[0]}  bin/bootvine-android`,
+      `${buildInfoSha}  webroot/js/build-info.js`,
+      ...Object.keys(manifest.files)
+        .sort()
+        .map((rel) => `${manifest.files[rel]}  ${rel}`),
+    ];
+    return `${lines.join("\n")}\n`;
+  };
+
+  let lastCommand = "";
+  let nextBuildInfoSha = expectedInfoSha;
+  ctx.ksu = {
+    exec(command, _opts, cbName) {
+      lastCommand = String(command);
+      queueMicrotask(() => {
+        ctx[cbName](0, makeShaOutput(nextBuildInfoSha), "");
+      });
+    },
+  };
+
+  const okRes = await verifyLiveFilesOnDisk(manifest);
+  assert.match(lastCommand, /'webroot\/js\/build-info\.js'/);
+  assert.equal(okRes.status, "ok");
+
+  nextBuildInfoSha = tamperedInfoSha;
+  const tamperedRes = await verifyLiveFilesOnDisk(manifest);
+  assert.equal(tamperedRes.status, "mismatch");
 });
 
 test("AppShell selectNextDeferredTab yields remaining tabs in order without repeats", () => {
