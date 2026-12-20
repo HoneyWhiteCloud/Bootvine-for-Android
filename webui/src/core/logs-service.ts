@@ -15,6 +15,7 @@ import {
   execRootWithTimeout,
   shQuote,
   utf8ToBase64,
+  writeBase64FileChunked,
 } from "./bridge";
 import { localizeCheckItem } from "./compat-helpers";
 import { CONFIG_PATH, LOG_PATH, MODULE_DIR, MODULE_VERSION } from "./constants";
@@ -294,46 +295,16 @@ export async function saveDiagnosticLogToPath(dir: string, rawFileName: string):
 
     let writeErr: string | null = null;
     if (detectNativeBridge()) {
-      const tmpPath = `${fullPath}.tmp`;
-      const MAX_B64_CHUNK = 49152;
-      const mkdirRes = await execRootWithTimeout(
-        `mkdir -p ${shQuote(targetDir)} && rm -f ${shQuote(tmpPath)}`,
-        2500
-      );
-      if (mkdirRes.errno !== 0) {
-        writeErr = mkdirRes.stderr || `errno=${mkdirRes.errno}`;
+      const writeRes = await writeBase64FileChunked(fullPath, b64, { parentDir: targetDir });
+      if (!writeRes.ok) {
+        writeErr = writeRes.error;
       } else {
-        const totalChunks = Math.max(1, Math.ceil(b64.length / MAX_B64_CHUNK));
-        for (let i = 0; i < totalChunks; i += 1) {
-          const chunk = b64.slice(i * MAX_B64_CHUNK, (i + 1) * MAX_B64_CHUNK);
-          const redir = i === 0 ? ">" : ">>";
-          const chunkCmd = `printf '%s' '${chunk}' | /system/bin/base64 -d ${redir} ${shQuote(tmpPath)}`;
-          const chunkRes = await execRootWithTimeout(chunkCmd, 3500);
-          if (chunkRes.errno !== 0) {
-            writeErr = chunkRes.stderr || `errno=${chunkRes.errno}`;
-            break;
-          }
-        }
-
-        if (writeErr !== null) {
-          await execRootWithTimeout(`rm -f ${shQuote(tmpPath)} 2>/dev/null`, 1200);
-        } else {
-          const finalizeRes = await execRootWithTimeout(
-            `[ -s ${shQuote(tmpPath)} ] && mv -f ${shQuote(tmpPath)} ${shQuote(fullPath)}`,
-            2500
-          );
-          if (finalizeRes.errno !== 0) {
-            await execRootWithTimeout(`rm -f ${shQuote(tmpPath)} 2>/dev/null`, 1200);
-            writeErr = finalizeRes.stderr || `errno=${finalizeRes.errno}`;
-          } else {
-            await execRootWithTimeout(
-              `chmod 0664 ${shQuote(fullPath)} 2>/dev/null; ` +
-                `/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${shQuote("file://" + fullPath)} >/dev/null 2>&1; ` +
-                `true`,
-              2500
-            );
-          }
-        }
+        await execRootWithTimeout(
+          `chmod 0664 ${shQuote(fullPath)} 2>/dev/null; ` +
+            `/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${shQuote("file://" + fullPath)} >/dev/null 2>&1; ` +
+            `true`,
+          2500
+        );
       }
     } else {
       writeErr = "native bridge unavailable";

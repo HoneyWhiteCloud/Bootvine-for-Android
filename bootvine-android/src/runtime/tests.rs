@@ -239,29 +239,28 @@ fn matches_running_zygote_by_exe_and_dual_zygote_argv0() {
 
 #[test]
 fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
-    use std::{
-        io::Cursor,
-        sync::{atomic::AtomicBool, mpsc},
-        time::Duration,
-    };
+    use std::{io::Cursor, sync::atomic::AtomicBool, time::Duration};
 
     use bootvine_android::boot_events::AndroidEvent;
 
-    use super::read_logcat_stream_with_clock;
+    use super::{bounded_live_event_channel, read_logcat_stream_with_clock};
 
     let mut payload = Vec::new();
     payload.extend_from_slice(b"12.000 1000 100 100 I VendorTag: garbage \xff\xfe\xfd bytes\n");
     payload
         .extend_from_slice(b"13.250 1000 1234 1234 I SystemServiceManager: Starting phase 500\n");
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = bounded_live_event_channel(64);
     let stop = AtomicBool::new(false);
     let mut reader = Cursor::new(payload);
     let keep_going =
         read_logcat_stream_with_clock(&mut reader, &tx, true, &stop, || Duration::from_secs(20));
     assert!(keep_going);
 
-    let events: Vec<AndroidEvent> = rx.try_iter().collect();
+    let mut events = Vec::new();
+    while let Some(ev) = rx.try_recv() {
+        events.push(ev);
+    }
     assert_eq!(
         events,
         vec![AndroidEvent::BootPhase {
@@ -273,16 +272,12 @@ fn logcat_stream_survives_invalid_utf8_and_delivers_subsequent_events() {
 
 #[test]
 fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
-    use std::{
-        io::Cursor,
-        sync::{atomic::AtomicBool, mpsc},
-        time::Duration,
-    };
+    use std::{io::Cursor, sync::atomic::AtomicBool, time::Duration};
 
     use bootvine_android::{boot_report::CaptureMode, synthesizer::AndroidBootSynthesizer};
     use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
 
-    use super::read_logcat_stream_with_clock;
+    use super::{bounded_live_event_channel, read_logcat_stream_with_clock};
 
     // Simulates OnePlus 13 (CPH2653) cold boot where time_daemon steps CLOCK_REALTIME
     // mid-boot after logcat -v monotonic already cached its initial conversion offset.
@@ -305,7 +300,7 @@ fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
         Duration::from_millis(11_477),
     ]
     .into_iter();
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = bounded_live_event_channel(64);
     let stop = AtomicBool::new(false);
     let mut reader = Cursor::new(stream.as_bytes());
     let keep_going = read_logcat_stream_with_clock(&mut reader, &tx, true, &stop, || {
@@ -315,7 +310,7 @@ fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
 
     let mut synth = AndroidBootSynthesizer::new();
     let _ = synth.opening_changes();
-    for event in rx.try_iter() {
+    while let Some(event) = rx.try_recv() {
         let _ = synth.ingest(event);
     }
 
@@ -348,6 +343,71 @@ fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
     assert_eq!(pms.started_ms, 9_919);
     assert_eq!(pms.finished_ms, 11_477);
     assert_eq!(pms.duration_ms, 1_558);
+}
+
+#[test]
+fn bounded_line_reader_and_event_queue_cap_memory_and_preserve_milestones() {
+    use std::{io::Cursor, sync::atomic::AtomicBool, time::Duration};
+
+    use bootvine_android::boot_events::AndroidEvent;
+
+    use super::{
+        MAX_STREAM_LINE_BYTES, bounded_live_event_channel, read_bounded_line,
+        read_logcat_stream_with_clock,
+    };
+
+    // 1. Overlong 200 KiB line is capped at MAX_STREAM_LINE_BYTES and drains cleanly to '\n'.
+    let mut overlong = vec![b'A'; 200 * 1024];
+    overlong.push(b'\n');
+    overlong
+        .extend_from_slice(b"14.500 1000 1234 1234 I SystemServiceManager: Starting phase 600\n");
+    let mut cursor = Cursor::new(overlong.as_slice());
+    let mut line_buf = Vec::new();
+    let consumed = read_bounded_line(&mut cursor, &mut line_buf, MAX_STREAM_LINE_BYTES)
+        .expect("read overlong line");
+    assert_eq!(consumed, 200 * 1024 + 1);
+    assert_eq!(line_buf.len(), MAX_STREAM_LINE_BYTES);
+
+    // 2. Full logcat reader survives the 200 KiB line and still parses the subsequent BootPhase.
+    let (tx, rx) = bounded_live_event_channel(4);
+    let stop = AtomicBool::new(false);
+    let mut stream_reader = Cursor::new(overlong);
+    assert!(read_logcat_stream_with_clock(
+        &mut stream_reader,
+        &tx,
+        true,
+        &stop,
+        || Duration::from_secs(20),
+    ));
+    assert_eq!(
+        rx.try_recv(),
+        Some(AndroidEvent::BootPhase {
+            at: Duration::from_millis(14_500),
+            phase: 600,
+        })
+    );
+
+    // 3. Flooding low-priority events never blocks, counts drops, and preserves high-priority events.
+    let (flood_tx, flood_rx) = bounded_live_event_channel(4);
+    for idx in 0_u64..20 {
+        assert!(flood_tx.send_event(AndroidEvent::SystemTimingBegin {
+            at: Duration::from_millis(idx),
+            tag: format!("Spam{idx}"),
+            tid: 1,
+        }));
+    }
+    let milestone = AndroidEvent::BootPhase {
+        at: Duration::from_secs(15),
+        phase: 1000,
+    };
+    assert!(flood_tx.send_event(milestone.clone()));
+    assert_eq!(flood_rx.take_dropped_count(), 16);
+
+    let mut drained = Vec::new();
+    while let Some(ev) = flood_rx.try_recv() {
+        drained.push(ev);
+    }
+    assert!(drained.contains(&milestone));
 }
 
 #[test]

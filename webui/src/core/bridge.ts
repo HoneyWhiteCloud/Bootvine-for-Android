@@ -157,6 +157,75 @@ export function shQuote(str: unknown): string {
   return `'${String(str ?? "").replace(/'/g, "'\\''")}'`;
 }
 
+export const MAX_B64_WRITE_CHUNK = 49152; // 36 KiB raw / 48 KiB Base64 (exact multiple of 4)
+
+export interface WriteBase64FileOptions {
+  mode?: string;
+  parentDir?: string;
+  allowEmpty?: boolean;
+}
+
+export async function writeBase64FileChunked(
+  targetPath: string,
+  b64: string,
+  opts: WriteBase64FileOptions = {}
+): Promise<{ ok: boolean; error: string }> {
+  if (!/^[A-Za-z0-9+/=]*$/.test(b64)) {
+    return { ok: false, error: "invalid base64 payload" };
+  }
+  const mode = opts.mode;
+  if (mode !== undefined && !/^[0-7]{3,4}$/.test(mode)) {
+    return { ok: false, error: `invalid file mode: ${mode}` };
+  }
+  const tmpPath = `${targetPath}.tmp`;
+  const qTmp = shQuote(tmpPath);
+  const qTarget = shQuote(targetPath);
+  const modeSuffix = mode ? ` && chmod ${mode} ${qTarget}` : "";
+  const nonEmptyGuard = opts.allowEmpty ? "" : `[ -s ${qTmp} ] && `;
+
+  if (!opts.parentDir && b64.length <= MAX_B64_WRITE_CHUNK) {
+    const singleCmd =
+      `{ printf '%s' '${b64}' | /system/bin/base64 -d > ${qTmp} && ` +
+      `${nonEmptyGuard}mv -f ${qTmp} ${qTarget}${modeSuffix}; } || ` +
+      `{ rc=$?; rm -f ${qTmp} 2>/dev/null; exit "$rc"; }`;
+    const res = await execRootWithTimeout(singleCmd, 4000);
+    if (res.errno !== 0) {
+      return { ok: false, error: res.stderr || `errno=${res.errno}` };
+    }
+    return { ok: true, error: "" };
+  }
+
+  const prepCmd = opts.parentDir
+    ? `mkdir -p ${shQuote(opts.parentDir)} && rm -f ${qTmp}`
+    : `rm -f ${qTmp}`;
+  const prepRes = await execRootWithTimeout(prepCmd, 2500);
+  if (prepRes.errno !== 0) {
+    return { ok: false, error: prepRes.stderr || `errno=${prepRes.errno}` };
+  }
+
+  const totalChunks = Math.max(1, Math.ceil(b64.length / MAX_B64_WRITE_CHUNK));
+  for (let i = 0; i < totalChunks; i += 1) {
+    const chunk = b64.slice(i * MAX_B64_WRITE_CHUNK, (i + 1) * MAX_B64_WRITE_CHUNK);
+    const redir = i === 0 ? ">" : ">>";
+    const chunkCmd = `printf '%s' '${chunk}' | /system/bin/base64 -d ${redir} ${qTmp}`;
+    const chunkRes = await execRootWithTimeout(chunkCmd, 3500);
+    if (chunkRes.errno !== 0) {
+      await execRootWithTimeout(`rm -f ${qTmp} 2>/dev/null`, 1200);
+      return { ok: false, error: chunkRes.stderr || `errno=${chunkRes.errno}` };
+    }
+  }
+
+  const finalizeRes = await execRootWithTimeout(
+    `${nonEmptyGuard}mv -f ${qTmp} ${qTarget}${modeSuffix}`,
+    2500
+  );
+  if (finalizeRes.errno !== 0) {
+    await execRootWithTimeout(`rm -f ${qTmp} 2>/dev/null`, 1200);
+    return { ok: false, error: finalizeRes.stderr || `errno=${finalizeRes.errno}` };
+  }
+  return { ok: true, error: "" };
+}
+
 export function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
   if (raw === "" || raw === null || raw === undefined) return fallback;
   const n = Number(raw);

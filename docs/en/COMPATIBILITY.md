@@ -10,9 +10,9 @@ Verified on physical devices and virtualized environments across **Android 10, 1
 
 | Dimension | Supported Scope | Compatibility Details |
 | :--- | :--- | :--- |
-| **Android Versions** | **Android 10 – Android 17** (`API 29 – 37`) | Uses `BLASTBufferQueue` on Android 13–17 (including Android 17 two-step initialization compatibility) and falls back to legacy `Surface` on Android 10–12; includes multi-source SDK & partition `build.prop` readers against property spoofing |
+| **Android Versions** | **Android 10 – Android 18** (`API 29 – 38`) | Uses `BLASTBufferQueue` on Android 12–18 (API 31–38, including Android 17 two-step initialization compatibility) and falls back to legacy `Surface` on Android 10–11 (API 29–30); includes multi-source SDK & partition `build.prop` readers against property spoofing |
 | **CPU Architectures** | `arm64-v8a` · `armeabi-v7a` · `x86_64` · `x86` | Universal ZIP extracts only the matching single ABI binary for your device and pairs it with 64-bit or 32-bit `app_process` |
-| **Memory Page Size** | `4KB` & `16KB` (`ps16k`) | `arm64-v8a` and `x86_64` binaries link with `16KB` (`0x4000`) ELF segment alignment out of the box for Android 15–17 large-page kernels |
+| **Memory Page Size** | `4KB` & `16KB` (`ps16k`) | `arm64-v8a` and `x86_64` binaries link with `16KB` (`0x4000`) ELF segment alignment out of the box for Android 15–18 large-page kernels |
 | **Root Solutions** | **KernelSU** (Official / Next / BakaSU / SukiSU) · **APatch** · **Magisk** (Official / Alpha / Kitsune) | Strictly mountless (`skip_mount`), requiring no metamodule or Zygisk while keeping SELinux `Enforcing` untouched |
 | **WebUI Host** | Built-in **KernelSU / APatch WebUI** · **MMRL** · **KsuWebUIStandalone** | Magisk users can install MMRL or KsuWebUIStandalone to access the full MD3 Monet WebUI |
 | **Core OS Dependencies** | `SurfaceFlinger` + `app_process` + `getprop` | Requires only standard Android graphics services; degrades gracefully to Basic Edition when `/dev/kmsg` or `logd` is disabled |

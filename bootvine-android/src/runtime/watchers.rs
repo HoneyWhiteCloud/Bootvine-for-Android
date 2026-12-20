@@ -1,12 +1,12 @@
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, ErrorKind, Read},
+    io::{self, BufRead, BufReader, ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio, id as current_pid},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering as AtomicOrdering},
-        mpsc::{self, Receiver, Sender},
+        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -31,6 +31,139 @@ const KMSG_POLL_TIMEOUT: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 120_000_000,
 };
+pub(super) const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
+pub(super) const LIVE_EVENT_QUEUE_CAPACITY: usize = 4096;
+const HIGH_PRIORITY_RESERVE_CAPACITY: usize = 512;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "clamping discarded byte count at usize::MAX preserves non-zero length on overlong streams"
+)]
+pub(super) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<usize> {
+    out.clear();
+    let mut total_read = 0_usize;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => return Ok(total_read),
+            Ok(buf) => buf,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = nl_pos + 1;
+            if out.len() < max_bytes {
+                let room = max_bytes - out.len();
+                out.extend_from_slice(&available[..chunk_len.min(room)]);
+            }
+            reader.consume(chunk_len);
+            total_read = total_read.saturating_add(chunk_len);
+            return Ok(total_read);
+        }
+        let chunk_len = available.len();
+        if out.len() < max_bytes {
+            let room = max_bytes - out.len();
+            out.extend_from_slice(&available[..chunk_len.min(room)]);
+        }
+        reader.consume(chunk_len);
+        total_read = total_read.saturating_add(chunk_len);
+    }
+}
+
+const fn is_high_priority_event(event: &AndroidEvent) -> bool {
+    match event {
+        AndroidEvent::KernelSuReady { .. }
+        | AndroidEvent::InitStage { .. }
+        | AndroidEvent::KsudExec { .. }
+        | AndroidEvent::PhoenixStage { .. }
+        | AndroidEvent::VendorProbe { .. }
+        | AndroidEvent::BootPhase { .. }
+        | AndroidEvent::SystemFailure { .. }
+        | AndroidEvent::BoottimeProperty { .. }
+        | AndroidEvent::ModuleDiscovered { .. }
+        | AndroidEvent::BootCompleted { .. } => true,
+        AndroidEvent::NativeServiceExited { status, signal, .. } => {
+            *status != 0 || signal.is_some()
+        }
+        AndroidEvent::InitAction { .. }
+        | AndroidEvent::NativeServiceStarting { .. }
+        | AndroidEvent::NativeServiceStarted { .. }
+        | AndroidEvent::SystemServiceStarting { .. }
+        | AndroidEvent::SystemTimingBegin { .. }
+        | AndroidEvent::SystemTimingComplete { .. } => false,
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct LiveEventSender {
+    main_tx: SyncSender<AndroidEvent>,
+    hi_tx: SyncSender<AndroidEvent>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl LiveEventSender {
+    pub(super) fn send_event(&self, event: AndroidEvent) -> bool {
+        match self.main_tx.try_send(event) {
+            Ok(()) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(ev)) => {
+                if is_high_priority_event(&ev) {
+                    match self.hi_tx.try_send(ev) {
+                        Ok(()) => true,
+                        Err(TrySendError::Disconnected(_)) => false,
+                        Err(TrySendError::Full(_)) => {
+                            self.dropped.fetch_add(1, AtomicOrdering::Relaxed);
+                            true
+                        }
+                    }
+                } else {
+                    self.dropped.fetch_add(1, AtomicOrdering::Relaxed);
+                    true
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct LiveEventReceiver {
+    main_rx: Receiver<AndroidEvent>,
+    hi_rx: Receiver<AndroidEvent>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl LiveEventReceiver {
+    pub(super) fn try_recv(&self) -> Option<AndroidEvent> {
+        self.hi_rx
+            .try_recv()
+            .ok()
+            .or_else(|| self.main_rx.try_recv().ok())
+    }
+
+    pub(super) fn take_dropped_count(&self) -> u64 {
+        self.dropped.swap(0, AtomicOrdering::Relaxed)
+    }
+}
+
+pub(super) fn bounded_live_event_channel(capacity: usize) -> (LiveEventSender, LiveEventReceiver) {
+    let (main_tx, main_rx) = mpsc::sync_channel(capacity);
+    let (hi_tx, hi_rx) = mpsc::sync_channel(HIGH_PRIORITY_RESERVE_CAPACITY);
+    let dropped = Arc::new(AtomicU64::new(0));
+    (
+        LiveEventSender {
+            main_tx,
+            hi_tx,
+            dropped: Arc::clone(&dropped),
+        },
+        LiveEventReceiver {
+            main_rx,
+            hi_rx,
+            dropped,
+        },
+    )
+}
 
 #[derive(Default)]
 pub(super) struct VendorProbeCursor {
@@ -175,7 +308,7 @@ pub(super) fn drain_dev_kmsg_backlog(events: &mut Vec<AndroidEvent>) -> Option<O
 
 fn spawn_live_kmsg_watcher(
     fd: OwnedFd,
-    sender: Sender<AndroidEvent>,
+    sender: LiveEventSender,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -186,7 +319,7 @@ fn spawn_live_kmsg_watcher(
                 Ok(len) => {
                     let line = decode_utf8_lenient_cow(&buf[..len]);
                     if let Some(event) = parse_kmsg_or_dmesg_line(&line)
-                        && sender.send(event).is_err()
+                        && !sender.send_event(event)
                     {
                         break;
                     }
@@ -218,7 +351,7 @@ fn spawn_live_kmsg_watcher(
 
 pub(super) fn read_logcat_stream_with_clock<R: BufRead>(
     reader: &mut R,
-    sender: &Sender<AndroidEvent>,
+    sender: &LiveEventSender,
     allow_vendor_probe: bool,
     stop: &AtomicBool,
     mut now_fn: impl FnMut() -> Duration,
@@ -226,9 +359,8 @@ pub(super) fn read_logcat_stream_with_clock<R: BufRead>(
     let mut raw_line = Vec::new();
     let mut rebaser = MonotonicLogcatRebaser::new();
     while !stop.load(AtomicOrdering::Acquire) {
-        raw_line.clear();
-        match reader.read_until(b'\n', &mut raw_line) {
-            Ok(0) => break,
+        match read_bounded_line(reader, &mut raw_line, MAX_STREAM_LINE_BYTES) {
+            Ok(0) | Err(_) => break,
             Ok(_) => {
                 let decoded = decode_utf8_lenient_cow(&raw_line);
                 let line = decoded.trim_end_matches(['\r', '\n']);
@@ -236,13 +368,11 @@ pub(super) fn read_logcat_stream_with_clock<R: BufRead>(
                     if !allow_vendor_probe && matches!(event, AndroidEvent::VendorProbe { .. }) {
                         continue;
                     }
-                    if sender.send(event).is_err() {
+                    if !sender.send_event(event) {
                         return false;
                     }
                 }
             }
-            Err(err) if err.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
         }
     }
     !stop.load(AtomicOrdering::Acquire)
@@ -289,7 +419,7 @@ impl Drop for LogcatWatcherHandle {
 }
 
 fn spawn_live_logcat_watcher(
-    sender: Sender<AndroidEvent>,
+    sender: LiveEventSender,
     allow_vendor_probe: bool,
     stop: Arc<AtomicBool>,
 ) -> LogcatWatcherHandle {
@@ -458,10 +588,10 @@ pub(super) fn poll_new_vendor_probe_events(offsets: &mut ProbeCursors) -> Vec<An
 pub(super) fn spawn_live_watchers(
     cfg: &FullAndroidConfig,
     kmsg_fd: Option<OwnedFd>,
-) -> (Receiver<AndroidEvent>, LiveWatchers) {
+) -> (LiveEventReceiver, LiveWatchers) {
     let sources = cfg.android.effective_sources();
     let stop = Arc::new(AtomicBool::new(false));
-    let (tx, rx): (Sender<AndroidEvent>, Receiver<AndroidEvent>) = mpsc::channel();
+    let (tx, rx) = bounded_live_event_channel(LIVE_EVENT_QUEUE_CAPACITY);
     let kmsg_handle = if sources.enable_kmsg {
         kmsg_fd.map(|fd| spawn_live_kmsg_watcher(fd, tx.clone(), Arc::clone(&stop)))
     } else {

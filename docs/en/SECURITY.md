@@ -31,7 +31,7 @@ An official signature proves a ZIP was not tampered with by third parties, while
 
 Once `gh attestation verify` confirms the binary matches the public source tree, auditing the security boundary takes only minutes:
 
-- **Zero Networking Crates & Zero Outbound Capability**: Inspect [`Cargo.toml`](../../Cargo.toml) and [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml)—dependencies consist solely of `clap`, `ratatui-core`, `rustix` (`fs`/`time`), `serde`, and `toml`, with zero HTTP, socket, or networking libraries, zero network calls, and zero telemetry.
+- **Zero Networking Crates & Zero Outbound Capability**: Inspect [`Cargo.toml`](../../Cargo.toml) and [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml)—dependencies consist solely of `clap`, `ratatui-core`, `rustix` (`event`/`fs`/`time`), `serde`, and `toml`, with zero HTTP, socket, or networking libraries, zero network calls, and zero telemetry.
 - **Workspace-Wide `#![forbid(unsafe_code)]`**: Eliminates raw pointer tricks and memory-corruption payloads across all Rust crates (verifiable via `grep -rn "unsafe" bootvine-android/ bootvine-screen/`).
 - **Mountless (`skip_mount`) & Transparent Scripts**: Contains only 3 short, readable shell scripts (`customize.sh`, `post-fs-data.sh`, `action.sh`) and a single-file [`SurfaceHost.java`](../../android-surface-host/src/bootvine/SurfaceHost.java); modifies zero system partitions and writes runtime logs exclusively to RAM (`/dev/bootvine*`).
 

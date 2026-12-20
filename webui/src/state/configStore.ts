@@ -9,6 +9,7 @@ import {
   parseJsonFromStdout,
   serializeConfigToToml,
   utf8ToBase64,
+  writeBase64FileChunked,
 } from "../core/bridge";
 import { clearPendingChipDrafts, flushPendingChips } from "../core/chip-utils";
 import { BIN_PATH, CONFIG_PATH, DEFAULT_CONFIG, MODULE_DIR } from "../core/constants";
@@ -341,14 +342,9 @@ export async function saveConfigToDevice(): Promise<boolean> {
     }
 
     const b64 = utf8ToBase64(tomlText);
-    const writeCmd =
-      `{ printf '%s' '${b64}' | /system/bin/base64 -d > "${CONFIG_PATH}.tmp" && ` +
-      `mv -f "${CONFIG_PATH}.tmp" "${CONFIG_PATH}" && ` +
-      `chmod 0644 "${CONFIG_PATH}"; } || { rc=$?; rm -f "${CONFIG_PATH}.tmp" 2>/dev/null; exit "$rc"; }`;
-
-    const writeRes = await execRootWithTimeout(writeCmd, 4000);
-    if (writeRes.errno !== 0) {
-      showToast(t("toast_save_err", { err: writeRes.stderr || String(writeRes.errno) }));
+    const writeRes = await writeBase64FileChunked(CONFIG_PATH, b64, { mode: "0644" });
+    if (!writeRes.ok) {
+      showToast(t("toast_save_err", { err: writeRes.error }));
       return false;
     }
 

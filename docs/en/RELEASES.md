@@ -47,8 +47,8 @@ To preserve standard SemVer precedence (preventing lexicographical ordering bugs
 - **Serotonin (`[S]` / LTS)**: `vX.Y.Z` (on `lts/vX.Y` maintenance branches, incrementing patch only)
 - **Adrenaline (`[A]` / Hotfix or Alpha)**: `vX.Y.(Z+1)` for stable emergency hotfixes; increments pre-release counter for pre-release hotfixes or Alpha prototypes (e.g., `v0.3.2-alpha.3`)
 - **Dopamine (`[D]` / Preview)**: `vX.Y.Z-beta.N` or `vX.Y.Z-rc.N` (e.g., `v1.3.0-rc.1`)
-- **Melatonin (`[M]` / Nightly)**: `vX.Y.Z-alpha.YYYYMMDD` or rolling tag `nightly`
-- **Cortisol (`[C]` / Canary)**: `vX.Y.Z-alpha.0.YYYYMMDD` or rolling tag `canary`
+- **Melatonin (`[M]` / Nightly)**: `vX.Y.Z-alpha.YYYYMMDD` (date-stamped immutable SemVer tags; mutable bare `nightly` tags are rejected for SemVer and GitHub Immutable Releases compatibility)
+- **Cortisol (`[C]` / Canary)**: `vX.Y.Z-alpha.0.YYYYMMDD` (date-stamped immutable SemVer tags; mutable bare `canary` tags are rejected)
 
 ---
 

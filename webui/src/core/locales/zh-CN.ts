@@ -4,6 +4,7 @@ export const ZH_CN_DICT = {
       "build_notice_ci": "CI 自动构建测试版（{meta}）· 非正式稳定版（Release），功能仍在持续验证中，仅供测试。",
       "build_notice_ci_unsigned": "CI 自动构建测试版（{meta} · 非官方构建签名）· 非正式稳定版且未经官方密钥签名，仅供测试。",
       "build_notice_prerelease": "预发布测试版（{meta}）· 非正式稳定版（Pre-release），仅供尝鲜与兼容性验证。",
+      "build_notice_unverified": "文件完整性校验超时（{meta}）· Root Shell 响应繁忙，尚未完成全量磁盘哈希核验。",
       "build_notice_local": "本地自编译构建（{meta} · 非官方构建签名）· 当前模块未经官方 Release 签名校验，仅供开发调试。",
       "build_notice_close": "关闭提示",
       "loading_title": "Bootvine",

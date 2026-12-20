@@ -294,6 +294,21 @@ public final class BootProjectionTest {
                     "fitLockedFrame should preserve 1:1 glyph aspect for turns=" + turns);
         }
 
+        // 7. Malformed SDK lines in build.prop must not abort parsing subsequent valid SDK properties.
+        check(SurfaceHost.parsePositiveSdkInt("36") == 36, "parse valid positive SDK");
+        check(SurfaceHost.parsePositiveSdkInt("REL") == 0, "parse non-numeric SDK safely");
+        check(SurfaceHost.parsePositiveSdkInt("-5") == 0, "reject negative SDK");
+        check(SurfaceHost.resolveSdkFromPropLines(List.of(
+                "# comment",
+                "ro.build.version.sdk=not_an_int",
+                "ro.system.build.version.sdk=bad_value",
+                "ro.system.build.version.sdk=36"), 29) == 36,
+                "later valid ro.system.build.version.sdk should still be parsed");
+        check(SurfaceHost.resolveSdkFromPropLines(List.of(
+                "ro.system.build.version.sdk=REL",
+                "ro.build.version.sdk=35"), 30) == 35,
+                "valid ro.build.version.sdk should survive earlier malformed line");
+
         System.out.println("BootProjectionTest passed");
     }
 }

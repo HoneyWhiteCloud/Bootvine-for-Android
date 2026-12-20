@@ -30,7 +30,7 @@ on:
           - C
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.event_name }}
@@ -276,5 +276,7 @@ jobs:
     name: Sync KernelSU update.json (Latest Stable Line Only)
     needs: release
     if: needs.release.outputs.dry_run == 'false' && needs.release.outputs.should_sync_update_json == 'true'
+    permissions:
+      contents: write
     uses: ./.github/workflows/sync-update-json.yml
     secrets: inherit

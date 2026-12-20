@@ -52,8 +52,8 @@ use self::{
         sanitize_preload_entries, set_fd_nonblocking, spawn_surface_stdout_reader,
     },
     watchers::{
-        SingleInstanceGuard, VendorProbeCursor, poll_incremental_file,
-        read_logcat_stream_with_clock,
+        MAX_STREAM_LINE_BYTES, SingleInstanceGuard, VendorProbeCursor, bounded_live_event_channel,
+        poll_incremental_file, read_bounded_line, read_logcat_stream_with_clock,
     },
 };
 

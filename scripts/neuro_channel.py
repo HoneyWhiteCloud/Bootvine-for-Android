@@ -34,6 +34,12 @@ from typing import Any, Mapping, Sequence
 PROJECT_NAME = "Bootvine for Android"
 REPO_SLUG_DEFAULT = "HoneyWhiteCloud/Bootvine-for-Android"
 INT32_MAX = 2_147_483_647
+# Date-slot epoch for [C] (offset 1..3000) and [M] (offset 4000..6999).
+# Covers 2026-01-01 through 2034-03-19 (~8.21 years).
+# Epoch rollover plan: before 2034-03-19, advance EPOCH_DATE alongside a minor/major
+# version bump — because `major*10^8 + minor*10^6` dominates the `0..9999` per-version
+# offset, resetting EPOCH_DATE at a new `vX.Y.0` preserves strict global versionCode
+# monotonicity with zero schema changes.
 EPOCH_DATE = datetime.date(2026, 1, 1)
 MAX_DATE_SPAN_DAYS = 3000  # 2026-01-01 through 2034-03-19 (~8.21 years)
 UTC_PLUS_8 = datetime.timezone(datetime.timedelta(hours=8))
@@ -1350,6 +1356,29 @@ def cmd_compose_notes(args: argparse.Namespace) -> int:
     return 0
 
 
+def select_latest_rolling_tag(tags: Sequence[str], channel: str) -> str:
+    """Select the highest-versionCode rolling tag for channel 'M' or 'C'."""
+    pattern = (
+        re.compile(r"^v\d+\.\d+\.\d+-alpha\.0\.\d{8}$")
+        if channel == "C"
+        else re.compile(r"^v\d+\.\d+\.\d+-alpha\.\d{8}$")
+    )
+    best_code = -1
+    best_tag = ""
+    for raw in tags:
+        tag = raw.strip()
+        if not tag or not pattern.match(tag):
+            continue
+        try:
+            parsed = parse_semver_tag(tag)
+        except NeuroChannelError:
+            continue
+        if parsed.version_code > best_code:
+            best_code = parsed.version_code
+            best_tag = tag
+    return best_tag
+
+
 def cmd_resolve_rolling(args: argparse.Namespace) -> int:
     repo_root = pathlib.Path(args.repo_root).resolve()
     event_name = os.environ.get("EVENT_NAME", "workflow_dispatch").strip()
@@ -1396,20 +1425,9 @@ def cmd_resolve_rolling(args: argparse.Namespace) -> int:
     ]
     tag_exists = parsed.tag in all_tags
 
-    # Find latest rolling tag commit for this channel
-    channel_tag_pattern = (
-        re.compile(r"^v\d+\.\d+\.\d+-alpha\.0\.\d{8}$")
-        if norm_channel == "C"
-        else re.compile(r"^v\d+\.\d+\.\d+-alpha\.\d{8}$")
-    )
-    channel_tags_sorted = [
-        line.strip()
-        for line in _run_git(
-            repo_root, ["tag", "-l", "v*", "--sort=-creatordate"]
-        ).stdout.splitlines()
-        if line.strip() and channel_tag_pattern.match(line.strip())
-    ]
-    last_rolling_tag = channel_tags_sorted[0] if channel_tags_sorted else ""
+    # Find latest rolling tag commit for this channel by deterministic versionCode
+    # (immune to cherry-pick / rebase committer-date inversions on lightweight tags).
+    last_rolling_tag = select_latest_rolling_tag(all_tags, norm_channel)
     last_rolling_sha = ""
     if last_rolling_tag:
         last_rolling_sha = _run_git(
@@ -1797,6 +1815,19 @@ class NeuroChannelSelfTest(unittest.TestCase):
             "M", "20261221", "v0.3.99", existing_tags=["v0.3.99"]
         )
         self.assertEqual(p_wrap.tag, "v0.4.0-alpha.20261221")
+
+        # Rolling tag selection must sort by versionCode rather than input/creatordate order.
+        mixed_tags = [
+            "v0.3.3-alpha.20261229",
+            "v0.3.4-alpha.20261220",
+            "v0.3.3-alpha.0.20261230",
+            "v0.3.4-alpha.0.20261219",
+            "v0.3.4",
+            "not-a-tag",
+        ]
+        self.assertEqual(select_latest_rolling_tag(mixed_tags, "M"), "v0.3.4-alpha.20261220")
+        self.assertEqual(select_latest_rolling_tag(mixed_tags, "C"), "v0.3.4-alpha.0.20261219")
+        self.assertEqual(select_latest_rolling_tag(["v0.3.2"], "M"), "")
 
     def test_release_asset_metadata_and_digest_verification(self) -> None:
         payload = b"PK\x03\x04bootvine-test-zip-bytes"

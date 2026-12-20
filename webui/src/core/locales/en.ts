@@ -6,6 +6,7 @@ export const EN_DICT: Record<I18nKey, string> = {
       "build_notice_ci": "CI Automated Test Build ({meta}) · Non-stable snapshot (not an official Release); for testing only.",
       "build_notice_ci_unsigned": "CI Automated Test Build ({meta} · Unofficial Build Signature) · Non-stable unsigned CI artifact; for testing only.",
       "build_notice_prerelease": "Pre-release Test Build ({meta}) · Non-stable pre-release channel; for preview & compatibility testing.",
+      "build_notice_unverified": "Live File Integrity Check Timed Out ({meta}) · Root shell busy; on-disk SHA-256 verification did not complete.",
       "build_notice_local": "Local Self-Compiled Build ({meta} · Unofficial Build Signature) · Not signed by the official Release pipeline; for development & debugging.",
       "build_notice_close": "Dismiss notice",
       "loading_title": "Bootvine",

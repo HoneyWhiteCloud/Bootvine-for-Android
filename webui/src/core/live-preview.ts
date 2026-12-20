@@ -14,6 +14,7 @@ import {
   shQuote,
   sleepMs,
   utf8ToBase64,
+  writeBase64FileChunked,
 } from "./bridge";
 import { flushPendingChips } from "./chip-utils";
 import { BIN_PATH, LOG_PATH, MODULE_DIR } from "./constants";
@@ -85,13 +86,10 @@ export async function triggerLivePreview(): Promise<void> {
         preservedColorsTomlSignal.peek()
       );
       const b64 = utf8ToBase64(tomlText);
-      const writePreviewCmd =
-        `{ printf '%s' '${b64}' | /system/bin/base64 -d > "${previewConfigPath}.tmp" && ` +
-        `mv -f "${previewConfigPath}.tmp" "${previewConfigPath}" && ` +
-        `chmod 0644 "${previewConfigPath}"; } || { rc=$?; rm -f "${previewConfigPath}.tmp" "${previewConfigPath}" 2>/dev/null; exit "$rc"; }`;
-      const writeRes = await execRootWithTimeout(writePreviewCmd, 4000);
-      if (writeRes.errno !== 0) {
-        showToast(t("toast_save_err", { err: writeRes.stderr || String(writeRes.errno) }));
+      const writeRes = await writeBase64FileChunked(previewConfigPath, b64, { mode: "0644" });
+      if (!writeRes.ok) {
+        await execRootWithTimeout(`rm -f "${previewConfigPath}" 2>/dev/null`, 1200);
+        showToast(t("toast_save_err", { err: writeRes.error }));
         return;
       }
 

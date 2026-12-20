@@ -1,8 +1,10 @@
 name: Sync KernelSU update.json
 
 on:
+  # Release publication is synced once via workflow_call from release.yml;
+  # listen only to manual release note edits here to avoid duplicate sync runs.
   release:
-    types: [published, edited]
+    types: [edited]
   workflow_call:
   workflow_dispatch:
 

@@ -9,7 +9,7 @@
 **Bootvine for Android** 採用**「跨平台終端機狀態機 + Android 多來源事件合成器 + 獨立 `app_process` 原生圖層宿主 + 免掛載 MD3 WebUI」**的四層解耦架構：
 
 - **雙風格零副作用視圖狀態機（`bootvine-screen v0.2.0`）**：完整保留上游 `kmscon`（Powerline 彩色絲帶 / 圓角樹 / 實線時間軸）與 `console`（Linux VT 純文字 / `[√]` 方括號 / `■` 串珠條）雙套顯示風格，針對直立手機（預設 `68` 欄）自動啟用精簡雙欄佈局，於摺疊機與平板寬螢幕（`>= 92` 欄）自動展開多欄表格。
-- **動態解析度追蹤與雙階段樹合成**：將無明確相依宣告的 Android 核心 `kmsg`、AOSP `monotonic logcat` 與多廠牌階段探針即時合成為 Stage 1（`Native Init`）與 Stage 2（`Android Framework BootPhases`）有向相依樹；畫布宿主每 2 幀追蹤面板解析度切換並無損重建 `BLASTBufferQueue`，抵達 `sys.boot_completed=1` 後執行餘弦 Alpha 淡出並徹底結束行程（**零背景常駐**）。
+- **動態解析度追蹤與雙階段樹合成**：將無明確相依宣告的 Android 核心 `kmsg`、AOSP `monotonic logcat` 與多廠牌階段探針即時合成為 Stage 1（`Native Init`）與 Stage 2（`Android Framework BootPhases`）有向相依樹；畫布宿主以 `100ms` 主迴圈週期（搭配獨立 `40ms` 顯示監聽執行緒）追蹤面板解析度切換並無損重建 `BLASTBufferQueue`，抵達 `sys.boot_completed=1` 後執行餘弦 Alpha 淡出並徹底結束行程（**零背景常駐**）。
 - **純免掛載與純安全 Rust**：工作區強制啟用 `#![forbid(unsafe_code)]` 與 `clippy::pedantic`；模組全程採用 `skip_mount`（零系統磁碟區掛載、零 SELinux 規則注入），執行期日誌與開機報告僅寫入記憶體 `/dev/bootvine*`。
 
 ---
@@ -55,7 +55,7 @@ flowchart LR
 | 目錄 / 檔案 | 職責邊界 |
 | :--- | :--- |
 | `bootvine-android/` | Android 核心守護行程與探針引擎（純安全 Rust）：多來源開機日誌剖析、多廠牌探針合成、開機報告與節點耗時溯源（`boot_report.rs`）、三段版本評估與解析度偵測（`compat_probe.rs`）、RSA-2048 建置簽章與完整性驗證（`build_provenance.rs`）、莫內種子色擷取、開機中途時鐘跳變重校準（`MonotonicLogcatRebaser`）及 `SurfaceHost` 排程；執行期依職責拆分為 `runtime/{surface_host,watchers,renderer,live_boot,replay}`，合成器拆分為 `synthesizer/{native,vendor,framework,report}` |
-| `android-surface-host/` | 獨立 `app_process` 畫布宿主（`bootvine.SurfaceHost`）：支援 Android 10–17 最頂層圖層建立（`BLASTBufferQueue` / Legacy `Surface`）、多來源原生解析度即時追蹤、CJK 雙寬字元跨格置中繪製、背景不透明度控制、開機方向（跟隨實機 / 鎖定橫直向，`[display] orientation`）與橫向髒列旋轉快取及餘弦平滑淡出 |
+| `android-surface-host/` | 獨立 `app_process` 畫布宿主（`bootvine.SurfaceHost`）：支援 Android 10–18（API 29–38）最頂層圖層建立（`BLASTBufferQueue` / Legacy `Surface`）、多來源原生解析度即時追蹤、CJK 雙寬字元跨格置中繪製、背景不透明度控制、開機方向（跟隨實機 / 鎖定橫直向，`[display] orientation`）與橫向髒列旋轉快取及餘弦平滑淡出 |
 | `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的純函式狀態機與 TUI 視圖繪製核心：維持跨平台無關性，支援 `kmscon` / `console` 雙套字形與色盤、`PanelOptions` 子面板顯隱控制及 `TreeColumnMode` 直立螢幕精簡雙欄適配，以及 `pin_timeline` 底部耗時條圖高度預留（核心預設 `false` 與上游一致，Android 端預設開啟） |
 | `webui/` | 現代前端原始碼工程（`Vite` + `TypeScript` + `Preact` + `@preact/signals` + 純 TS Canvas 模擬器引擎）：採用零外部 CDN 離線打包（`es2020`），建置產物依需求寫入暫存 `webroot/` 並支援 `STRIP_WEBUI_DEMO=1` 編譯期搖樹剔除展示程式碼 |
 | `packaging/ksu-module/` | 免掛載（`skip_mount`）通用模組包範本：含多語言窄螢幕預檢與免重開機熱更新 `customize.sh`、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` 及接收 Vite 建置產物的 `webroot/` 佔位目錄 |
@@ -73,7 +73,7 @@ flowchart LR
 
 ### 2. `android-surface-host`（原生畫布宿主）
 - 透過與目前 ABI 相符的 `app_process64` / `app_process32` 獨立執行 `bootvine.SurfaceHost`，自動從 `init.zygote*.rc` 與 `init.environ.rc` 補齊早期圖形 HAL 與 `APEX` 執行期環境變數。
-- 於 Android 13–17 優先使用 `BLASTBufferQueue`（含 Android 17 兩階段初始化相容），於 Android 10–12 自動退回傳統 `Surface`，並在結束時依餘弦曲線平滑降低圖層不透明度後徹底釋放 `SurfaceControl`。
+- 於 Android 12–18（API 31–38）優先使用 `BLASTBufferQueue`（含 Android 17 兩階段初始化相容），於 Android 10–11（API 29–30）自動退回傳統 `Surface`，並在結束時依餘弦曲線平滑降低圖層不透明度後徹底釋放 `SurfaceControl`。
 
 ### 3. `bootvine-screen`（純函式視圖核心）
 - 與上游 `wvhulle/bootvine` **`v0.2.0`** 保持同步的無副作用 `BootState` 狀態機與 `BootView` 終端機佈局計算，支援 `kmscon` 富渲染字形集與 `console` 原生核心終端機字形集（`console_palette`），並提供動態樹高度裁剪、已完成節點延遲摺疊（`keep-finished-units-for`）、短耗時過濾（`hide-runs-shorter-than`）與最慢任務甘特時間軸。

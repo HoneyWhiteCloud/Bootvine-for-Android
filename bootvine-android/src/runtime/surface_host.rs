@@ -2,12 +2,12 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    io::{self, BufRead, BufReader, ErrorKind},
+    io::{self, BufReader, ErrorKind},
     mem::take,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     str::from_utf8,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError},
     thread,
     time::{Duration, Instant},
 };
@@ -24,7 +24,10 @@ use rustix::{
     io::{Errno, write as rustix_write},
 };
 
-use super::is_sys_boot_completed;
+use super::{
+    is_sys_boot_completed,
+    watchers::{MAX_STREAM_LINE_BYTES, read_bounded_line},
+};
 
 #[cfg(target_pointer_width = "64")]
 const SURFACE_JAVA_LIBRARY_PATH: &str = "/system/lib64:/system_ext/lib64:/product/lib64:/vendor/lib64:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64:/apex/com.android.adbd/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.configinfrastructure/lib64";
@@ -573,26 +576,36 @@ pub(super) fn build_surface_host_command(
     command
 }
 
+const SURFACE_STDOUT_QUEUE_CAPACITY: usize = 512;
+
 pub(super) fn spawn_surface_stdout_reader(stdout: ChildStdout) -> Receiver<String> {
-    let (line_tx, line_rx) = mpsc::channel();
+    let (line_tx, line_rx) = mpsc::sync_channel(SURFACE_STDOUT_QUEUE_CAPACITY);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut raw = Vec::new();
         let mut forward = true;
         loop {
-            raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
-                Ok(0) => break,
+            match read_bounded_line(&mut reader, &mut raw, MAX_STREAM_LINE_BYTES) {
+                Ok(0) | Err(_) => break,
                 Ok(_) => {
                     if forward {
                         let decoded = decode_utf8_lenient(&raw);
-                        if line_tx.send(decoded).is_err() {
-                            forward = false;
+                        match line_tx.try_send(decoded) {
+                            Ok(()) => {}
+                            Err(TrySendError::Disconnected(_)) => {
+                                forward = false;
+                            }
+                            Err(TrySendError::Full(msg)) => {
+                                if (parse_grid_handshake(&msg).is_some()
+                                    || parse_state_line(&msg).is_some())
+                                    && line_tx.send(msg).is_err()
+                                {
+                                    forward = false;
+                                }
+                            }
                         }
                     }
                 }
-                Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
             }
         }
     });

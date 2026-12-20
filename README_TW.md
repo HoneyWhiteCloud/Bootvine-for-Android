@@ -10,7 +10,7 @@
 
 **語言 / Language**: [简体中文](./README.md) | **繁體中文 (臺灣)** | [English](./README_EN.md)
 
-> 本專案改寫並移植自 Linux（`systemd` / `OpenRC`）結構化開機相依樹視覺化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）（視圖核心已同步上游 **`v0.2.0`**），針對 **Android 10–17（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 環境重新打造多廠牌事件擷取、三段式自適應相依樹合成、`SurfaceFlinger` 原生畫布宿主，以及 **5 分頁 Material Design 3 莫內（Monet）動態取色 WebUI**。
+> 本專案改寫並移植自 Linux（`systemd` / `OpenRC`）結構化開機相依樹視覺化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）（視圖核心已同步上游 **`v0.2.0`**），針對 **Android 10–18（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 環境重新打造多廠牌事件擷取、三段式自適應相依樹合成、`SurfaceFlinger` 原生畫布宿主，以及 **5 分頁 Material Design 3 莫內（Monet）動態取色 WebUI**。
 
 不同於傳統將 `logcat` / `dmesg` 文字逐行洗版輸出的開機紀錄工具（例如 `LiveBoot`），**Bootvine for Android** 延續了上游 `bootvine-screen` 終端機狀態機架構，原生支援 **`kmscon`（彩色絲帶 · 圓角樹 · 實線時間軸）** 與 **`console`（純文字頂欄 · `[√]` 方括號 · `■` 串珠條）** 雙套顯示風格，在 Android `SurfaceFlinger` 最頂層建立純黑（`#000000` OLED 真黑，亦可調整半透明遮罩）畫布取代原廠開機動畫，即時呈現**雙階段啟動里程碑、動態摺疊的有向等待服務樹（Waiting Tree）、異常結束診斷面板（Failure Panel）以及底部最慢任務耗時時間軸（Timeline）**，並內建**開機耗時報告與節點溯源、實機等比硬體畫布模擬器與 MD3 日誌匯出選擇器**。
 

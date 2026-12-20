@@ -31,7 +31,7 @@ Root 模块（尤其是包含 `post-fs-data.sh` 开机早期钩子、`action.sh`
 
 确认二进制与公开源码严格对应后，可通过以下极简边界快速审阅源码本身无恶意行为：
 
-- **零网络库与零外联能力**：核查 [`Cargo.toml`](../../Cargo.toml) 与 [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml) 依赖列表（仅含 `clap`、`ratatui-core`、`rustix` 文件/时钟特性、`serde`、`toml`），无任何 HTTP、Socket 或网络通信依赖，全程零联网请求、零遥测上报；
+- **零网络库与零外联能力**：核查 [`Cargo.toml`](../../Cargo.toml) 与 [`bootvine-android/Cargo.toml`](../../bootvine-android/Cargo.toml) 依赖列表（仅含 `clap`、`ratatui-core`、`rustix` 事件/文件/时钟特性、`serde`、`toml`），无任何 HTTP、Socket 或网络通信依赖，全程零联网请求、零遥测上报；
 - **全工作区禁止 `unsafe`（`#![forbid(unsafe_code)]`）**：杜绝裸指针与内存破坏隐藏载荷（可执行 `grep -rn "unsafe" bootvine-android/ bootvine-screen/` 验证）；
 - **纯免挂载（`skip_mount`）与脚本全透明**：仅含 3 个简短可读的 Shell 脚本（`customize.sh`、`post-fs-data.sh`、`action.sh`）与单文件 [`SurfaceHost.java`](../../android-surface-host/src/bootvine/SurfaceHost.java)，不挂载或修改任何系统分区，运行期日志仅写内存 `/dev/bootvine*`。
 

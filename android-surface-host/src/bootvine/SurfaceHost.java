@@ -1578,6 +1578,49 @@ public final class SurfaceHost {
         return null;
     }
 
+    static int parsePositiveSdkInt(String val) {
+        if (val == null || val.isEmpty()) {
+            return 0;
+        }
+        try {
+            int parsed = Integer.parseInt(val.trim());
+            return parsed > 0 ? parsed : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    static int resolveSdkFromPropLines(Iterable<String> lines, int baseSdk) {
+        int fallbackBuildSdk = 0;
+        for (String line : lines) {
+            if (line == null) {
+                continue;
+            }
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = trimmed.substring(0, eq).trim();
+            String val = trimmed.substring(eq + 1).trim();
+            if ("ro.system.build.version.sdk".equals(key)) {
+                int parsed = parsePositiveSdkInt(val);
+                if (parsed > baseSdk) {
+                    return parsed;
+                }
+            } else if ("ro.build.version.sdk".equals(key) && fallbackBuildSdk == 0) {
+                int parsed = parsePositiveSdkInt(val);
+                if (parsed > 0) {
+                    fallbackBuildSdk = parsed;
+                }
+            }
+        }
+        return Math.max(baseSdk, fallbackBuildSdk);
+    }
+
     private static int resolveEffectiveSdkInt() {
         int sdk = android.os.Build.VERSION.SDK_INT;
         String[] paths = new String[]{"/system/build.prop", "/system/etc/build.prop"};
@@ -1602,12 +1645,15 @@ public final class SurfaceHost {
                     String key = trimmed.substring(0, eq).trim();
                     String val = trimmed.substring(eq + 1).trim();
                     if ("ro.system.build.version.sdk".equals(key)) {
-                        int parsed = Integer.parseInt(val);
+                        int parsed = parsePositiveSdkInt(val);
                         if (parsed > sdk) {
                             return parsed;
                         }
                     } else if ("ro.build.version.sdk".equals(key) && fallbackBuildSdk == 0) {
-                        fallbackBuildSdk = Integer.parseInt(val);
+                        int parsed = parsePositiveSdkInt(val);
+                        if (parsed > 0) {
+                            fallbackBuildSdk = parsed;
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -3296,7 +3342,7 @@ public final class SurfaceHost {
                     maxRasterNs = maxPostNs = 0L;
                 }
             }
-            if (frameCount > 0) {
+            if (ps != null && ps.hasPresentedFrame) {
                 overlay.fadeOut(opts.fadeOutMs, 1.0f);
             }
             System.err.println("[SurfaceHost] exiting cleanly, frames=" + frameCount);

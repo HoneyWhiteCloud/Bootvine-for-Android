@@ -1,6 +1,6 @@
 # Bootvine for Android
 
-> Adapted and rewritten for **Android 10–17 (API 29–37)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**, bringing structured boot dependency-tree visualization to Android devices running **KernelSU**, **APatch**, and **Magisk**.
+> Adapted and rewritten for **Android 10–18 (API 29–38)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**, bringing structured boot dependency-tree visualization to Android devices running **KernelSU**, **APatch**, and **Magisk**.
 
 Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or `dmesg` text onto the screen, **Bootvine for Android** pairs a pure terminal state machine with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **Material Design 3 (Monet Dynamic Color) WebUI**. During cold boot—or anytime on demand via live preview—it renders **two-stage boot milestones, a dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**.
 
@@ -26,8 +26,8 @@ Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or
   - Survives Qualcomm-style mid-boot `CLOCK_REALTIME` steps: `logcat -v monotonic` timestamps are automatically re-based onto the real monotonic clock so Stage 1 / Stage 2 timings stay accurate.
   - Gracefully adapts from **Full Edition** to **Advanced Edition** or **Basic Edition** even on stripped kernels with `CONFIG_PRINTK` disabled and `logd` removed.
 - **Dynamic Multi-Resolution Tracking & 16KB Page Alignment**:
-  - Tracks mid-boot panel mode switches (e.g., QHD+ switching to FHD+ power-saving mode) via 100ms main-loop polling plus a dedicated 40ms display watcher to resize `BLASTBufferQueue` and preserve locked physical orientation seamlessly without 180-degree flips or sudden zoom jumps, with legacy `Surface` fallback on Android 10–12.
-  - Ships `16KB` (`0x4000`) ELF page-aligned 64-bit binaries out of the box for Android 15–17 `ps16k` kernels, written in 100% safe Rust (`#![forbid(unsafe_code)]`).
+  - Tracks mid-boot panel mode switches (e.g., QHD+ switching to FHD+ power-saving mode) via 100ms main-loop polling plus a dedicated 40ms display watcher to resize `BLASTBufferQueue` and preserve locked physical orientation seamlessly without 180-degree flips or sudden zoom jumps, with legacy `Surface` fallback on Android 10–11.
+  - Ships `16KB` (`0x4000`) ELF page-aligned 64-bit binaries out of the box for Android 15–18 `ps16k` kernels, written in 100% safe Rust (`#![forbid(unsafe_code)]`).
 
 ---
 
@@ -35,7 +35,7 @@ Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or
 
 | Dimension | Supported Scope | Details |
 | :--- | :--- | :--- |
-| **Android Versions** | **Android 10 – Android 17** (`API 29 – 37`) | Uses `BLASTBufferQueue` on Android 13–17 and legacy `Surface` fallback on Android 10–12 |
+| **Android Versions** | **Android 10 – Android 18** (`API 29 – 38`) | Uses `BLASTBufferQueue` on Android 12–18 and legacy `Surface` fallback on Android 10–11 |
 | **CPU Architectures** | `arm64-v8a` · `armeabi-v7a` · `x86_64` · `x86` | Universal package automatically extracts only the matching ABI binary for your device |
 | **Memory Page Size** | `4KB` & `16KB` (`ps16k`) | Native `16KB` ELF segment alignment on `arm64-v8a` and `x86_64` |
 | **Root Solutions** | **KernelSU** (Official / Next / BakaSU / SukiSU) · **APatch** · **Magisk** | `skip_mount` mountless design; no metamodule or Zygisk required |

@@ -1,9 +1,9 @@
-use std::{fs, path::Path, sync::mpsc::Receiver, thread, time::Duration};
+use std::{fs, path::Path, thread, time::Duration};
 
 use bootvine_android::{
     android_config::FullAndroidConfig,
     android_vocabulary::android_vocabulary,
-    boot_events::{AndroidEvent, parse_boottime_properties},
+    boot_events::parse_boottime_properties,
     boot_report::{CaptureMode, Snapshot, format_snapshot_json},
     monotonic_clock::monotonic_now,
     synthesizer::AndroidBootSynthesizer,
@@ -27,8 +27,8 @@ use super::{
         SurfaceBootState, SurfaceSession, ZygoteRuntimeEnv, discover_zygote_runtime_env,
     },
     watchers::{
-        ProbeCursors, SingleInstanceGuard, discover_enabled_ksu_modules, drain_dev_kmsg_backlog,
-        poll_new_vendor_probe_events, spawn_live_watchers,
+        LiveEventReceiver, ProbeCursors, SingleInstanceGuard, discover_enabled_ksu_modules,
+        drain_dev_kmsg_backlog, poll_new_vendor_probe_events, spawn_live_watchers,
     },
 };
 
@@ -265,7 +265,7 @@ fn query_stage_two_boot_state_fallback() -> (bool, bool) {
 }
 
 fn pump_live_boot_events(
-    rx: &Receiver<AndroidEvent>,
+    rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
     state: &mut BootState,
     poll_state: &mut LivePollState,
@@ -273,7 +273,7 @@ fn pump_live_boot_events(
     cfg: &FullAndroidConfig,
     now: Duration,
 ) {
-    while let Ok(event) = rx.try_recv() {
+    while let Some(event) = rx.try_recv() {
         for change in synth.ingest(event) {
             apply_state_change(state, &mut poll_state.state_generation, change);
         }
@@ -490,7 +490,7 @@ fn ensure_live_surface(
 
 fn drive_live_render_loop(
     ctx: &LiveLoopContext<'_>,
-    rx: &Receiver<AndroidEvent>,
+    rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
     state: &mut BootState,
     offsets: ProbeCursors,
@@ -614,16 +614,22 @@ pub(super) const fn should_persist_live_report(
 /// were then never polled after startup, so take one last snapshot to keep Phoenix /
 /// Bootprof / KPI milestones in the persisted report.
 fn drain_final_live_events(
-    rx: &Receiver<AndroidEvent>,
+    rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
     state: &mut BootState,
     leftover_offsets: Option<ProbeCursors>,
     cfg: &FullAndroidConfig,
 ) {
-    while let Ok(event) = rx.try_recv() {
+    while let Some(event) = rx.try_recv() {
         for change in synth.ingest(event) {
             state.apply(change);
         }
+    }
+    let dropped = rx.take_dropped_count();
+    if dropped > 0 {
+        log_live_milestone(&format!(
+            "live event queue dropped {dropped} low-priority events under backpressure"
+        ));
     }
     if let Some(mut final_offsets) = leftover_offsets
         && cfg.android.effective_sources().enable_vendor_probe

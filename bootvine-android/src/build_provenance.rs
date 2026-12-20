@@ -42,6 +42,21 @@ const REQUIRED_MANIFEST_FILES: &[&str] = &[
     "webroot/index.html",
 ];
 
+const ALLOWED_UNTRACKED_MODULE_FILES: &[&str] = &[
+    "bin/bootvine-android",
+    "webroot/js/build-info.js",
+    "config.toml",
+    "config.toml.tmp",
+    "compat-report.json",
+    "compat-report.json.tmp",
+    "customize.sh",
+    "skip_mount",
+    "disable",
+    "remove",
+    "update",
+    ".ksu_hot_install",
+];
+
 const SHA256_K: [u32; 64] = [
     0x428a_2f98,
     0x7137_4491,
@@ -891,7 +906,14 @@ fn validate_manifest_shape(info: &ParsedBuildInfo) -> bool {
         .all(|(k, v)| is_safe_rel_path(k) && is_hex64(v))
 }
 
-fn check_no_untracked_webroot_files(
+fn is_allowed_module_subdir(rel_norm: &str) -> bool {
+    rel_norm == "bin"
+        || rel_norm == "fonts"
+        || rel_norm == "webroot"
+        || rel_norm.starts_with("webroot/")
+}
+
+fn check_no_untracked_module_files(
     module_dir: &Path,
     cur_dir: &Path,
     tracked: &BTreeMap<String, String>,
@@ -910,22 +932,24 @@ fn check_no_untracked_webroot_files(
         if meta.file_type().is_symlink() {
             return false;
         }
+        let Ok(rel) = path.strip_prefix(module_dir) else {
+            return false;
+        };
+        let Some(rel_str) = rel.to_str() else {
+            return false;
+        };
+        let normalized = rel_str.replace('\\', "/");
         if meta.file_type().is_dir() {
-            if !check_no_untracked_webroot_files(module_dir, &path, tracked) {
+            if !is_allowed_module_subdir(&normalized) {
+                return false;
+            }
+            if !check_no_untracked_module_files(module_dir, &path, tracked) {
                 return false;
             }
         } else if meta.file_type().is_file() {
-            let Ok(rel) = path.strip_prefix(module_dir) else {
-                return false;
-            };
-            let Some(rel_str) = rel.to_str() else {
-                return false;
-            };
-            let normalized = rel_str.replace('\\', "/");
-            if normalized == "webroot/js/build-info.js" {
-                continue;
-            }
-            if !tracked.contains_key(&normalized) {
+            if !tracked.contains_key(&normalized)
+                && !ALLOWED_UNTRACKED_MODULE_FILES.contains(&normalized.as_str())
+            {
                 return false;
             }
         } else {
@@ -980,7 +1004,7 @@ fn verify_live_files_on_disk(
         }
     }
 
-    check_no_untracked_webroot_files(module_dir, &module_dir.join("webroot"), &info.files)
+    check_no_untracked_module_files(module_dir, module_dir, &info.files)
 }
 
 #[must_use]
@@ -1277,6 +1301,29 @@ mod tests {
             expected_canon.as_bytes()
         );
         assert!(verify_live_files_on_disk(&tmp, &parsed, None));
+
+        // Legitimate runtime/manager files at module root must remain accepted.
+        fs::write(tmp.join("config.toml"), b"[display]\nfps = 60\n").expect("write config.toml");
+        fs::write(tmp.join("skip_mount"), b"").expect("write skip_mount");
+        fs::write(tmp.join("compat-report.json"), b"{}\n").expect("write compat-report.json");
+        fs::write(tmp.join("disable"), b"").expect("write disable");
+        assert!(verify_live_files_on_disk(&tmp, &parsed, None));
+
+        // Injecting an untracked binary in bin/ must fail live integrity.
+        fs::write(tmp.join("bin/evil-helper"), b"#!/system/bin/sh\n").expect("write bin/evil");
+        assert!(!verify_live_files_on_disk(&tmp, &parsed, None));
+        let _ = fs::remove_file(tmp.join("bin/evil-helper"));
+
+        // Injecting an untracked hook script at module root must fail live integrity.
+        fs::write(tmp.join("service.sh"), b"#!/system/bin/sh\n").expect("write service.sh");
+        assert!(!verify_live_files_on_disk(&tmp, &parsed, None));
+        let _ = fs::remove_file(tmp.join("service.sh"));
+
+        // Injecting an overlay directory (system/) must fail live integrity.
+        fs::create_dir_all(tmp.join("system/bin")).expect("create system/bin");
+        fs::write(tmp.join("system/bin/hijack"), b"x").expect("write hijack");
+        assert!(!verify_live_files_on_disk(&tmp, &parsed, None));
+        let _ = fs::remove_dir_all(tmp.join("system"));
 
         // Injecting an untracked JS file under webroot/ must fail live integrity.
         fs::write(tmp.join("webroot/injected.js"), b"alert(1);\n").expect("write injected.js");

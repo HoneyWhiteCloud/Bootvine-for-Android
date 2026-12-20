@@ -21,13 +21,19 @@ is_bootvine_pid() {
   if [ -r "/proc/$1/cmdline" ]; then
     tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\.sh'
   else
-    return 0
+    return 1
   fi
 }
 
 release_lock() {
   if [ "$LOCK_HELD" -eq 1 ]; then
-    rm -rf "$LOCKDIR" 2>/dev/null
+    lock_owner=""
+    if [ -f "$LOCKDIR/owner" ]; then
+      lock_owner="$(tr -d ' \t\r\n' < "$LOCKDIR/owner" 2>/dev/null)"
+    fi
+    if [ "$lock_owner" = "$$" ]; then
+      rm -rf "$LOCKDIR" 2>/dev/null
+    fi
     LOCK_HELD=0
   fi
 }

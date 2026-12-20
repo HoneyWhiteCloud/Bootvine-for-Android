@@ -47,8 +47,8 @@
 - **血清素版 (`[S]` / LTS)**：`vX.Y.Z`（位於 `lts/vX.Y` 維護分支，僅遞增 Patch 號）
 - **腎上腺素版 (`[A]` / Hotfix 或 Alpha)**：正式緊急熱修遞增補丁號 `vX.Y.(Z+1)`；預發布熱修或極限實驗原型順延預發布序號（如 `v0.3.2-alpha.3`）
 - **多巴胺版 (`[D]` / Preview)**：`vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`（例：`v1.3.0-rc.1`）
-- **褪黑素版 (`[M]` / Nightly)**：`vX.Y.Z-alpha.YYYYMMDD` 或滾動標籤 `nightly`
-- **皮質醇版 (`[C]` / Canary)**：`vX.Y.Z-alpha.0.YYYYMMDD` 或滾動標籤 `canary`
+- **褪黑素版 (`[M]` / Nightly)**：`vX.Y.Z-alpha.YYYYMMDD`（日期型不可變 SemVer 標籤；因啟用 GitHub Immutable Releases，不接受可變裸標籤 `nightly`）
+- **皮質醇版 (`[C]` / Canary)**：`vX.Y.Z-alpha.0.YYYYMMDD`（日期型不可變 SemVer 標籤；不接受可變裸標籤 `canary`）
 
 ---
 

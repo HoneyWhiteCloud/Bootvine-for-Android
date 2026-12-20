@@ -169,6 +169,7 @@ export type BuildVerdictKind =
   | "release"
   | "prerelease"
   | "ci"
+  | "unverified"
   | "ci_unsigned"
   | "local"
   | "browser";

@@ -30,7 +30,8 @@ function buildTestBundle() {
     'import * as appStore from "./state/appStore";',
     'import * as configStore from "./state/configStore";',
     'import { buildVerifyController } from "./state/buildVerify";',
-    'import { OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk } from "./core/build-verify";',
+    'import { OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, createBuildVerifyController, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk } from "./core/build-verify";',
+    'import { loadBundledNerdFont } from "./engine/nerd-font-loader";',
     'import * as theme from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
     'import * as overlayHistory from "./core/overlay-history";',
@@ -44,7 +45,7 @@ function buildTestBundle() {
     'import { splitOptionLabel } from "./components/Md3Select";',
     'import * as tuiSim from "./engine/tui-simulator";',
     'import * as simulatorStore from "./state/simulatorStore";',
-    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, createBuildVerifyController, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk, loadBundledNerdFont, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
   ].join("\n");
 
   const res = esbuild.buildSync({
@@ -1817,6 +1818,259 @@ test("build-verify.ts verifyLiveFilesOnDisk checks webroot/js/build-info.js cano
   nextBuildInfoSha = tamperedInfoSha;
   const tamperedRes = await verifyLiveFilesOnDisk(manifest);
   assert.equal(tamperedRes.status, "mismatch");
+});
+
+test("build-verify.ts degrades to unverified after 3 sha256sum timeouts unless native integrity is confirmed", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicExponent: 0x10001,
+  });
+  const testModHex = Buffer.from(publicKey.export({ format: "jwk" }).n, "base64url").toString("hex");
+  const manifest = makeSampleManifest({ channel: "release" });
+  manifest.signature = cryptoSign("sha256", buildCanonicalMessage(manifest), privateKey).toString("hex");
+
+  const scheduledTimers = [];
+  const ctx = createWebUiContext();
+  ctx.setTimeout = (fn, ms) => {
+    if (ms === 4000) {
+      scheduledTimers.push(fn);
+      return scheduledTimers.length;
+    }
+    return setTimeout(fn, ms);
+  };
+  ctx.window.setTimeout = ctx.setTimeout;
+  ctx.BootvineBuildInfo = manifest;
+
+  // Always return timeout (errno=124) for sha256sum calls.
+  ctx.ksu = {
+    exec(_command, _opts, cbName) {
+      queueMicrotask(() => {
+        ctx[cbName](124, "", "timed out");
+      });
+    },
+  };
+
+  // Replace OFFICIAL_PUBLIC_MODULUS_HEX? Instead verify via createBuildVerifyController + official-shaped
+  // flow by stubbing webcrypto verify for this test context, or testing with official key?
+  // Note: verifyManifestSignatureAsync uses SubtleCrypto.verify with the embedded official modulus;
+  // mock crypto.subtle so the ephemeral test manifest validates cleanly in this unit test.
+  ctx.crypto = {
+    subtle: {
+      importKey: async () => ({ testKey: testModHex }),
+      verify: async () => true,
+    },
+  };
+  ctx.window.crypto = ctx.crypto;
+
+  let currentNotice = null;
+  let dismissed = false;
+  const controller = ctx.__testExports.createBuildVerifyController({
+    getIsNativeBridge: () => true,
+    getBuildNotice: () => currentNotice,
+    setBuildNotice: (notice) => {
+      currentNotice = notice;
+    },
+    getDismissed: () => dismissed,
+    setDismissed: (val) => {
+      dismissed = val;
+    },
+    recordDiagEvent: () => {},
+  });
+
+  // Attempt 1 -> timeout -> schedules retry 1 (not degraded yet).
+  await controller.verifyLiveAndRefresh();
+  assert.equal(scheduledTimers.length, 1);
+  assert.equal(currentNotice, null);
+
+  // Attempt 2 -> timeout -> schedules retry 2.
+  scheduledTimers.shift()();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(scheduledTimers.length, 1);
+  assert.equal(currentNotice, null);
+
+  // Attempt 3 -> timeout exhausted without native confirmation -> degrades to "unverified".
+  scheduledTimers.shift()();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(scheduledTimers.length, 0);
+  assert.ok(currentNotice);
+  assert.equal(currentNotice.visible, true);
+  assert.equal(currentNotice.kind, "unverified");
+
+  // Once native probe confirms build_official_sig + build_integrity_ok, unverified clears back to release.
+  controller.reconcileWithNativeMeta({
+    module_version: manifest.version,
+    build_commit: manifest.commit,
+    build_official_sig: true,
+    build_integrity_ok: true,
+    build_status: "release",
+    build_channel: "release",
+  });
+  assert.equal(currentNotice.kind, "release");
+  assert.equal(currentNotice.visible, false);
+  // Re-test with native confirmation arriving BEFORE the 3rd timeout.
+  let confirmedNotice = null;
+  const timers2 = [];
+  ctx.setTimeout = (fn, ms) => {
+    if (ms === 4000) {
+      timers2.push(fn);
+      return timers2.length;
+    }
+    return setTimeout(fn, ms);
+  };
+  ctx.window.setTimeout = ctx.setTimeout;
+  const ctrl2 = ctx.__testExports.createBuildVerifyController({
+    getIsNativeBridge: () => true,
+    getBuildNotice: () => confirmedNotice,
+    setBuildNotice: (notice) => {
+      confirmedNotice = notice;
+    },
+    getDismissed: () => false,
+    setDismissed: () => {},
+    recordDiagEvent: () => {},
+  });
+  ctrl2.reconcileWithNativeMeta({
+    module_version: manifest.version,
+    build_commit: manifest.commit,
+    build_official_sig: true,
+    build_integrity_ok: true,
+    build_status: "release",
+    build_channel: "release",
+  });
+  assert.equal(confirmedNotice.kind, "release");
+  await ctrl2.verifyLiveAndRefresh();
+  timers2.shift()();
+  await new Promise((r) => setTimeout(r, 20));
+  timers2.shift()();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(confirmedNotice.kind, "release");
+  assert.equal(confirmedNotice.visible, false);
+});
+
+test("bridge.ts writeBase64FileChunked splits >48KiB payloads on 4-char boundaries and cleans up on error", async () => {
+  const ctx = createWebUiContext();
+  const { MAX_B64_WRITE_CHUNK, utf8ToBase64, writeBase64FileChunked } = ctx.__testExports.bridge;
+
+  const bigText = "bootvine-config-line=1234567890\n".repeat(3000); // ~96 KiB raw -> ~128 KiB Base64
+  const bigB64 = utf8ToBase64(bigText);
+  assert.ok(bigB64.length > MAX_B64_WRITE_CHUNK * 2);
+
+  const recordedCommands = [];
+  const writtenChunks = [];
+  let failOnChunk = -1;
+  ctx.ksu = {
+    exec(command, _opts, cbName) {
+      const cmd = String(command);
+      recordedCommands.push(cmd);
+      const m = cmd.match(/printf '%s' '([A-Za-z0-9+/=]+)' \| \/system\/bin\/base64 -d (>>?) /);
+      if (m) {
+        const idx = writtenChunks.length;
+        writtenChunks.push({ chunk: m[1], redir: m[2] });
+        if (idx === failOnChunk) {
+          queueMicrotask(() => ctx[cbName](1, "", "disk full"));
+          return;
+        }
+      }
+      queueMicrotask(() => ctx[cbName](0, "", ""));
+    },
+  };
+
+  const okRes = await writeBase64FileChunked("/data/adb/modules/bootvine/config.toml", bigB64, {
+    mode: "0644",
+  });
+  assert.equal(okRes.ok, true);
+  assert.ok(writtenChunks.length >= 3);
+  assert.equal(writtenChunks[0].redir, ">");
+  for (let i = 1; i < writtenChunks.length; i += 1) {
+    assert.equal(writtenChunks[i].redir, ">>");
+  }
+  for (let i = 0; i < writtenChunks.length - 1; i += 1) {
+    assert.equal(writtenChunks[i].chunk.length, MAX_B64_WRITE_CHUNK);
+    assert.equal(writtenChunks[i].chunk.length % 4, 0);
+  }
+  assert.equal(
+    Buffer.from(writtenChunks.map((c) => c.chunk).join(""), "base64").toString("utf8"),
+    bigText
+  );
+
+  // Failure on chunk 1 must abort and remove the .tmp file.
+  recordedCommands.length = 0;
+  writtenChunks.length = 0;
+  failOnChunk = 1;
+  const errRes = await writeBase64FileChunked("/data/adb/modules/bootvine/config.toml", bigB64, {
+    mode: "0644",
+  });
+  assert.equal(errRes.ok, false);
+  assert.match(recordedCommands[recordedCommands.length - 1], /^rm -f '\/data\/adb\/modules\/bootvine\/config\.toml\.tmp'/);
+});
+
+test("nerd-font-loader.ts retries after failure and reassembles multi-chunk font bytes", async () => {
+  const addedFaces = [];
+  const ctx = createWebUiContext({
+    documentImpl: {
+      getElementById: () => null,
+      documentElement: null,
+      querySelectorAll: () => [],
+      fonts: {
+        add(face) {
+          addedFaces.push(face);
+        },
+      },
+    },
+  });
+  ctx.FontFace = class FakeFontFace {
+    constructor(family, source) {
+      this.family = family;
+      this.bytes = new Uint8Array(source);
+    }
+    async load() {
+      return this;
+    }
+  };
+  ctx.window.FontFace = ctx.FontFace;
+  ctx.__testExports.appStore.isNativeBridgeSignal.value = true;
+
+  // Build a deterministic 600 KiB synthetic font (> 512 KiB single dd chunk => 2 chunks).
+  const fakeFont = Buffer.alloc(600 * 1024);
+  for (let i = 0; i < fakeFont.length; i += 1) {
+    fakeFont[i] = (i * 31) & 0xff;
+  }
+
+  let failFirstAttempt = true;
+  const ddSkips = [];
+  ctx.ksu = {
+    exec(command, _opts, cbName) {
+      const cmd = String(command);
+      if (failFirstAttempt) {
+        failFirstAttempt = false;
+        queueMicrotask(() => ctx[cbName](124, "", "timeout"));
+        return;
+      }
+      if (cmd.includes("wc -c")) {
+        queueMicrotask(() => ctx[cbName](0, String(fakeFont.length), ""));
+        return;
+      }
+      const m = cmd.match(/bs=(\d+)\s+skip=(\d+)\s+count=(\d+)/);
+      assert.ok(m, `unexpected dd command: ${cmd}`);
+      const bs = Number(m[1]);
+      const skip = Number(m[2]);
+      const count = Number(m[3]);
+      ddSkips.push(skip);
+      const slice = fakeFont.subarray(skip * bs, (skip + count) * bs);
+      queueMicrotask(() => ctx[cbName](0, slice.toString("base64"), ""));
+    },
+  };
+
+  // Attempt 1 fails -> must return false and reset cached promise (not stuck permanently).
+  assert.equal(await ctx.__testExports.loadBundledNerdFont(), false);
+  assert.equal(ctx.__testExports.simulatorStore.simNerdFontLoadedSignal.peek(), false);
+
+  // Attempt 2 retries, fetches 2 chunks (skip=0, skip=8), and loads exact bytes.
+  assert.equal(await ctx.__testExports.loadBundledNerdFont(), true);
+  assert.deepEqual(ddSkips, [0, 8]);
+  assert.equal(addedFaces.length, 1);
+  assert.equal(addedFaces[0].family, "BootvineMono");
+  assert.equal(Buffer.compare(Buffer.from(addedFaces[0].bytes), fakeFont), 0);
+  assert.equal(ctx.__testExports.simulatorStore.simNerdFontLoadedSignal.peek(), true);
 });
 
 test("AppShell selectNextDeferredTab yields remaining tabs in order without repeats", () => {

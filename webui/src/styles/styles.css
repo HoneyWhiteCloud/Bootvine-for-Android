@@ -683,7 +683,8 @@ p {
 }
 
 .build-notice-banner[data-kind="local"],
-.build-notice-banner[data-kind="ci_unsigned"] {
+.build-notice-banner[data-kind="ci_unsigned"],
+.build-notice-banner[data-kind="unverified"] {
   /* The warn token is already translucent; tint an opaque surface with it instead so
      scrolling card text cannot bleed through the floating banner. */
   background-color: var(--md-sys-color-surface-container-high);

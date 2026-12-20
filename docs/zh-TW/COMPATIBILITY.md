@@ -10,9 +10,9 @@
 
 | 維度 | 支援範圍 | 相容細節與說明 |
 | :--- | :--- | :--- |
-| **Android 版本** | **Android 10 – Android 17**（API `29` – `37`） | Android 13–17 採用 `BLASTBufferQueue`（含 Android 17 兩階段初始化相容）；Android 10–12 自動退回傳統 `Surface` 圖層；內建多來源 SDK 與磁碟區 `build.prop` 直讀防偽裝 |
+| **Android 版本** | **Android 10 – Android 18**（API `29` – `38`） | Android 12–18（API 31–38）採用 `BLASTBufferQueue`（含 Android 17 兩階段初始化相容）；Android 10–11（API 29–30）自動退回傳統 `Surface` 圖層；內建多來源 SDK 與磁碟區 `build.prop` 直讀防偽裝 |
 | **處理器架構** | `arm64-v8a` · `armeabi-v7a` · `x86_64` · `x86` | 支援四大主流 ABI，通用套件刷入時僅依本機架構自動解壓縮對應單一執行檔並配對 64/32 位元 `app_process` |
-| **記憶體分頁大小** | `4KB` 與 `16KB`（`ps16k`） | `arm64-v8a` 與 `x86_64` 執行檔預設啟用 `16KB`（`0x4000`）ELF 區段對齊連結，原生相容 Android 15–17 大分頁核心 |
+| **記憶體分頁大小** | `4KB` 與 `16KB`（`ps16k`） | `arm64-v8a` 與 `x86_64` 執行檔預設啟用 `16KB`（`0x4000`）ELF 區段對齊連結，原生相容 Android 15–18 大分頁核心 |
 | **Root 方案** | **KernelSU**（含 Next / BakaSU / SukiSU）· **APatch** · **Magisk**（Official / Alpha / Kitsune） | 全程採用 `skip_mount` 免掛載設計，無需任何元模組（Metamodule）或 Zygisk，維持 SELinux `Enforcing` 零規則污染 |
 | **WebUI 容器** | KernelSU 系 / APatch 內建 WebUI · **MMRL** · **KsuWebUIStandalone** | Magisk 使用者安裝開源 WebUI 獨立宿主或 MMRL 即可同樣使用完整 MD3 莫內設定介面 |
 | **核心執行相依** | `SurfaceFlinger` + `app_process` + `getprop` | 硬性需求僅需基礎 Android 圖形框架；若核心停用 `/dev/kmsg` 或裁切 `logd`，將自動降級至基礎版運作 |

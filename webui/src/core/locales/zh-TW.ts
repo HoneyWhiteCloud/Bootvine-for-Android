@@ -6,6 +6,7 @@ export const ZH_TW_DICT: Record<I18nKey, string> = {
       "build_notice_ci": "CI 自動建置測試版（{meta}）· 非正式穩定版（Release），功能仍在持續驗證中，僅供測試。",
       "build_notice_ci_unsigned": "CI 自動建置測試版（{meta} · 非官方建置簽章）· 非正式穩定版且未經官方金鑰簽章，僅供測試。",
       "build_notice_prerelease": "預發布測試版（{meta}）· 非正式穩定版（Pre-release），僅供嚐鮮與相容性驗證。",
+      "build_notice_unverified": "檔案完整性校驗逾時（{meta}）· Root Shell 回應繁忙，尚未完成全量磁碟雜湊核驗。",
       "build_notice_local": "本機自編譯建置（{meta} · 非官方建置簽章）· 目前模組未經官方 Release 簽章校驗，僅供開發除錯。",
       "build_notice_close": "關閉提示",
       "loading_title": "Bootvine",

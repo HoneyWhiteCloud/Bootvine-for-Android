@@ -394,8 +394,9 @@ const KIND_SEVERITY: Record<BuildVerdictKind, number> = {
   release: 0,
   prerelease: 1,
   ci: 2,
-  ci_unsigned: 3,
-  local: 4,
+  unverified: 3,
+  ci_unsigned: 4,
+  local: 5,
   browser: 0,
 };
 
@@ -554,6 +555,9 @@ export function createBuildVerifyController(
   let liveVerifyDone = false;
   let liveVerifyInFlight = false;
   let liveVerifyTimeouts = 0;
+  let jsSignatureVerified = false;
+  let nativeIntegrityConfirmed = false;
+  let timedOutExhausted = false;
   const LIVE_VERIFY_MAX_TIMEOUT_RETRIES = 3;
   const LIVE_VERIFY_RETRY_DELAY_MS = 4000;
 
@@ -709,6 +713,7 @@ export function createBuildVerifyController(
     if (notice.kind === "ci") i18nKey = "build_notice_ci";
     else if (notice.kind === "ci_unsigned") i18nKey = "build_notice_ci_unsigned";
     else if (notice.kind === "prerelease") i18nKey = "build_notice_prerelease";
+    else if (notice.kind === "unverified") i18nKey = "build_notice_unverified";
 
     cancelPendingBannerClose(banner);
     banner.dataset.kind = notice.kind;
@@ -796,6 +801,7 @@ export function createBuildVerifyController(
   async function runLiveVerify(): Promise<void> {
     const info = (typeof window !== "undefined" ? window.BootvineBuildInfo : undefined) || null;
     const sigValid = await verifyManifestSignatureAsync(info);
+    jsSignatureVerified = sigValid;
     if (!sigValid || !validateManifestShape(info)) {
       liveVerifyDone = true;
       jsVerdict = classifyBuildStatus(info, false, false);
@@ -806,9 +812,10 @@ export function createBuildVerifyController(
 
     const diskRes = await verifyLiveFilesOnDisk(info);
     if (diskRes.status === "timeout") {
-      // Transient startup contention (slow flash / busy root shell), not evidence of tampering:
-      // keep the signature-verified verdict and the native Rust verdict, and retry shortly
-      // instead of permanently downgrading an official build to "local".
+      // Transient startup contention (slow flash / busy root shell): retry up to
+      // LIVE_VERIFY_MAX_TIMEOUT_RETRIES times, and if all retries time out without
+      // native Rust confirmation of live integrity, explicitly degrade to "unverified"
+      // rather than silently keeping an unconfirmed "release" status.
       liveVerifyTimeouts += 1;
       deps.recordDiagEvent(`build provenance: sha256sum timed out (attempt ${liveVerifyTimeouts})`);
       if (liveVerifyTimeouts < LIVE_VERIFY_MAX_TIMEOUT_RETRIES) {
@@ -817,11 +824,24 @@ export function createBuildVerifyController(
         }, LIVE_VERIFY_RETRY_DELAY_MS);
       } else {
         liveVerifyTimeouts = 0;
+        timedOutExhausted = true;
+        if (!nativeIntegrityConfirmed) {
+          jsVerdict = {
+            visible: true,
+            kind: "unverified",
+            meta: formatMetaLabel(info),
+          };
+          syncCombinedVerdict();
+          deps.recordDiagEvent(
+            "build provenance: sha256sum exhausted retries without native confirmation; showing unverified notice"
+          );
+        }
       }
       return;
     }
     liveVerifyDone = true;
     liveVerifyTimeouts = 0;
+    timedOutExhausted = false;
     const liveOk = diskRes.status === "ok";
 
     jsVerdict = classifyBuildStatus(info, sigValid, liveOk);
@@ -841,7 +861,18 @@ export function createBuildVerifyController(
 
   function reconcileWithNativeMeta(meta: CompatMeta | null | undefined): void {
     if (!deps.getIsNativeBridge()) return;
+    nativeIntegrityConfirmed = Boolean(
+      meta && meta.build_official_sig === true && meta.build_integrity_ok === true
+    );
     nativeVerdict = classifyNativeReportMeta(meta);
+    if (timedOutExhausted && nativeIntegrityConfirmed && jsVerdict?.kind === "unverified") {
+      const info = (typeof window !== "undefined" ? window.BootvineBuildInfo : undefined) || null;
+      jsVerdict = classifyBuildStatus(
+        info,
+        jsSignatureVerified || verifyManifestSignature(info),
+        true
+      );
+    }
     syncCombinedVerdict();
   }
 
