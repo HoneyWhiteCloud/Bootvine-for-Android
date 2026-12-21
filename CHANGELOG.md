@@ -1,5 +1,20 @@
 # Changelog / 更新日志
 
+## v0.3.3-rc.1 [D] Dopamine (Preview)
+
+> [!IMPORTANT]
+> **多巴胺版 · Dopamine (Preview) 预览提示 / Preview Build Notice**
+> 当前版本为抢先体验预览版，基本可用但仍存在潜在兼容风险，不建议主力生产环境直接刷入；升级前请做好 `config.toml` 配置备份。
+> Preview release for early feature testing. Generally usable but may carry compatibility risks; avoid mission-critical daily drivers and back up `config.toml` before upgrading.
+
+### 安全加固、运行时韧性与 Neuro-Channel 六通道发布流水线 / Security Hardening, Runtime Resilience & Neuro-Channel Pipeline
+- **构建溯源信封、非阻塞帧管道与发布同步安全加固**：加固 Rust `build_provenance.rs` 与 WebUI `build-verify.ts` 对 RSA-2048 清单信封的严格解析与防原型污染校验；将 `SurfaceHost` 帧协议与 `runtime/surface_host.rs` 写入链路升级为非阻塞 I/O、帧长校验与背压丢帧保护，消除显示后端卡顿导致的渲染阻塞；在 `scripts/neuro_channel.py` 与 `sync-update-json.yml` 新增 HTTPS 资产链接、100 MiB 体积上限、GitHub API `sha256` 摘要强制校验与 `versionCode` 降级保护。
+- **有界运行时队列、Shell/WebUI 韧性提升与文档对齐**：为 `watchers.rs`、`live_boot.rs` 及 `SurfaceHost.java` 增加队列容量与超时边界，防止极端启动日志风暴下内存失控；加固 `post-fs-data.sh`、`action.sh` 与 `prepare-ci-assets.sh` 并发/错误处理；增强 WebUI `bridge.ts`、`nerd-font-loader.ts`、`live-preview.ts` 与 `configStore.ts` 的异常兜底并扩展契约与 `BootProjectionTest` 回归测试，同步校准三语文档与 `STORE.md`。
+- **Neuro-Channel 六通道不可变发版流水线升级**：引入单一事实源 `scripts/neuro_channel.py`（含 CI 自检）与 32 位宽槽单调递增 `versionCode`（`v0.3.3-rc.1 -> 3038001`），统一纯英文 Release / `CHANGELOG.md` 通道标题格式（`[D] Dopamine (Preview)`）；新增 `nightly.yml` 每日/金丝雀日期型不可变构建工作流、字节级 `scripts/verify-module-zip.py` 0755/零 CRLF 校验、全量 40 位 Commit SHA 固定与 Dependabot 分组更新。
+- **Security Hardening, Runtime Resilience & Neuro-Channel 6-Channel Pipeline (EN)**: Hardened RSA-2048 build-provenance envelope validation across Rust (`build_provenance.rs`) and WebUI (`build-verify.ts`), switched `SurfaceHost` frame transport to non-blocking I/O with bounded write budgets and backpressure dropping, and enforced HTTPS URL, 100 MiB size cap, GitHub API `sha256` digest verification, and `versionCode` downgrade guards in `neuro_channel.py` and `sync-update-json.yml`. Added bounded runtime queues and timeout guards in `watchers.rs`, `live_boot.rs`, and `SurfaceHost.java`, hardened `post-fs-data.sh`/`action.sh`/`prepare-ci-assets.sh` and WebUI bridge/font-loader/config resilience with expanded contract & `BootProjectionTest` coverage, and aligned trilingual docs + `STORE.md`. Upgraded the release infrastructure with `scripts/neuro_channel.py` (32-bit monotonic `versionCode`, pure-English `[CODE] Name (Anchor)` titles, `[M]`/`[C]` immutable date-tag `nightly.yml`, byte-level `verify-module-zip.py`, 40-char SHA-pinned GitHub Actions, and Dependabot grouping).
+
+---
+
 ## v0.3.2 [E] Endorphin (Stable)
 
 ### 全面重构与稳定性里程碑 / Architecture Modernization, Orientation Stabilization & Neuro-Channel Release
