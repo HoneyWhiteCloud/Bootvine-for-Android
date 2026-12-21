@@ -31,12 +31,12 @@
 
 | 展示形式 | 示例 | 含义 |
 | :--- | :--- | :--- |
-| GitHub Release 标题（稳定版） | `Bootvine for Android v0.3.2 [E] 内啡肽版 · Endorphin (Stable)` | 经过充分打磨测试的日常推荐稳定版（`Latest Release`） |
-| GitHub Release 标题（长期支持版） | `Bootvine for Android v0.3.3 [S] 血清素版 · Serotonin (LTS)` | 独立维护线长期支持版（`Release`，不覆盖新版 `Latest`） |
-| GitHub Release 标题（预览版） | `Bootvine for Android v0.3.2-rc.1 [D] 多巴胺版 · Dopamine (Preview)` | 抢先预览版（`Pre-release`），包含新特性但仍有风险 |
-| GitHub Release 标题（热修 / Alpha） | `Bootvine for Android v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)`<br/>`Bootvine for Android v0.3.2-alpha.3 [A] 肾上腺素版 · Adrenaline (Alpha)` | 针对严重缺陷的紧急热修复补丁或极限实验原型 |
-| GitHub Release 标题（每日 / 金丝雀） | `Bootvine for Android v0.3.3-alpha.20261221 [M] 褪黑素版 · Melatonin (Nightly)`<br/>`Bootvine for Android v0.3.3-alpha.0.20261221 [C] 皮质醇版 · Cortisol (Canary)` | 自动日期型 SemVer 滚动构建（`Pre-release`，兼容不可变发布） |
-| `CHANGELOG.md` 版本标题 | `## v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)` | 更新日志中的统一版本小节标题（同步供发布工作流自动提取通道与日志） |
+| GitHub Release 标题（稳定版） | `Bootvine for Android v0.3.2 [E] Endorphin (Stable)` | 经过充分打磨测试的日常推荐稳定版（`Latest Release`） |
+| GitHub Release 标题（长期支持版） | `Bootvine for Android v0.3.3 [S] Serotonin (LTS)` | 独立维护线长期支持版（`Release`，不覆盖新版 `Latest`） |
+| GitHub Release 标题（预览版） | `Bootvine for Android v0.3.2-rc.1 [D] Dopamine (Preview)` | 抢先预览版（`Pre-release`），包含新特性但仍有风险 |
+| GitHub Release 标题（热修 / Alpha） | `Bootvine for Android v0.3.3 [A] Adrenaline (Hotfix)`<br/>`Bootvine for Android v0.3.2-alpha.3 [A] Adrenaline (Alpha)` | 针对严重缺陷的紧急热修复补丁或极限实验原型 |
+| GitHub Release 标题（每日 / 金丝雀） | `Bootvine for Android v0.3.3-alpha.20261221 [M] Melatonin (Nightly)`<br/>`Bootvine for Android v0.3.3-alpha.0.20261221 [C] Cortisol (Canary)` | 自动日期型 SemVer 滚动构建（`Pre-release`，兼容不可变发布） |
+| `CHANGELOG.md` 版本标题 | `## v0.3.3 [A] Adrenaline (Hotfix)` | 更新日志中的统一版本小节标题（同步供发布工作流自动提取通道与日志） |
 | WebUI 顶栏 / 日志紧凑徽章 | `v0.3.2 [E]` · `v0.3.2-rc.1 [D]` · `v0.3.2-alpha.3 [A]` | WebUI 顶栏、日志与 CLI 输出使用的单字母方括号通道标识（`[A]`～`[S]`） |
 
 ### 底层 Git Tag 与 SemVer 对应规则

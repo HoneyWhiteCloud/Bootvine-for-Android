@@ -7,7 +7,7 @@ Single source of truth for Bootvine for Android release workflows:
       maj * 100_000_000 + minor * 1_000_000 + pat * 10_000 + offset
   - Strict SemVer validation and forbidden spelling / tag interception
   - Automatic channel resolution (explicit -> annotated tag -> CHANGELOG -> lts/* -> default)
-  - Bilingual release title formatting & fallback risk/hotfix callout injection
+  - Pure-English release title formatting & fallback risk/hotfix callout injection
   - Rolling [M] Melatonin (Nightly) / [C] Cortisol (Canary) idle-skip & tag calculation
   - Atomic GitHub Immutable Release publisher (draft -> upload -> verify -> publish)
 """
@@ -318,7 +318,31 @@ def extract_badge_from_text(text: str) -> str | None:
 
 def format_channel_suffix(channel: str, anchor: str) -> str:
     spec = CHANNEL_SPECS[channel]
-    return f"[{channel}] {spec['zh']} · {spec['en']} ({anchor})"
+    return f"[{channel}] {spec['en']} ({anchor})"
+
+
+def resolve_changelog_channel_suffix(version: str, release_name: str = "") -> str:
+    """Normalize a version/release title into a pure-English CHANGELOG heading suffix."""
+    cleaned_ver = (version or "").strip()
+    cleaned_name = (release_name or "").strip()
+    if cleaned_ver:
+        try:
+            parsed = parse_semver_tag(cleaned_ver)
+            resolved = resolve_channel(
+                parsed,
+                requested_channel="auto",
+                tag_message=cleaned_name,
+            )
+            return resolved.heading_suffix
+        except NeuroChannelError:
+            pass
+    badge = extract_badge_from_text(cleaned_name)
+    if badge and badge in CHANNEL_SPECS:
+        anchor = CHANNEL_SPECS[badge]["anchor"]
+        if badge == "A" and re.search(r"alpha", cleaned_name, re.IGNORECASE):
+            anchor = "Alpha"
+        return format_channel_suffix(badge, anchor)
+    return format_channel_suffix("E", CHANNEL_SPECS["E"]["anchor"])
 
 
 def format_release_title(
@@ -1635,7 +1659,8 @@ class NeuroChannelSelfTest(unittest.TestCase):
         with self.assertRaises(NeuroChannelError):
             resolve_channel(parsed, changelog_heading="## v0.3.3 [A] Epinephrine")
 
-    def test_auto_channel_detection_and_bilingual_titles(self) -> None:
+    def test_auto_channel_detection_and_english_titles(self) -> None:
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
         p_final = parse_semver_tag("v0.3.3")
         # 1. Explicit hotfix badge in annotated tag wins over changelog & lts branch
         r1 = resolve_channel(
@@ -1648,9 +1673,7 @@ class NeuroChannelSelfTest(unittest.TestCase):
         self.assertEqual(r1.channel, "A")
         self.assertEqual(r1.anchor, "Hotfix")
         self.assertFalse(r1.is_prerelease)
-        self.assertEqual(
-            r1.title, "Bootvine for Android v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)"
-        )
+        self.assertEqual(r1.title, "Bootvine for Android v0.3.3 [A] Adrenaline (Hotfix)")
 
         # 2. CHANGELOG [S] badge detected when tag message has no badge
         r2 = resolve_channel(
@@ -1661,40 +1684,43 @@ class NeuroChannelSelfTest(unittest.TestCase):
             is_lts_branch=False,
         )
         self.assertEqual(r2.channel, "S")
-        self.assertEqual(r2.title, "Bootvine for Android v0.3.3 [S] 血清素版 · Serotonin (LTS)")
+        self.assertEqual(r2.title, "Bootvine for Android v0.3.3 [S] Serotonin (LTS)")
 
         # 3. lts/* branch detection when neither tag nor changelog specifies badge
         r3 = resolve_channel(p_final, requested_channel="auto", is_lts_branch=True)
         self.assertEqual(r3.channel, "S")
         self.assertFalse(r3.is_prerelease)
+        self.assertEqual(r3.title, "Bootvine for Android v0.3.3 [S] Serotonin (LTS)")
 
         # 4. Default main final release -> [E]
         r4 = resolve_channel(p_final, requested_channel="auto", is_lts_branch=False)
         self.assertEqual(r4.channel, "E")
-        self.assertEqual(
-            r4.title, "Bootvine for Android v0.3.3 [E] 内啡肽版 · Endorphin (Stable)"
-        )
+        self.assertEqual(r4.title, "Bootvine for Android v0.3.3 [E] Endorphin (Stable)")
 
         # 5. Pre-release channels & pre-release hotfix override
         r_d = resolve_channel(parse_semver_tag("v0.4.0-rc.2"), requested_channel="auto")
         self.assertEqual(r_d.channel, "D")
-        self.assertEqual(
-            r_d.title, "Bootvine for Android v0.4.0-rc.2 [D] 多巴胺版 · Dopamine (Preview)"
-        )
+        self.assertEqual(r_d.title, "Bootvine for Android v0.4.0-rc.2 [D] Dopamine (Preview)")
 
         r_rc_hotfix = resolve_channel(parse_semver_tag("v0.4.0-rc.2"), requested_channel="A")
         self.assertEqual(r_rc_hotfix.channel, "A")
         self.assertEqual(r_rc_hotfix.anchor, "Hotfix")
         self.assertTrue(r_rc_hotfix.is_prerelease)
+        self.assertEqual(
+            r_rc_hotfix.title, "Bootvine for Android v0.4.0-rc.2 [A] Adrenaline (Hotfix)"
+        )
 
         r_alpha = resolve_channel(parse_semver_tag("v0.4.0-alpha.4"), requested_channel="auto")
         self.assertEqual(r_alpha.channel, "A")
         self.assertEqual(r_alpha.anchor, "Alpha")
+        self.assertEqual(
+            r_alpha.title, "Bootvine for Android v0.4.0-alpha.4 [A] Adrenaline (Alpha)"
+        )
 
         r_m = resolve_channel(parse_semver_tag("v0.3.3-alpha.20261220"), requested_channel="auto")
         self.assertEqual(r_m.channel, "M")
         self.assertEqual(
-            r_m.title, "Bootvine for Android v0.3.3-alpha.20261220 [M] 褪黑素版 · Melatonin (Nightly)"
+            r_m.title, "Bootvine for Android v0.3.3-alpha.20261220 [M] Melatonin (Nightly)"
         )
 
         r_c = resolve_channel(
@@ -1703,14 +1729,65 @@ class NeuroChannelSelfTest(unittest.TestCase):
         self.assertEqual(r_c.channel, "C")
         self.assertEqual(
             r_c.title,
-            "Bootvine for Android v0.3.3-alpha.0.20261220 [C] 皮质醇版 · Cortisol (Canary)",
+            "Bootvine for Android v0.3.3-alpha.0.20261220 [C] Cortisol (Canary)",
         )
+
+        for res in (r1, r2, r3, r4, r_d, r_rc_hotfix, r_alpha, r_m, r_c):
+            self.assertIsNone(cjk_re.search(res.title), f"CJK found in title: {res.title!r}")
+            self.assertIsNone(
+                cjk_re.search(res.heading_suffix),
+                f"CJK found in heading_suffix: {res.heading_suffix!r}",
+            )
 
         # 6. Incompatible explicit channel must raise
         with self.assertRaises(NeuroChannelError):
             resolve_channel(parse_semver_tag("v0.4.0-rc.1"), requested_channel="E")
         with self.assertRaises(NeuroChannelError):
             resolve_channel(parse_semver_tag("v0.4.0"), requested_channel="D")
+
+    def test_resolve_changelog_channel_suffix_normalizes_to_english(self) -> None:
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        cases = [
+            ("v0.3.2", "", "[E] Endorphin (Stable)"),
+            (
+                "v0.3.2",
+                "Bootvine for Android v0.3.2 [E] 内啡肽版 · Endorphin (Stable)",
+                "[E] Endorphin (Stable)",
+            ),
+            (
+                "v0.3.3",
+                "Bootvine for Android v0.3.3 [S] 血清素版 · Serotonin (LTS)",
+                "[S] Serotonin (LTS)",
+            ),
+            (
+                "v0.3.3",
+                "Bootvine for Android v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)",
+                "[A] Adrenaline (Hotfix)",
+            ),
+            (
+                "v0.3.2-alpha.3",
+                "Bootvine for Android v0.3.2-alpha.3 [A] 肾上腺素版 · Adrenaline (Alpha)",
+                "[A] Adrenaline (Alpha)",
+            ),
+            ("v0.3.2-alpha.3", "", "[A] Adrenaline (Alpha)"),
+            (
+                "v0.3.3-alpha.20261221",
+                "Bootvine for Android v0.3.3-alpha.20261221 [M] 褪黑素版 · Melatonin (Nightly)",
+                "[M] Melatonin (Nightly)",
+            ),
+            (
+                "v0.3.3-alpha.0.20261221",
+                "Bootvine for Android v0.3.3-alpha.0.20261221 [C] 皮质醇版 · Cortisol (Canary)",
+                "[C] Cortisol (Canary)",
+            ),
+            ("v0.3.2-rc.1", "", "[D] Dopamine (Preview)"),
+            ("v0.3.2-beta.2", "Bootvine v0.3.2-beta.2 [D] 多巴胺版 · Dopamine (Preview)", "[D] Dopamine (Preview)"),
+        ]
+        for ver, rel_name, expected in cases:
+            with self.subTest(ver=ver, rel_name=rel_name):
+                actual = resolve_changelog_channel_suffix(ver, rel_name)
+                self.assertEqual(actual, expected)
+                self.assertIsNone(cjk_re.search(actual))
 
     def test_sync_policy_and_downgrade_guard(self) -> None:
         # Main is at v0.4.0 (4_009_000)

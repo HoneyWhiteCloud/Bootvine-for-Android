@@ -31,12 +31,12 @@ The project separates strict machine-readable versioning from human-facing chann
 
 | Format | Example | Meaning |
 | :--- | :--- | :--- |
-| GitHub Release title (Stable) | `Bootvine for Android v0.3.2 [E] 内啡肽版 · Endorphin (Stable)` | Thoroughly tested everyday recommended release (`Latest Release`) |
-| GitHub Release title (LTS) | `Bootvine for Android v0.3.3 [S] 血清素版 · Serotonin (LTS)` | Separate maintenance-line long-term support release (`Release`; does not overwrite newer `Latest`) |
-| GitHub Release title (Preview) | `Bootvine for Android v0.3.2-rc.1 [D] 多巴胺版 · Dopamine (Preview)` | Feature preview (`Pre-release`); usable for early feedback with moderate risk |
-| GitHub Release title (Hotfix / Alpha) | `Bootvine for Android v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)`<br/>`Bootvine for Android v0.3.2-alpha.3 [A] 肾上腺素版 · Adrenaline (Alpha)` | Emergency hotfix patch for critical defects or experimental prototype |
-| GitHub Release title (Nightly / Canary) | `Bootvine for Android v0.3.3-alpha.20261221 [M] 褪黑素版 · Melatonin (Nightly)`<br/>`Bootvine for Android v0.3.3-alpha.0.20261221 [C] 皮质醇版 · Cortisol (Canary)` | Automated date-based SemVer rolling builds (`Pre-release`, compatible with Immutable Releases) |
-| `CHANGELOG.md` heading | `## v0.3.3 [A] 肾上腺素版 · Adrenaline (Hotfix)` | Standardized changelog section heading (parsed automatically by release workflows for channel & notes) |
+| GitHub Release title (Stable) | `Bootvine for Android v0.3.2 [E] Endorphin (Stable)` | Thoroughly tested everyday recommended release (`Latest Release`) |
+| GitHub Release title (LTS) | `Bootvine for Android v0.3.3 [S] Serotonin (LTS)` | Separate maintenance-line long-term support release (`Release`; does not overwrite newer `Latest`) |
+| GitHub Release title (Preview) | `Bootvine for Android v0.3.2-rc.1 [D] Dopamine (Preview)` | Feature preview (`Pre-release`); usable for early feedback with moderate risk |
+| GitHub Release title (Hotfix / Alpha) | `Bootvine for Android v0.3.3 [A] Adrenaline (Hotfix)`<br/>`Bootvine for Android v0.3.2-alpha.3 [A] Adrenaline (Alpha)` | Emergency hotfix patch for critical defects or experimental prototype |
+| GitHub Release title (Nightly / Canary) | `Bootvine for Android v0.3.3-alpha.20261221 [M] Melatonin (Nightly)`<br/>`Bootvine for Android v0.3.3-alpha.0.20261221 [C] Cortisol (Canary)` | Automated date-based SemVer rolling builds (`Pre-release`, compatible with Immutable Releases) |
+| `CHANGELOG.md` heading | `## v0.3.3 [A] Adrenaline (Hotfix)` | Standardized changelog section heading (parsed automatically by release workflows for channel & notes) |
 | WebUI top-bar / log badge | `v0.3.2 [E]` · `v0.3.2-rc.1 [D]` · `v0.3.2-alpha.3 [A]` | Single-letter bracketed channel code (`[A]`–`[S]`) shown in the WebUI header, logs, and CLI output |
 
 ### Underlying Git Tags & Strict SemVer Mapping
