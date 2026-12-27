@@ -65,7 +65,7 @@ export function ChipInput({
   const resolvedPlaceholder = hasItems ? "" : placeholder || t("chip_input_add_ph");
 
   const handleKeyDown = (e: JSX.TargetedKeyboardEvent<HTMLInputElement>) => {
-    if (disabled) return;
+    if (disabled || e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" || e.key === "," || e.key === "，" || e.key === ";") {
       e.preventDefault();
       commitText(entryText);
@@ -77,7 +77,7 @@ export function ChipInput({
 
   const handleInput = (e: JSX.TargetedEvent<HTMLInputElement>) => {
     const val = e.currentTarget.value;
-    if (/[,，;\n]/.test(val)) {
+    if (!("isComposing" in e && e.isComposing) && /[,，;\n]/.test(val)) {
       commitText(val);
     } else {
       setEntryText(val);
@@ -115,7 +115,7 @@ export function ChipInput({
         ) {
           return;
         }
-        entryRef.current?.focus();
+        entryRef.current?.focus({ preventScroll: true });
       }}
     >
       <div class="md-chip-items">
@@ -129,6 +129,7 @@ export function ChipInput({
               aria-label={t("chip_remove_aria", { item })}
               onClick={(e) => {
                 e.stopPropagation();
+                if (e.detail === 0) entryRef.current?.focus({ preventScroll: true });
                 onChange(values.filter((_, i) => i !== idx));
               }}
             >

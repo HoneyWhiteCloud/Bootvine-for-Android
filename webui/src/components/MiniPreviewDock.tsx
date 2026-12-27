@@ -210,6 +210,7 @@ export function MiniPreviewDock() {
       }
 
       const shouldShow = isNarrow && isDisplayActive && scrolledPast;
+      const entering = shouldShow && !dockVisibleRef.current;
       dockVisibleRef.current = shouldShow;
       simMiniDockVisibleSignal.value = shouldShow;
       setDockVisible(shouldShow);
@@ -223,7 +224,7 @@ export function MiniPreviewDock() {
         curPrefs.miniPreviewCollapsed || (isShort && !simMiniShortForceExpandSignal.peek());
       panelDisplay.classList.toggle("has-mini-dock", shouldShow && !collapsedNow);
 
-      if (shouldShow && !collapsedNow) {
+      if (entering && !collapsedNow) {
         scheduleMiniDraw();
       }
     };
@@ -242,7 +243,10 @@ export function MiniPreviewDock() {
     if (panelDisplay) {
       panelDisplay.addEventListener("scroll", onPanelScroll, { passive: true });
     }
-    const onResize = () => evaluateVisibility();
+    const onResize = () => {
+      evaluateVisibility();
+      if (dockVisibleRef.current) scheduleMiniDraw();
+    };
     window.addEventListener("resize", onResize, { passive: true });
 
     let mo: MutationObserver | null = null;
@@ -257,6 +261,13 @@ export function MiniPreviewDock() {
     const dispose = effect(() => {
       void activeTabSignal.value;
       void simMiniShortForceExpandSignal.value;
+      void uiPrefsSignal.value.miniPreviewCollapsed;
+      evaluateVisibility();
+    });
+
+    const disposeDraw = effect(() => {
+      if (!simMiniDockVisibleSignal.value) return;
+      void simMiniShortForceExpandSignal.value;
       void draftConfigSignal.value;
       void compatReportSignal.value;
       void bootReportSignal.value;
@@ -270,13 +281,12 @@ export function MiniPreviewDock() {
       void simActiveFontStackSignal.value;
       void wallpaperSeedHexSignal.value;
       void hostMonetTokensSignal.value;
-      evaluateVisibility();
+      scheduleMiniDraw();
     });
-
-    evaluateVisibility();
 
     return () => {
       dispose();
+      disposeDraw();
       if (panelDisplay) {
         panelDisplay.removeEventListener("scroll", onPanelScroll);
         panelDisplay.classList.remove("has-mini-dock");
@@ -351,6 +361,7 @@ export function MiniPreviewDock() {
           type="button"
           class="tui-sim-btn sim-mini-toggle"
           id="btnSimMiniToggle"
+          tabIndex={dockVisible ? 0 : -1}
           aria-expanded={!miniCollapsed ? "true" : "false"}
           onClick={handleToggle}
         >

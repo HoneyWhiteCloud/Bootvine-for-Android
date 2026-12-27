@@ -439,7 +439,7 @@
 }
 
 .rep-sort-chip {
-  min-height: 32px;
+  min-height: 40px;
   padding: 4px 11px;
   border-radius: var(--shape-full);
   border: 1px solid var(--md-sys-color-outline-variant);

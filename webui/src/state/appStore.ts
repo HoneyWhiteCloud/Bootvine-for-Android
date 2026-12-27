@@ -22,6 +22,7 @@ export function loadUiPrefs(): UiPrefs {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<UiPrefs>;
         return {
+          uiStyle: parsed.uiStyle === "miuix" ? "miuix" : DEFAULT_UI_PREFS.uiStyle,
           lang: parsed.lang || DEFAULT_UI_PREFS.lang,
           colorMode: parsed.colorMode || DEFAULT_UI_PREFS.colorMode,
           seedSource: parsed.seedSource || DEFAULT_UI_PREFS.seedSource,
@@ -120,18 +121,20 @@ export function setBootReport(report: BootReport | null): void {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
+export function dismissToast(seq: number): void {
+  const current = toastSignal.peek();
+  if (!current.visible || seq !== current.seq) return;
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = null;
+  toastSignal.value = { ...current, visible: false };
+}
+
 export function showToast(msg: string): void {
   const nextSeq = toastSignal.peek().seq + 1;
   toastSignal.value = { message: msg, visible: true, seq: nextSeq };
 
   if (toastTimer !== null) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    const cur = toastSignal.peek();
-    if (cur.seq === nextSeq) {
-      toastSignal.value = { ...cur, visible: false };
-    }
-    toastTimer = null;
-  }, 2400);
+  toastTimer = setTimeout(() => dismissToast(nextSeq), 2400);
 
   const hasToastBox = typeof document !== "undefined" && Boolean(document.getElementById("toastBox"));
   if (

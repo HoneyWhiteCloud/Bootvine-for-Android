@@ -62,6 +62,7 @@ export const DEFAULT_CONFIG: Readonly<BootvineConfig> = {
 };
 
 export const DEFAULT_UI_PREFS: Readonly<UiPrefs> = {
+  uiStyle: "md3",
   lang: "auto",
   colorMode: "auto",
   seedSource: "monet",

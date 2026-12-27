@@ -8,13 +8,17 @@ import {
   toggleIgnoredFailureForNode,
 } from "../core/boot-report-service";
 import { langSignal, t } from "../core/i18n";
+import { prefersReducedMotion } from "../core/motion";
+import { activeTabSignal, bootReportSignal, setActiveTab } from "../state/appStore";
+import { locateSnapshotNode } from "../state/simulatorStore";
 import { draftConfigSignal } from "../state/configStore";
 import { Md3Modal } from "../components/Md3Modal";
 
 export function NodeDetailModal() {
   void langSignal.value;
   const selected = selectedBootNodeSignal.value;
-  const ignoredList = draftConfigSignal.value.ignored_failures;
+  const report = bootReportSignal.value;
+  const ignoredList = selected ? draftConfigSignal.value.ignored_failures : [];
   const node = selected?.node || null;
   const confMeta = node ? formatConfidenceMeta(node.confidence) : null;
   const ignoreToken = node?.failed ? resolveIgnoreToken(node) : "";
@@ -22,6 +26,42 @@ export function NodeDetailModal() {
 
   const close = () => {
     selectedBootNodeSignal.value = null;
+  };
+
+  const locate = () => {
+    if (!node || !report || !locateSnapshotNode(report, node)) return;
+    close();
+    setActiveTab("panel-display");
+    // The display tab can still be waiting for its first deferred mount.
+    requestAnimationFrame(() => {
+      if (activeTabSignal.peek() !== "panel-display") return;
+      const timeline = document.getElementById("simSnapshotBar");
+      const stage = document.getElementById("tuiSimStage");
+      if (!timeline || !stage) return;
+      document.getElementById("simTimelineScrubber")?.focus({ preventScroll: true });
+      const pane = stage.closest(".md-sticky-pane");
+      const panel = document.getElementById("panel-display");
+      const paneRect = pane?.getBoundingClientRect();
+      const top = Math.max(
+        paneRect?.top || 0,
+        document.getElementById("topBannerStack")?.getBoundingClientRect().bottom || 0,
+        panel?.getBoundingClientRect().top || 0
+      );
+      const dock = document.querySelector(".md-save-dock.visible") ||
+        (window.innerWidth < 768 ? document.querySelector(".md-nav-bar") : null);
+      const bottom = Math.min(
+        paneRect?.bottom || window.innerHeight,
+        dock?.getBoundingClientRect().top || window.innerHeight
+      );
+      const row = document.getElementById("simScrubRow");
+      const reveal = row ? row.scrollHeight - row.clientHeight : 0;
+      if (timeline.getBoundingClientRect().top < top || stage.getBoundingClientRect().bottom + reveal > bottom) {
+        timeline.scrollIntoView({
+          block: "start",
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+        });
+      }
+    });
   };
 
   return (
@@ -46,7 +86,7 @@ export function NodeDetailModal() {
           type="button"
           class="md-icon-btn"
           id="btnNodeModalClose"
-          aria-label="Close"
+          aria-label={t("btn_close")}
           onClick={close}
         >
           <svg
@@ -139,6 +179,11 @@ export function NodeDetailModal() {
           {node?.evidence || "--"}
         </pre>
       </div>
+      {node && report?.nodes?.length && report.total_ms > 0 ? (
+        <button type="button" class="md-btn md-btn-filled" id="btnLocateNode" onClick={locate}>
+          {t("nd_locate")}
+        </button>
+      ) : null}
     </Md3Modal>
   );
 }

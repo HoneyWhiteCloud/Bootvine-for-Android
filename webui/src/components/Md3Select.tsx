@@ -6,6 +6,7 @@ import {
   pushOverlay,
   registerMenuCloser,
 } from "../core/overlay-history";
+import { usePresence } from "./usePresence";
 import { BodyPortal } from "./BodyPortal";
 
 export interface Md3SelectOption {
@@ -55,8 +56,7 @@ function positionPopover(
   if (variant === "toolbar") {
     const minW = Math.min(vw - edgePad * 2, Math.max(rect.width, 180));
     menu.style.minWidth = `${Math.round(minW)}px`;
-    const menuRect = menu.getBoundingClientRect();
-    const width = Math.min(vw - edgePad * 2, Math.max(menuRect.width || minW, minW));
+    const width = Math.min(vw - edgePad * 2, Math.max(menu.offsetWidth, minW));
     const left = Math.max(edgePad, Math.min(rect.left, vw - width - edgePad));
     menu.style.left = `${Math.round(left)}px`;
   } else {
@@ -106,6 +106,7 @@ export function Md3Select({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const present = usePresence(open, menuRef);
   const closedByStackRef = useRef(false);
   const restoreFocusOnCloseRef = useRef(false);
 
@@ -143,10 +144,11 @@ export function Md3Select({
       menu.querySelector<HTMLButtonElement>(".md-menu-option");
     if (activeOpt) {
       activeOpt.focus({ preventScroll: true });
+      activeOpt.scrollIntoView({ block: "nearest" });
     }
   }, [open, options.length, variant]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     closedByStackRef.current = false;
     const trigger = triggerRef.current;
@@ -237,6 +239,8 @@ export function Md3Select({
       e.stopPropagation();
       closeMenu(true);
     } else if (e.key === "Tab") {
+      // Move sequential navigation back from the body portal to the trigger.
+      triggerRef.current?.focus({ preventScroll: true });
       closeMenu(false);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -306,13 +310,15 @@ export function Md3Select({
         </svg>
       </button>
 
-      {open ? (
+      {present ? (
         <BodyPortal>
           <div
             ref={menuRef}
             id={menuId}
             class={popoverClass}
             role="listbox"
+            inert={!open}
+            aria-hidden={!open}
             tabIndex={-1}
             data-owner-sheet={ownerSheet}
             onKeyDown={handleMenuKeyDown}

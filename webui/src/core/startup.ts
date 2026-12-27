@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "./motion";
 import {
   bootLogTextSignal,
   browserPreviewBannerActiveSignal,
@@ -140,6 +141,10 @@ export async function loadCompoundStartupBundle(): Promise<CompoundStartupResult
 export function dismissStartupOverlay(): void {
   const cur = startupOverlayPhaseSignal.peek();
   if (cur === "hidden" || cur === "dismissing") return;
+  if (prefersReducedMotion()) {
+    startupOverlayPhaseSignal.value = "hidden";
+    return;
+  }
   startupOverlayPhaseSignal.value = "dismissing";
   setTimeout(() => {
     startupOverlayPhaseSignal.value = "hidden";

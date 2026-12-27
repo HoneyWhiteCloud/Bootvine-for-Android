@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { normalizeHexColor } from "../core/bridge";
 import { effectiveTierComputed, formatNeuroVersionBadge, subtitleTierLabel } from "../core/compat-helpers";
 import { MODULE_VERSION } from "../core/constants";
@@ -71,7 +71,7 @@ export function TopAppBar() {
     setSheetOpen(false);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!sheetOpen) return;
     closedByStackRef.current = false;
 
@@ -171,7 +171,7 @@ export function TopAppBar() {
             id="btnToggleAppearance"
             aria-expanded={sheetOpen ? "true" : "false"}
             aria-controls="appearanceSheet"
-            title="Appearance & Language"
+            title={t("sheet_appearance_title")}
             onClick={() => setSheetOpen((prev) => !prev)}
           >
             <svg
@@ -197,6 +197,7 @@ export function TopAppBar() {
                 : "md-btn md-btn-tonal md-btn-compact"
             }
             id="btnTopPreview"
+            aria-label={t(previewRunning ? "btn_preview_running" : "btn_preview")}
             disabled={previewRunning}
             onClick={() => {
               void triggerLivePreview();
@@ -214,7 +215,9 @@ export function TopAppBar() {
 
       <div
         ref={sheetRef}
-        class={sheetOpen ? "appearance-sheet" : "appearance-sheet hidden"}
+        class="appearance-sheet"
+        inert={!sheetOpen}
+        aria-hidden={!sheetOpen}
         id="appearanceSheet"
       >
         <div class="appearance-inner">
@@ -238,6 +241,24 @@ export function TopAppBar() {
           </div>
 
           <div class="sheet-row">
+            <span class="sheet-label" id="uiStyleLabel">{t("label_ui_style")}</span>
+            <div class="segmented-group" id="uiStyleSeg" role="group" aria-labelledby="uiStyleLabel">
+              {(["md3", "miuix"] as const).map((uiStyle) => (
+                <button
+                  key={uiStyle}
+                  type="button"
+                  class={prefs.uiStyle === uiStyle ? "seg-btn active" : "seg-btn"}
+                  aria-pressed={prefs.uiStyle === uiStyle}
+                  data-style={uiStyle}
+                  onClick={() => updateUiPrefs({ uiStyle })}
+                >
+                  {t(uiStyle === "miuix" ? "style_miuix" : "style_md3")}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div class="sheet-row">
             <span class="sheet-label">{t("label_color_mode")}</span>
             <div class="segmented-group" id="colorModeSeg">
               {colorModes.map((item) => (
@@ -246,6 +267,7 @@ export function TopAppBar() {
                   type="button"
                   class={prefs.colorMode === item.mode ? "seg-btn active" : "seg-btn"}
                   data-mode={item.mode}
+                  aria-pressed={prefs.colorMode === item.mode}
                   onClick={() => updateUiPrefs({ colorMode: item.mode })}
                 >
                   {t(item.labelKey)}
@@ -263,6 +285,7 @@ export function TopAppBar() {
                   type="button"
                   class={prefs.seedSource === preset.seed ? "seed-dot active" : "seed-dot"}
                   data-seed={preset.seed}
+                  aria-pressed={prefs.seedSource === preset.seed}
                   style={preset.seed === "monet" ? undefined : `--dot:${preset.seed}`}
                   title={preset.title}
                   onClick={() => updateUiPrefs({ seedSource: preset.seed })}

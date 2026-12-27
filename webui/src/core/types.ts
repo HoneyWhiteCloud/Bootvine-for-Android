@@ -1,5 +1,6 @@
 export type LangCode = "zh-CN" | "zh-TW" | "en";
 export type LangPref = "auto" | LangCode;
+export type UiStyle = "md3" | "miuix";
 export type ColorMode = "auto" | "dark" | "light";
 export type SimScaleMode = "fit" | "fill";
 export type EditionMode = "auto" | "full" | "advanced" | "basic";
@@ -55,6 +56,7 @@ export interface BootvineConfig {
 }
 
 export interface UiPrefs {
+  uiStyle: UiStyle;
   lang: LangPref;
   colorMode: ColorMode;
   seedSource: string;

@@ -1,5 +1,4 @@
 import type { JSX } from "preact";
-import { useRef } from "preact/hooks";
 import { langSignal, t } from "../core/i18n";
 import type { TabId } from "../core/types";
 import { activeTabSignal, setActiveTab, triggerTabReselect } from "../state/appStore";
@@ -147,9 +146,9 @@ const NAV_ITEMS: NavItemDef[] = [
 export function BottomNavBar() {
   void langSignal.value;
   const activeTab = activeTabSignal.value;
-  const pointerSeqRef = useRef<number>(0);
-  const pendingClickSeqRef = useRef<Record<string, number>>({});
+  const index = NAV_ITEMS.findIndex((item) => item.target === activeTab);
 
+  // Native button activation produces one click for pointer, keyboard and assistive input.
   const activateOrReselect = (target: TabId) => {
     if (activeTabSignal.peek() === target) {
       triggerTabReselect(target);
@@ -160,6 +159,7 @@ export function BottomNavBar() {
 
   return (
     <nav class="md-nav-bar" aria-label="Primary">
+      <span class="md-nav-indicator" aria-hidden="true" style={{ "--nav-index": index }} />
       {NAV_ITEMS.map((item) => {
         const isActive = activeTab === item.target;
         return (
@@ -170,33 +170,7 @@ export function BottomNavBar() {
             id={item.id}
             data-target={item.target}
             aria-current={isActive ? "page" : undefined}
-            onPointerDown={(e) => {
-              if (e.button !== 0 || !e.isPrimary) return;
-              if (e.pointerType === "mouse" || e.pointerType === "pen") {
-                pointerSeqRef.current += 1;
-                const seq = pointerSeqRef.current;
-                pendingClickSeqRef.current[item.id] = seq;
-                const clearSeq = () => {
-                  window.removeEventListener("pointerup", clearSeq);
-                  window.removeEventListener("pointercancel", clearSeq);
-                  setTimeout(() => {
-                    if (pendingClickSeqRef.current[item.id] === seq) {
-                      pendingClickSeqRef.current[item.id] = 0;
-                    }
-                  }, 0);
-                };
-                window.addEventListener("pointerup", clearSeq, { passive: true });
-                window.addEventListener("pointercancel", clearSeq, { passive: true });
-                activateOrReselect(item.target);
-              }
-            }}
-            onClick={(e) => {
-              if (pendingClickSeqRef.current[item.id] && e.detail !== 0) {
-                pendingClickSeqRef.current[item.id] = 0;
-                return;
-              }
-              activateOrReselect(item.target);
-            }}
+            onClick={() => activateOrReselect(item.target)}
           >
             <span class="md-nav-pill">
               {item.renderOutline()}

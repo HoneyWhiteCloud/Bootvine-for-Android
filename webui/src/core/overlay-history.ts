@@ -14,7 +14,9 @@ import { isDirtyComputed } from "../state/configStore";
 import { t } from "./i18n";
 import {
   applyMd3TokensToRoot,
+  cssColorToHex,
   generateMd3SchemeFromSeed,
+  generateMiuixScheme,
   isDarkResolved,
   probeAndroidWallpaperSeed as coreProbeAndroidWallpaperSeed,
 } from "./theme";
@@ -328,6 +330,12 @@ export function installSpringCssVariables(): {
   if (supportsLinearEasing && typeof document !== "undefined" && document.documentElement) {
     document.documentElement.style.setProperty("--ease-m3-spring", spatialSpringEasing);
     document.documentElement.style.setProperty("--ease-m3-pill-spring", pillSpringEasing);
+    const folme = (damping: number, response: number) =>
+      buildSpringLinear((2 * Math.PI / response) ** 2, damping, response);
+    const style = document.documentElement.style;
+    style.setProperty("--ease-folme-spatial", folme(0.9, 0.34));
+    style.setProperty("--ease-folme-dialog", folme(0.82, 0.30));
+    style.setProperty("--ease-folme-control", folme(0.60, 0.346));
   }
   return { spatialSpringEasing, pillSpringEasing, supportsLinearEasing };
 }
@@ -344,6 +352,7 @@ export function bindMd3Ripples(): () => void {
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) return;
     if (reducedMotionMq && reducedMotionMq.matches) return;
+    if (document.documentElement?.getAttribute("data-ui-style") === "miuix") return;
     if (typeof Element === "undefined" || !(e.target instanceof Element)) return;
 
     const control = e.target.closest<HTMLElement>(
@@ -631,20 +640,30 @@ export function getSeedContextSnapshot() {
   };
 }
 
-export function applyMd3DynamicTheme(): void {
+export function applyDynamicTheme(): void {
   const prefs = uiPrefsSignal.peek();
   const dark = isDarkResolved(prefs.colorMode);
   const hostTokens = hostMonetTokensSignal.peek();
-  const tokens =
-    prefs.seedSource === "monet" && prefs.colorMode === "auto" && hostTokens
-      ? hostTokens
-      : generateMd3SchemeFromSeed(
-          prefs.seedSource === "monet" ? wallpaperSeedHexSignal.peek() : prefs.seedSource,
-          dark
-        );
-
+  const autoSeed = prefs.seedSource === "monet";
+  const seed = autoSeed ? wallpaperSeedHexSignal.peek() : prefs.seedSource;
+  if (typeof document !== "undefined") {
+    document.documentElement?.setAttribute("data-ui-style", prefs.uiStyle);
+  }
+  if (prefs.uiStyle === "miuix") {
+    const hostSeed = autoSeed ? cssColorToHex(hostTokens?.["--md-sys-color-primary"]) : "";
+    // The browser and devices without a palette use the MD3 fallback seed.
+    const hasSeed = Boolean(hostSeed) || !autoSeed || seed !== "#4f63ac";
+    applyMd3TokensToRoot(generateMiuixScheme(hostSeed || seed, dark, hasSeed), dark);
+    return;
+  }
+  const tokens = autoSeed && prefs.colorMode === "auto" && hostTokens
+    ? hostTokens
+    : generateMd3SchemeFromSeed(seed, dark);
   applyMd3TokensToRoot(tokens, dark);
 }
+
+// Keep the startup and probe API compatible.
+export const applyMd3DynamicTheme = applyDynamicTheme;
 
 export async function probeAndroidWallpaperSeed(): Promise<void> {
   const isNative = isNativeBridgeSignal.peek();

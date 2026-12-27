@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { clampInt } from "../core/bridge";
 import { externalSyncNonceSignal } from "../state/configStore";
 
@@ -30,7 +30,7 @@ export function BoundedNumberInput({
   const focusedRef = useRef(false);
   const lastSyncNonceRef = useRef(syncNonce);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const nonceChanged = syncNonce !== lastSyncNonceRef.current;
     lastSyncNonceRef.current = syncNonce;
     if (!focusedRef.current || nonceChanged) {
@@ -43,6 +43,11 @@ export function BoundedNumberInput({
       <label htmlFor={id}>{label}</label>
       <input
         type="number"
+        inputMode="numeric"
+        enterKeyHint="done"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.isComposing) e.currentTarget.blur();
+        }}
         class="md-input tabular"
         id={id}
         min={min}
@@ -64,9 +69,9 @@ export function BoundedNumberInput({
           const clamped = clampInt(trimmed, min, max, fallback);
           onInputValue(clamped);
         }}
-        onBlur={() => {
+        onBlur={(e) => {
           focusedRef.current = false;
-          const clamped = clampInt(rawText.trim(), min, max, fallback);
+          const clamped = clampInt(e.currentTarget.value.trim(), min, max, fallback);
           setRawText(String(clamped));
           onCommitValue(clamped, clamped !== value);
         }}

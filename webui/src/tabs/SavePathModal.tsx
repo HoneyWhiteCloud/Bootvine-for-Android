@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Md3Modal } from "../components/Md3Modal";
 import { langSignal, t } from "../core/i18n";
 import {
@@ -41,7 +41,7 @@ export function SavePathModal() {
     setLoadingFolders(false);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!modalState.open) return;
     setFileName(modalState.defaultFileName);
     let initialDir = DEFAULT_SAVE_DIR;
@@ -53,6 +53,7 @@ export function SavePathModal() {
       initialDir = DEFAULT_SAVE_DIR;
     }
     void loadDirectory(initialDir);
+    return () => { loadSeqRef.current += 1; };
   }, [modalState.open, modalState.defaultFileName, loadDirectory]);
 
   const handleConfirm = () => {
@@ -89,7 +90,7 @@ export function SavePathModal() {
           type="button"
           class="md-icon-btn"
           id="btnSaveModalClose"
-          aria-label="Close"
+          aria-label={t("btn_close")}
           onClick={closeSaveLogModal}
         >
           <svg
@@ -152,7 +153,7 @@ export function SavePathModal() {
         </code>
       </div>
 
-      <div class="save-dir-list" id="saveDirList" role="listbox">
+      <div class="save-dir-list" id="saveDirList" role="group" tabIndex={-1} aria-busy={loadingFolders}>
         {loadingFolders ? (
           <div class="save-dir-empty">{t("save_dir_loading")}</div>
         ) : folders.length === 0 ? (
@@ -163,7 +164,9 @@ export function SavePathModal() {
               key={name}
               type="button"
               class="save-dir-item"
-              onClick={() => {
+              onClick={(e) => {
+                // The current row disappears as soon as the next directory starts loading.
+                e.currentTarget.parentElement?.focus({ preventScroll: true });
                 void loadDirectory(`${currentDir}/${name}`);
               }}
             >

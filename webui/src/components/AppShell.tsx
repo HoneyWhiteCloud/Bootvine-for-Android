@@ -5,7 +5,7 @@ import { applyCompatReportSideEffects } from "../core/compat-helpers";
 import { langSignal } from "../core/i18n";
 import { abortLivePreview } from "../core/live-preview";
 import {
-  applyMd3DynamicTheme,
+  applyDynamicTheme,
   bindKeyboardAvoidance,
   bindMd3Ripples,
   bindOverlayHistoryListeners,
@@ -179,12 +179,13 @@ export function AppShell() {
     panels.forEach((p, idx) => {
       if (p) {
         p.classList.toggle("active", idx === initialIdx);
+        p.inert = idx !== initialIdx;
       }
     });
   }, []);
 
   useEffect(() => {
-    const { spatialSpringEasing } = installSpringCssVariables();
+    installSpringCssVariables();
     const unbindRipples = bindMd3Ripples();
     const unbindKeyboard = bindKeyboardAvoidance();
     const unbindHistory = bindOverlayHistoryListeners(() => {
@@ -203,7 +204,7 @@ export function AppShell() {
 
     const onColorSchemeChange = () => {
       if (uiPrefsSignal.peek().colorMode === "auto") {
-        applyMd3DynamicTheme();
+        applyDynamicTheme();
       }
     };
     if (colorSchemeMq && typeof colorSchemeMq.addEventListener === "function") {
@@ -218,11 +219,12 @@ export function AppShell() {
     });
 
     const disposeTheme = effect(() => {
+      void uiPrefsSignal.value.uiStyle;
       void uiPrefsSignal.value.colorMode;
       void uiPrefsSignal.value.seedSource;
       void hostMonetTokensSignal.value;
       void wallpaperSeedHexSignal.value;
-      applyMd3DynamicTheme();
+      applyDynamicTheme();
     });
 
     const disposeCompat = effect(() => {
@@ -289,7 +291,7 @@ export function AppShell() {
 
       closeAllMd3Menus(false);
 
-      const canAnimate = typeof nextPanel.animate === "function";
+      const canAnimate = !reducedMotion && typeof nextPanel.animate === "function";
 
       let visualOutgoing: HTMLElement | null = prevPanel;
       let outgoingIndex = activeIndex;
@@ -315,7 +317,7 @@ export function AppShell() {
           incomingStartY = oldOutTf.y;
           incomingStartScale = oldOutTf.scale;
           incomingStartOpacity = oldOutOpacity;
-        } else if (prevLiveOpacity < 0.08 && oldOut && oldOutOpacity > prevLiveOpacity) {
+        } else if (prevLiveOpacity < 0.08 && oldOut && nextPanel !== oldOut && oldOutOpacity > prevLiveOpacity) {
           visualOutgoing = oldOut;
           outgoingIndex = currentTransition.outgoingIndex;
           outgoingStartX = oldOutTf.x;
@@ -363,6 +365,7 @@ export function AppShell() {
         if (!panel) return;
         const isTarget = idx === index;
         const isOutgoing = canAnimate && panel === visualOutgoing && !isTarget;
+        panel.inert = !isTarget;
         panel.classList.toggle("active", isTarget);
         panel.classList.toggle("leaving", isOutgoing);
         panel.classList.toggle("animating", canAnimate && isTarget);
@@ -382,156 +385,120 @@ export function AppShell() {
         }
       };
 
-      if (reducedMotion) {
-        const reducedOpts: KeyframeAnimationOptions = {
-          duration: 150,
-          easing: "cubic-bezier(0, 0, 0.2, 1)",
-        };
+      const isRailAxisY = cachedWindowWidth >= 768;
+      const motion = getComputedStyle(document.documentElement);
+      const spatialDuration = Number(motion.getPropertyValue("--spatial-ms")) || 380;
+      const spatialSpringEasing = motion.getPropertyValue("--motion-spatial").trim() || "ease-out";
+      const baseScale = isRailAxisY ? 0.988 : 0.985;
 
-        if (visualOutgoing) {
-          const outEl = visualOutgoing;
-          const exitOpacity = outEl.animate(
-            [{ opacity: outgoingStartOpacity }, { opacity: 0 }],
-            { ...reducedOpts, fill: "forwards" }
-          );
-          anims.push(exitOpacity);
-          exitOpacity.onfinish = () => {
-            if (txId !== latestTxId) return;
-            outEl.classList.remove("leaving", "animating");
-            exitOpacity.cancel();
-            if (currentTransition && currentTransition.id === txId) {
-              currentTransition.outgoing = null;
-            }
-            exitDone = true;
-            maybeClearTransition();
-          };
-        }
-
-        const enterOpacity = nextPanel.animate(
-          [{ opacity: incomingStartOpacity }, { opacity: 1 }],
-          reducedOpts
+      let slideDist = 0;
+      let exitEndX = 0;
+      let exitEndY = 0;
+      if (isRailAxisY) {
+        slideDist = Math.round(
+          Math.min(88, Math.max(54, cachedViewportHeight * 0.09)) + (stepSpan - 1) * 10
         );
-        anims.push(enterOpacity);
-        enterOpacity.onfinish = () => {
-          if (txId !== latestTxId) return;
-          nextPanel.classList.remove("animating");
-          enterDone = true;
-          maybeClearTransition();
-        };
+        const exitDistY = Math.round(slideDist * 0.76);
+        exitEndY =
+          direction > 0
+            ? Math.min(-exitDistY, outgoingStartY - 18)
+            : Math.max(exitDistY, outgoingStartY + 18);
       } else {
-        const isRailAxisY = cachedWindowWidth >= 768;
-        const spatialDuration = 380;
-        const baseScale = isRailAxisY ? 0.988 : 0.985;
+        const contentWidth = Math.min(692, Math.max(280, cachedViewportWidth - 28));
+        slideDist = Math.round(
+          Math.min(136, Math.max(84, contentWidth * 0.19)) + (stepSpan - 1) * 14
+        );
+        const exitDistX = Math.round(slideDist * 0.76);
+        exitEndX =
+          direction > 0
+            ? Math.min(-exitDistX, outgoingStartX - 24)
+            : Math.max(exitDistX, outgoingStartX + 24);
+      }
 
-        let slideDist = 0;
-        let exitEndX = 0;
-        let exitEndY = 0;
-        if (isRailAxisY) {
-          slideDist = Math.round(
-            Math.min(88, Math.max(54, cachedViewportHeight * 0.09)) + (stepSpan - 1) * 10
-          );
-          const exitDistY = Math.round(slideDist * 0.76);
-          exitEndY =
-            direction > 0
-              ? Math.min(-exitDistY, outgoingStartY - 18)
-              : Math.max(exitDistY, outgoingStartY + 18);
-        } else {
-          const contentWidth = Math.min(692, Math.max(280, cachedViewportWidth - 28));
-          slideDist = Math.round(
-            Math.min(136, Math.max(84, contentWidth * 0.19)) + (stepSpan - 1) * 14
-          );
-          const exitDistX = Math.round(slideDist * 0.76);
-          exitEndX =
-            direction > 0
-              ? Math.min(-exitDistX, outgoingStartX - 24)
-              : Math.max(exitDistX, outgoingStartX + 24);
-        }
+      if (visualOutgoing) {
+        const outEl = visualOutgoing;
+        const exitFadeMs = Math.max(75, Math.round(140 * Math.min(1, outgoingStartOpacity)));
 
-        if (visualOutgoing) {
-          const outEl = visualOutgoing;
-          const exitFadeMs = Math.max(75, Math.round(140 * Math.min(1, outgoingStartOpacity)));
-
-          const exitTransform = outEl.animate(
-            [
-              {
-                transform: `translate3d(${outgoingStartX}px, ${outgoingStartY}px, 0) scale(${outgoingStartScale})`,
-              },
-              { transform: `translate3d(${exitEndX}px, ${exitEndY}px, 0) scale(${baseScale})` },
-            ],
-            {
-              duration: spatialDuration,
-              easing: spatialSpringEasing,
-              fill: "forwards",
-            }
-          );
-          const exitOpacity = outEl.animate(
-            [{ opacity: outgoingStartOpacity }, { opacity: 0 }],
-            {
-              duration: exitFadeMs,
-              easing: "cubic-bezier(0.3, 0, 0.8, 0.25)",
-              fill: "forwards",
-            }
-          );
-          anims.push(exitTransform, exitOpacity);
-          exitOpacity.onfinish = () => {
-            if (txId !== latestTxId) return;
-            outEl.classList.remove("leaving", "animating");
-            exitTransform.cancel();
-            exitOpacity.cancel();
-            if (currentTransition && currentTransition.id === txId) {
-              currentTransition.outgoing = null;
-            }
-            exitDone = true;
-            maybeClearTransition();
-          };
-        }
-
-        const enterFadeMs = visualOutgoing ? 255 : 185;
-        const enterStartX = incomingStartX ?? (isRailAxisY ? 0 : direction * slideDist);
-        const enterStartY = incomingStartY ?? (isRailAxisY ? direction * slideDist : 0);
-        const enterStartScale = incomingStartScale ?? baseScale;
-        const handoffOpacity = incomingStartOpacity + (1 - incomingStartOpacity) * 0.18;
-        const directFade = !visualOutgoing || incomingStartOpacity > 0.12;
-        const enterOpacityFrames: Keyframe[] = directFade
-          ? [{ opacity: incomingStartOpacity }, { opacity: 1 }]
-          : [
-              {
-                opacity: incomingStartOpacity,
-                offset: 0,
-                easing: "cubic-bezier(0.2, 0, 0.6, 1)",
-              },
-              {
-                opacity: handoffOpacity,
-                offset: 0.16,
-                easing: "cubic-bezier(0, 0, 0.2, 1)",
-              },
-              { opacity: 1, offset: 1 },
-            ];
-
-        const enterTransform = nextPanel.animate(
+        const exitTransform = outEl.animate(
           [
             {
-              transform: `translate3d(${enterStartX}px, ${enterStartY}px, 0) scale(${enterStartScale})`,
+              transform: `translate3d(${outgoingStartX}px, ${outgoingStartY}px, 0) scale(${outgoingStartScale})`,
             },
-            { transform: "translate3d(0, 0, 0) scale(1)" },
+            { transform: `translate3d(${exitEndX}px, ${exitEndY}px, 0) scale(${baseScale})` },
           ],
           {
             duration: spatialDuration,
             easing: spatialSpringEasing,
+            fill: "forwards",
           }
         );
-        const enterOpacity = nextPanel.animate(enterOpacityFrames, {
-          duration: enterFadeMs,
-          easing: directFade ? "cubic-bezier(0, 0, 0.2, 1)" : "linear",
-        });
-        anims.push(enterTransform, enterOpacity);
-        enterTransform.onfinish = () => {
+        const exitOpacity = outEl.animate(
+          [{ opacity: outgoingStartOpacity }, { opacity: 0 }],
+          {
+            duration: exitFadeMs,
+            easing: "cubic-bezier(0.3, 0, 0.8, 0.25)",
+            fill: "forwards",
+          }
+        );
+        anims.push(exitTransform, exitOpacity);
+        exitOpacity.onfinish = () => {
           if (txId !== latestTxId) return;
-          nextPanel.classList.remove("animating");
-          enterDone = true;
+          outEl.classList.remove("leaving", "animating");
+          exitTransform.cancel();
+          exitOpacity.cancel();
+          if (currentTransition && currentTransition.id === txId) {
+            currentTransition.outgoing = null;
+          }
+          exitDone = true;
           maybeClearTransition();
         };
       }
+
+      const enterFadeMs = visualOutgoing ? 255 : 185;
+      const enterStartX = incomingStartX ?? (isRailAxisY ? 0 : direction * slideDist);
+      const enterStartY = incomingStartY ?? (isRailAxisY ? direction * slideDist : 0);
+      const enterStartScale = incomingStartScale ?? baseScale;
+      const handoffOpacity = incomingStartOpacity + (1 - incomingStartOpacity) * 0.18;
+      const directFade = !visualOutgoing || incomingStartOpacity > 0.12;
+      const enterOpacityFrames: Keyframe[] = directFade
+        ? [{ opacity: incomingStartOpacity }, { opacity: 1 }]
+        : [
+            {
+              opacity: incomingStartOpacity,
+              offset: 0,
+              easing: "cubic-bezier(0.2, 0, 0.6, 1)",
+            },
+            {
+              opacity: handoffOpacity,
+              offset: 0.16,
+              easing: "cubic-bezier(0, 0, 0.2, 1)",
+            },
+            { opacity: 1, offset: 1 },
+          ];
+
+      const enterTransform = nextPanel.animate(
+        [
+          {
+            transform: `translate3d(${enterStartX}px, ${enterStartY}px, 0) scale(${enterStartScale})`,
+          },
+          { transform: "translate3d(0, 0, 0) scale(1)" },
+        ],
+        {
+          duration: spatialDuration,
+          easing: spatialSpringEasing,
+        }
+      );
+      const enterOpacity = nextPanel.animate(enterOpacityFrames, {
+        duration: enterFadeMs,
+        easing: directFade ? "cubic-bezier(0, 0, 0.2, 1)" : "linear",
+      });
+      anims.push(enterTransform, enterOpacity);
+      enterTransform.onfinish = () => {
+        if (txId !== latestTxId) return;
+        nextPanel.classList.remove("animating");
+        enterDone = true;
+        maybeClearTransition();
+      };
 
       currentTransition = {
         id: txId,

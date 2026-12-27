@@ -45,6 +45,15 @@
   --shape-sm: 8px;
   --shape-full: 999px;
 
+  --motion-spatial: var(--ease-m3-spring, var(--ease-standard));
+  --motion-control: var(--ease-m3-pill-spring, var(--ease-standard));
+  --motion-dialog: var(--ease-emphasized-decelerate);
+  --motion-dismiss: var(--ease-emphasized-accelerate);
+  /* Shared with Web Animations. Keep the number unitless across CSS minification. */
+  --spatial-ms: 380;
+  --spatial-duration: calc(var(--spatial-ms) * 1ms);
+  --dialog-duration: 220ms;
+  --dismiss-duration: 160ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-standard-decelerate: cubic-bezier(0, 0, 0.2, 1);
   --ease-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
@@ -299,28 +308,6 @@ p {
   width: 100%;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .md3-circular-progress {
-    animation-duration: 3200ms;
-  }
-  .md3-progress-arc {
-    animation: none;
-    stroke-dasharray: 72, 126;
-  }
-  .startup-timeout-panel {
-    animation: none;
-  }
-  .build-notice-banner,
-  .tab-view,
-  .md-nav-bar,
-  .md-main::after {
-    transition: none;
-  }
-  .shield-live-dot {
-    animation: none;
-  }
-}
-
 /* MD3 Top App Bar */
 .md-top-bar {
   position: relative;
@@ -495,12 +482,28 @@ p {
   right: 0;
   top: 100%;
   z-index: 35;
-  max-height: calc(100vh - 72px);
-  max-height: calc(100dvh - 72px);
+  max-height: calc(100vh - 72px - var(--inset-top) - var(--inset-bottom));
+  max-height: calc(100dvh - 72px - var(--inset-top) - var(--inset-bottom));
+  overscroll-behavior: contain;
+  transform-origin: top center;
+  transform: translateY(-8px) scaleY(0.96);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: transform var(--dismiss-duration) var(--motion-dismiss),
+    opacity var(--dismiss-duration) ease-out, visibility 0s linear var(--dismiss-duration);
   overflow-y: auto;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   background-color: var(--md-sys-color-surface-container);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+}
+
+.appearance-sheet[aria-hidden="false"] {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform var(--spatial-duration) var(--motion-spatial), opacity 170ms ease-out;
 }
 
 .appearance-inner {
@@ -538,7 +541,8 @@ p {
 
 .segmented-group {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border: 1px solid var(--md-sys-color-outline);
   border-radius: var(--shape-full);
   overflow: hidden;
@@ -782,6 +786,7 @@ p {
   transform-origin: 50% 38%;
 }
 
+#startupOverlay ~ .md-main .tab-view,
 .tab-view.no-banner-offset-transition {
   transition: none;
   overflow-anchor: none;
@@ -1095,7 +1100,8 @@ body.has-save-dock .tab-view {
   user-select: none;
   touch-action: manipulation;
   border-radius: var(--shape-md);
-  margin: -4px -6px 10px;
+  margin: -4px -6px;
+  min-height: 44px;
   padding: 4px 6px;
   transition: background-color 140ms;
 }
@@ -1116,16 +1122,32 @@ body.has-save-dock .tab-view {
   place-items: center;
 }
 
-.check-cat-card.is-collapsed .card-header {
-  margin-bottom: -4px;
-}
-
 .check-cat-card.is-collapsed .check-cat-chevron {
   transform: rotate(-90deg);
 }
 
-.check-cat-card.is-collapsed .check-stack {
-  display: none;
+/* A single clipped grid child lets the content determine its own expanded height. */
+.reveal-grid {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows var(--spatial-duration) var(--motion-spatial),
+    opacity 160ms var(--ease-standard);
+}
+
+.reveal-grid[aria-hidden="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reveal-grid > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.is-collapsible .check-stack {
+  margin-top: 14px;
 }
 
 .check-stack {
@@ -1416,6 +1438,7 @@ body.has-save-dock .tab-view {
 
 .md-slider-row {
   display: flex;
+  min-height: 44px;
   align-items: center;
   gap: 8px;
 }
@@ -1426,8 +1449,9 @@ body.has-save-dock .tab-view {
 }
 
 .md-slider-step {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  -webkit-user-select: none;
   padding: 0;
   flex-shrink: 0;
   border-radius: var(--shape-full);
@@ -1455,7 +1479,7 @@ body.has-save-dock .tab-view {
 }
 
 .md-slider-step:active:not(:disabled) {
-  transform: scale(0.92);
+  transform: scale(0.96);
 }
 
 .md-slider-step:disabled {
@@ -1537,6 +1561,16 @@ body.has-save-dock .tab-view {
   cursor: grab;
   transition:
     transform 120ms var(--ease-standard),
+    box-shadow 120ms var(--ease-standard);
+}
+
+/* Interpolate geometry only for discrete changes. A drag follows the pointer directly. */
+.md-slider-wrap:not(.dragging) .md-slider-fill {
+  transition: width 180ms var(--motion-spatial);
+}
+
+.md-slider-wrap:not(.dragging) .md-slider-thumb {
+  transition: left 180ms var(--motion-spatial), transform 120ms var(--ease-standard),
     box-shadow 120ms var(--ease-standard);
 }
 
@@ -1661,8 +1695,8 @@ body.has-save-dock .tab-view {
 }
 
 .md-input-chip-remove {
-  width: 22px;
-  height: 22px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: none;
   border-radius: var(--shape-full);
@@ -1831,7 +1865,10 @@ body.has-save-dock .tab-view {
   overflow-y: auto;
   overscroll-behavior: contain;
   transform-origin: top left;
-  animation: md-menu-enter 160ms var(--ease-standard);
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.97);
+  transition: opacity 130ms ease-out, transform 130ms var(--motion-dismiss);
 }
 
 .md-menu-popover.md-select-popover {
@@ -1851,15 +1888,11 @@ body.has-save-dock .tab-view {
   display: none !important;
 }
 
-@keyframes md-menu-enter {
-  from {
-    opacity: 0;
-    transform: scaleY(0.92) translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: scaleY(1) translateY(0);
-  }
+.md-menu-popover[data-shown] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition: opacity 140ms var(--ease-standard), transform 180ms var(--motion-dialog);
 }
 
 .md-menu-option {
@@ -2189,9 +2222,8 @@ body.has-save-dock .tab-view {
   opacity: 0;
   pointer-events: none;
   transform: translateY(12px);
-  transition-property: opacity, transform, bottom;
-  transition-duration: 180ms;
-  transition-timing-function: ease-out;
+  transition: transform var(--spatial-duration) var(--motion-spatial),
+    opacity 180ms var(--ease-standard), bottom 180ms var(--ease-standard);
 }
 
 .md-save-dock.visible {
@@ -2214,7 +2246,30 @@ body.has-save-dock .tab-view {
   gap: 10px;
 }
 
+.md-save-dock[aria-busy="true"] #btnUndoConfig {
+  opacity: 0.5;
+}
+
+.md-save-dock[aria-busy="true"] #btnSaveConfig .md-icon {
+  display: none;
+}
+
+.md-save-dock[aria-busy="true"] #btnSaveConfig::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: save-spin 800ms linear infinite;
+}
+
+@keyframes save-spin {
+  to { transform: rotate(360deg); }
+}
+
 .save-label {
+  font-variant-numeric: tabular-nums;
   min-width: 0;
   flex: 1 1 auto;
   font-size: 12.5px;
@@ -2247,6 +2302,10 @@ body.has-save-dock .tab-view {
   position: fixed;
   inset: 0;
   z-index: 140;
+  opacity: 0;
+  pointer-events: none;
+  overscroll-behavior: contain;
+  transition: opacity var(--dismiss-duration) var(--motion-dismiss);
   padding: calc(16px + var(--inset-top)) 14px calc(16px + var(--inset-bottom));
   background-color: rgba(0, 0, 0, 0.52);
   backdrop-filter: blur(4px);
@@ -2272,17 +2331,24 @@ body.has-save-dock .tab-view {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  animation: md3-modal-enter 220ms var(--ease-emphasized-decelerate) both;
+  transform: translateY(16px) scale(0.98);
+  transition: transform var(--dismiss-duration) var(--motion-dismiss);
 }
 
-@keyframes md3-modal-enter {
-  from {
-    opacity: 0;
-    transform: translateY(18px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+.md-modal-backdrop[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 180ms var(--ease-standard-decelerate);
+}
+
+.md-modal-backdrop[data-shown] .md-modal-sheet {
+  transform: none;
+  transition: transform var(--dialog-duration) var(--motion-dialog);
+}
+
+@media (min-width: 600px) {
+  .md-modal-sheet {
+    transform: scale(0.96);
   }
 }
 
@@ -2546,24 +2612,54 @@ body.has-save-dock .tab-view {
   max-width: 480px;
   margin: 0 auto;
   z-index: 160;
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-8px);
+  transition: opacity 160ms ease-out, transform 200ms var(--motion-spatial);
+}
+
+.toast-action {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  cursor: pointer;
+  touch-action: none;
+  font: inherit;
+  text-align: start;
   padding: 12px 16px;
   border-radius: var(--shape-md);
   background-color: var(--md-sys-color-on-surface);
   color: var(--md-sys-color-surface);
-  font-size: 13px;
-  font-weight: 500;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-8px);
-  transition-property: opacity, transform;
-  transition-duration: 180ms;
-  transition-timing-function: ease-out;
 }
 
 .md-snackbar.show {
   opacity: 1;
   transform: translateY(0);
+  pointer-events: auto;
+}
+
+.md-snackbar.show .toast-action {
+  animation: toast-arrive 230ms var(--motion-control);
+}
+
+@keyframes toast-arrive {
+  from { transform: translateY(-5px) scale(0.975); }
+  to { transform: none; }
+}
+
+#btnResetDefaults[data-confirming="1"] {
+  background-color: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  border-color: var(--md-sys-color-error);
+  animation: confirm-pulse 600ms ease-out;
+}
+
+@keyframes confirm-pulse {
+  40% { box-shadow: 0 0 0 3px var(--md-sys-color-error-container); }
 }
 
 /* M3 Expressive Floating Capsule Navigation Dock (Concentric R_outer = R_inner + padding) */
@@ -2594,6 +2690,7 @@ body.has-save-dock .tab-view {
     0 3px 10px -2px rgba(0, 0, 0, 0.28);
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: auto;
   gap: 2px;
   touch-action: manipulation;
   user-select: none;
@@ -2643,18 +2740,16 @@ body.has-save-dock .tab-view {
   transition-timing-function: var(--ease-standard);
 }
 
-.md-nav-item::before {
-  content: "";
+/* Anchor to the first grid cell, then travel by whole cells plus the grid gap. */
+.md-nav-indicator {
   position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
   inset: 0;
-  z-index: 0;
+  pointer-events: none;
   border-radius: inherit;
   background-color: var(--md-sys-color-secondary-container);
-  opacity: 0;
-  transform: scale(0.72, 0.86);
-  transition:
-    opacity 110ms linear,
-    transform 0ms linear 115ms;
+  transform: translateX(calc(var(--nav-index) * (100% + 2px)));
+  transition: transform var(--spatial-duration) var(--motion-spatial);
 }
 
 .md-nav-item::after {
@@ -2681,14 +2776,6 @@ body.has-save-dock .tab-view {
 
 .md-nav-item.active {
   color: var(--md-sys-color-on-secondary-container);
-}
-
-.md-nav-item.active::before {
-  opacity: 1;
-  transform: scale(1, 1);
-  transition:
-    opacity 75ms linear,
-    transform 360ms var(--ease-m3-pill-spring, var(--ease-standard));
 }
 
 .md-nav-pill {
@@ -2723,7 +2810,7 @@ body.has-save-dock .tab-view {
   transform: scale(0.68);
   transition:
     opacity 140ms linear,
-    transform 340ms var(--ease-m3-spring, var(--ease-standard));
+    transform var(--spatial-duration) var(--motion-spatial);
 }
 
 .md-nav-item.active .icon-outline {
@@ -2761,22 +2848,6 @@ body.has-save-dock .tab-view {
   pointer-events: none;
   z-index: 0;
   will-change: transform, opacity;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .md-nav-item::before,
-  .md-nav-item.active::before {
-    transform: none;
-    transition: opacity 150ms ease-in-out;
-  }
-
-  .md-nav-item .icon-outline,
-  .md-nav-item .icon-filled,
-  .md-nav-item.active .icon-outline,
-  .md-nav-item.active .icon-filled {
-    transform: none;
-    transition: opacity 150ms ease-in-out;
-  }
 }
 
 /* Medium Screens (>= 600px): unlock internal multi-column subgrids */
@@ -2829,8 +2900,16 @@ body.has-save-dock .tab-view {
     display: none;
   }
 
+  .md-nav-indicator {
+    inset: 6px auto auto 6px;
+    width: calc(100% - 12px);
+    height: 60px;
+    transform: translateY(calc(var(--nav-index) * (100% + 6px)));
+  }
+
   .md-nav-item {
-    width: 64px;
+    width: 100%;
+    height: 60px;
     min-height: 60px;
     gap: 3px;
     padding: 6px 4px;
@@ -2954,7 +3033,7 @@ body.has-save-dock .tab-view {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-content: start;
-    align-items: stretch;
+    align-items: start;
     gap: 16px;
   }
 
@@ -3139,6 +3218,7 @@ body.has-save-dock .tab-view {
 
 body.is-keyboard-cramped .md-save-dock,
 body.is-keyboard-cramped .md-save-dock.visible {
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(20px);
@@ -3203,10 +3283,270 @@ body.is-keyboard-cramped.has-save-dock .tab-view {
 }
 
 @media (max-width: 400px) {
+  .app-title-line .md-badge {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .app-title {
+    flex-shrink: 0;
+  }
+
+  .monet-palette-bar {
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .seed-dot, .seed-picker-wrap {
+    width: clamp(36px, calc((100vw - 56px) / 7), 40px);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
   .md-nav-item {
     padding: 4px 2px;
   }
   .md-nav-label {
     font-size: 10px;
+  }
+}
+
+@media (max-width: 374px) {
+  .app-logo, #btnTopPreviewLabel {
+    display: none;
+  }
+
+  .top-actions #btnTopPreview {
+    width: 40px;
+    padding: 0;
+  }
+
+  .save-dock-actions .md-btn {
+    padding-inline: 10px;
+  }
+
+  .save-dock-actions .md-icon {
+    display: none;
+  }
+}
+
+/* Miuix shares the semantic color contract. These neutral fallbacks precede JS startup. */
+:root[data-ui-style="miuix"] {
+  --md-sys-color-background: #f7f7f7;
+  --md-sys-color-surface: #f7f7f7;
+  --md-sys-color-surface-container-low: #fff;
+  --md-sys-color-primary: #3482ff;
+  --shape-xl: 16px;
+  --shape-lg: 14px;
+  --motion-spatial: var(--ease-folme-spatial, var(--ease-standard));
+  --motion-dialog: var(--ease-folme-dialog, var(--ease-standard));
+  --motion-dismiss: var(--ease-standard-decelerate);
+  --motion-control: var(--ease-folme-control, cubic-bezier(0.25, 1.25, 0.45, 1));
+  --spatial-ms: 340;
+  --dialog-duration: 300ms;
+  --dismiss-duration: 200ms;
+  --miuix-switch: #e6e6e6;
+  --miuix-slider: rgba(0, 0, 0, 0.06);
+  --miuix-press: rgba(0, 0, 0, 0.06);
+  --miuix-glass: rgba(255, 255, 255, 0.86);
+  --miuix-scrim: rgba(0, 0, 0, 0.32);
+  --miuix-shadow: 0 4px 24px rgba(0, 0, 0, 0.09);
+}
+
+:root[data-ui-style="miuix"][data-scheme="dark"] {
+  --md-sys-color-background: #000;
+  --md-sys-color-surface: #000;
+  --md-sys-color-surface-container-low: #242424;
+  --md-sys-color-primary: #277af7;
+  --miuix-switch: #505050;
+  --miuix-slider: rgba(255, 255, 255, 0.15);
+  --miuix-press: rgba(255, 255, 255, 0.09);
+  --miuix-glass: rgba(41, 41, 41, 0.87);
+  --miuix-scrim: rgba(0, 0, 0, 0.60);
+  --miuix-shadow: 0 6px 28px rgba(0, 0, 0, 0.32);
+}
+
+:root[data-ui-style="miuix"] .md-card {
+  border: 0;
+  padding: 18px;
+}
+
+:root[data-ui-style="miuix"] :is(.sheet-title, .rep-slow-dur, .rep-node-dur, .log-ts,
+    .md-card:not(.md-hero-card) .md-btn-outlined),
+:root[data-ui-style="miuix"] #simScrubTime,
+:root[data-ui-style="miuix"] #simMiniDock .sim-mini-title {
+  color: var(--md-sys-color-secondary);
+}
+
+:root[data-ui-style="miuix"] .card-title {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+:root[data-ui-style="miuix"] :is(.switch-text strong, .md-field-head label, .md-block-label) {
+  font-size: 15px;
+  font-weight: 550;
+}
+
+:root[data-ui-style="miuix"] :is(.switch-text span, .md-hint, .card-subtitle) {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+:root[data-ui-style="miuix"] :is(.md-switch-row, .md-field) {
+  padding-block: 14px;
+  border-color: var(--md-sys-color-outline-variant);
+}
+
+:root[data-ui-style="miuix"] .segmented-group {
+  padding: 3px;
+  border: 0;
+  border-radius: var(--shape-lg);
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+:root[data-ui-style="miuix"] .seg-btn {
+  border: 0;
+  border-radius: 11px;
+  min-height: 36px;
+}
+
+:root[data-ui-style="miuix"] .seg-btn.active {
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-primary-container);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-ui-style="miuix"] :is(.md-top-bar.scrolled, .md-nav-bar, .md-save-dock-inner,
+    .md-modal-sheet, .appearance-sheet, .md-menu-popover) {
+  background: var(--miuix-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border-color: transparent;
+  box-shadow: var(--miuix-shadow);
+}
+
+:root[data-ui-style="miuix"] .appearance-sheet {
+  border-radius: 0 0 22px 22px;
+}
+
+:root[data-ui-style="miuix"] .md-modal-backdrop {
+  background-color: var(--miuix-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-ui-style="miuix"] .md-modal-sheet {
+  border-radius: 24px;
+  padding: 20px;
+  gap: 16px;
+}
+
+:root[data-ui-style="miuix"] .md-switch {
+  width: 49px;
+  height: 28px;
+  background-color: var(--miuix-switch);
+  border: 0;
+}
+
+:root[data-ui-style="miuix"] .md-switch-row input:checked + .md-switch {
+  background-color: var(--md-sys-color-primary);
+}
+
+:root[data-ui-style="miuix"] .md-switch-row input[type="checkbox"] + .md-switch .md-thumb {
+  left: 4px;
+  width: 20px;
+  height: 20px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  transition: transform 346ms var(--motion-control);
+}
+
+:root[data-ui-style="miuix"] .md-switch-row input:checked + .md-switch .md-thumb {
+  transform: translate(21px, -50%);
+}
+
+.md-switch-row input:focus-visible + .md-switch {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 3px;
+}
+
+/* Keep the measured track between the two thumb centers, including at 0% and 100%. */
+:root[data-ui-style="miuix"] .md-slider-wrap {
+  padding-inline: 14px;
+}
+
+:root[data-ui-style="miuix"] .md-slider-track {
+  height: 28px;
+  background: transparent;
+}
+
+:root[data-ui-style="miuix"] .md-slider-track::before,
+:root[data-ui-style="miuix"] .md-slider-fill::before {
+  content: "";
+  position: absolute;
+  inset: 0 -14px;
+  border-radius: var(--shape-full);
+  background: var(--miuix-slider);
+}
+
+:root[data-ui-style="miuix"] .md-slider-fill::before {
+  background: var(--md-sys-color-primary);
+}
+
+:root[data-ui-style="miuix"] .md-slider-thumb {
+  width: 16px;
+  height: 16px;
+  background: white;
+  box-shadow: none;
+}
+
+:root[data-ui-style="miuix"] .md-slider-native:focus-visible ~ .md-slider-track .md-slider-thumb {
+  outline: 2px solid var(--md-sys-color-on-surface);
+  outline-offset: 2px;
+}
+
+/* Sink feedback uses the element itself, so a gesture never leaves a ripple behind. */
+:root[data-ui-style="miuix"] .md-ripple {
+  display: none;
+}
+
+:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]) {
+  transition: transform var(--spatial-duration) var(--motion-spatial),
+    box-shadow 160ms, background-color 160ms, color 160ms, border-color 160ms;
+}
+
+:root[data-ui-style="miuix"] :is(.rep-node-btn, .rep-slow-btn, .rep-fail-btn, .md-menu-option,
+    .save-dir-item, .md-select-trigger, .check-cat-card .card-header) {
+  --sink-scale: 0.985;
+}
+
+:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]):active:not(:disabled) {
+  box-shadow: inset 0 0 0 100vmax var(--miuix-press);
+  transform: scale(var(--sink-scale, 0.96));
+  transition-duration: 90ms;
+}
+
+/* Applies to portals and every stylesheet, including controls added after startup. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+
+  .md3-progress-arc {
+    stroke-dasharray: 72, 126;
+  }
+
+  :is(button, [role="button"], .seed-picker-wrap, .canvas-seed-picker-wrap):active {
+    transform: none !important;
+  }
+
+  .md-slider-wrap.dragging .md-slider-thumb {
+    transform: translate(-50%, -50%);
   }
 }

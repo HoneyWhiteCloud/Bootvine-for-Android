@@ -401,6 +401,69 @@ export function generateMd3SchemeFromSeed(seedHex: string, dark: boolean): Md3Co
   };
 }
 
+// White switch thumbs and button labels need contrast even with a yellow or lime seed.
+function seededAccent(hue: number, saturation: number, lightness: number): string {
+  const linear = (byte: number) => {
+    const channel = byte / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  };
+  for (let l = lightness; l > 20; l -= 2) {
+    const hex = hslToHex(hue, saturation, l);
+    const rgb = Number.parseInt(hex.slice(1), 16);
+    const luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear((rgb >> 8) & 255) +
+      0.0722 * linear(rgb & 255);
+    if (1.05 / (luminance + 0.05) >= 4.5) return hex;
+  }
+  return hslToHex(hue, saturation, 20);
+}
+
+// Seed only the accents. The neutral canvas, cards and controls stay independent of Monet.
+export function generateMiuixScheme(seedHex: string, dark: boolean, useMonet: boolean): Md3ColorTokens {
+  const seed = useMonet && normalizeHexColor(seedHex);
+  const { h, s } = hexToHsl(seed || "#3482ff");
+  const saturation = s < 8 ? 10 : Math.min(95, Math.max(58, s + 10));
+  const primary = seed
+    ? seededAccent(h, saturation, dark ? 56 : 49)
+    : dark ? "#277AF7" : "#3482FF";
+  const container = seed
+    ? hslToHex(h, saturation * (dark ? 0.42 : 0.84), dark ? 25 : 95)
+    : dark ? "#2B3B54" : "#EAF2FF";
+  const accentText = dark ? hslToHex(h, saturation, 80) : seededAccent(h, saturation, 32);
+  const text = dark ? "#F2F2F2" : "#000000";
+  const canvas = dark ? "#000000" : "#F7F7F7";
+  const card = dark ? "#242424" : "#FFFFFF";
+  return {
+    "--md-sys-color-background": canvas,
+    "--md-sys-color-on-background": text,
+    "--md-sys-color-surface": canvas,
+    "--md-sys-color-surface-container-lowest": card,
+    "--md-sys-color-surface-container-low": card,
+    "--md-sys-color-surface-container": dark ? "#292929" : "#F0F0F0",
+    "--md-sys-color-surface-container-high": dark ? "#292929" : "#F0F0F0",
+    "--md-sys-color-surface-container-highest": dark ? "#2D2D2D" : "#E8E8E8",
+    "--md-sys-color-on-surface": text,
+    "--md-sys-color-on-surface-variant": dark ? "rgba(255,255,255,0.5)" : "rgba(0,0,0,0.6)",
+    "--md-sys-color-outline": dark ? "#404040" : "#E0E0E0",
+    "--md-sys-color-outline-variant": dark ? "#393939" : "#E0E0E0",
+    "--md-sys-color-primary": primary,
+    "--md-sys-color-on-primary": "#FFFFFF",
+    "--md-sys-color-primary-container": container,
+    "--md-sys-color-on-primary-container": accentText,
+    "--md-sys-color-secondary": accentText,
+    "--md-sys-color-on-secondary": canvas,
+    "--md-sys-color-secondary-container": container,
+    "--md-sys-color-on-secondary-container": accentText,
+    "--md-sys-color-tertiary": primary,
+    "--md-sys-color-on-tertiary": "#FFFFFF",
+    "--md-sys-color-tertiary-container": container,
+    "--md-sys-color-on-tertiary-container": accentText,
+    "--md-sys-color-error": dark ? "#FF8585" : "#C42832",
+    "--md-sys-color-on-error": dark ? "#42000B" : "#FFFFFF",
+    "--md-sys-color-error-container": dark ? "#50252A" : "#FFE9EA",
+    "--md-sys-color-on-error-container": dark ? "#FFB4B6" : "#9B1924",
+  };
+}
+
 export function applyMd3TokensToRoot(tokens: Md3ColorTokens, dark: boolean): void {
   if (typeof document === "undefined" || !document.documentElement) return;
   document.documentElement.setAttribute("data-scheme", dark ? "dark" : "light");

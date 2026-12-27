@@ -1,5 +1,5 @@
 import { type ComponentChildren, render } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 
 export interface BodyPortalProps {
   children: ComponentChildren;
@@ -7,8 +7,6 @@ export interface BodyPortalProps {
 
 export function BodyPortal({ children }: BodyPortalProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const childrenRef = useRef<ComponentChildren>(children);
-  childrenRef.current = children;
 
   useLayoutEffect(() => {
     if (typeof document === "undefined" || !document.body) return;
@@ -16,7 +14,6 @@ export function BodyPortal({ children }: BodyPortalProps) {
     host.style.display = "contents";
     document.body.appendChild(host);
     hostRef.current = host;
-    render(childrenRef.current, host);
     return () => {
       render(null, host);
       host.remove();
@@ -24,7 +21,7 @@ export function BodyPortal({ children }: BodyPortalProps) {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (hostRef.current) {
       render(children, hostRef.current);
     }
