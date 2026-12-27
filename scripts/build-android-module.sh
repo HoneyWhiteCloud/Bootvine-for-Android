@@ -101,7 +101,9 @@ else
 fi
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-if [ -z "$SDK_ROOT" ] && command -v cmd.exe >/dev/null 2>&1; then
+if [ -z "$SDK_ROOT" ] && [ -d "$HOME/Library/Android/sdk" ]; then
+  SDK_ROOT="$HOME/Library/Android/sdk"
+elif [ -z "$SDK_ROOT" ] && command -v cmd.exe >/dev/null 2>&1; then
   WIN_LOCALAPPDATA="$(cmd.exe /c "echo %LOCALAPPDATA%" 2>/dev/null | tr -d '\r')"
   if [ -n "$WIN_LOCALAPPDATA" ]; then
     SDK_ROOT="$(wslpath -u "$WIN_LOCALAPPDATA")/Android/Sdk"
@@ -112,6 +114,10 @@ NDK_VERSION="${ANDROID_NDK_VERSION:-28.2.13676358}"
 NDK_ROOT="${ANDROID_NDK_ROOT:-$SDK_ROOT/ndk/$NDK_VERSION}"
 if [ -d "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64" ]; then
   NDK_LLVM="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
+elif [ -d "$NDK_ROOT/toolchains/llvm/prebuilt/darwin-arm64" ]; then
+  NDK_LLVM="$NDK_ROOT/toolchains/llvm/prebuilt/darwin-arm64"
+elif [ -d "$NDK_ROOT/toolchains/llvm/prebuilt/darwin-x86_64" ]; then
+  NDK_LLVM="$NDK_ROOT/toolchains/llvm/prebuilt/darwin-x86_64"
 else
   NDK_LLVM="$NDK_ROOT/toolchains/llvm/prebuilt/windows-x86_64"
 fi
@@ -123,7 +129,7 @@ else
   CLANG_BIN="${CLANG_BIN:-$(find "$HOME/kernel-build" -maxdepth 4 -path '*/clang*/bin/clang' -type f 2>/dev/null | awk 'NR==1{print}')}"
 fi
 if [ -z "$CLANG_BIN" ] || [ ! -x "$CLANG_BIN" ]; then
-  echo "error: host Linux clang binary not found; set CLANG_BIN or install Linux NDK" >&2
+  echo "error: host NDK clang binary not found; set CLANG_BIN or install Android NDK ($NDK_ROOT)" >&2
   exit 1
 fi
 CLANG_DIR="$(dirname "$CLANG_BIN")"
@@ -236,6 +242,27 @@ cp packaging/ksu-module/META-INF/com/google/android/update-binary "$STAGE_BASE/M
 cp packaging/ksu-module/META-INF/com/google/android/updater-script "$STAGE_BASE/META-INF/com/google/android/updater-script"
 : > "$STAGE_BASE/skip_mount"
 
+strip_cr_inplace() {
+  local target="$1"
+  local tmp_file="${target}.lf.tmp.$$"
+  LC_ALL=C sed $'s/\r$//' "$target" > "$tmp_file"
+  cat "$tmp_file" > "$target"
+  rm -f "$tmp_file"
+}
+
+write_sha256_file() {
+  local dir="$1"
+  local file_name="$2"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$dir" && sha256sum "$file_name" > "${file_name}.sha256")
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$dir" && shasum -a 256 "$file_name" > "${file_name}.sha256")
+  else
+    echo "error: neither sha256sum nor shasum found on PATH" >&2
+    return 1
+  fi
+}
+
 for f in \
   "$STAGE_BASE/module.prop" \
   "$STAGE_BASE/config.toml" \
@@ -244,7 +271,7 @@ for f in \
   "$STAGE_BASE/action.sh" \
   "$STAGE_BASE/META-INF/com/google/android/update-binary" \
   "$STAGE_BASE/META-INF/com/google/android/updater-script"; do
-  sed -i 's/\r$//' "$f"
+  strip_cr_inplace "$f"
 done
 
 STRIP_DEMO_FLAG="0"
@@ -298,7 +325,7 @@ if [ -n "$(find "$STAGE_BASE/webroot" -type l -print -quit)" ]; then
 fi
 
 while IFS= read -r -d '' wf; do
-  sed -i 's/\r$//' "$wf"
+  strip_cr_inplace "$wf"
 done < <(find "$STAGE_BASE/webroot" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.json' -o -name '*.svg' -o -name '*.txt' -o -name '*.toml' \) -print0)
 
 verify_no_cr() {
@@ -375,7 +402,7 @@ package_single_abi() {
   local out_zip="$REPO_ROOT/dist/$zip_name"
   rm -f "$out_zip" "$out_zip.sha256"
   (cd "$pkg_stage" && zip -q -r -9 "$out_zip" .)
-  (cd "$REPO_ROOT/dist" && sha256sum "$zip_name" > "${zip_name}.sha256")
+  write_sha256_file "$REPO_ROOT/dist" "$zip_name"
   rm -rf "$pkg_stage"
   ls -lh "$out_zip"
   cat "$out_zip.sha256"
@@ -397,7 +424,7 @@ package_universal() {
   local out_zip="$REPO_ROOT/dist/$zip_name"
   rm -f "$out_zip" "$out_zip.sha256"
   (cd "$pkg_stage" && zip -q -r -9 "$out_zip" .)
-  (cd "$REPO_ROOT/dist" && sha256sum "$zip_name" > "${zip_name}.sha256")
+  write_sha256_file "$REPO_ROOT/dist" "$zip_name"
   rm -rf "$pkg_stage"
   ls -lh "$out_zip"
   cat "$out_zip.sha256"

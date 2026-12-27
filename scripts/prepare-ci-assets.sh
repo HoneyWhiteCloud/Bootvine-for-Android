@@ -157,7 +157,9 @@ if [ -n "${ANDROID_BUILD_TOOLS_VERSION:-}" ] && [ -x "$SDK_ROOT/build-tools/${AN
 elif [ -x "$SDK_ROOT/build-tools/36.0.0/d8" ]; then
   D8_BIN="$SDK_ROOT/build-tools/36.0.0/d8"
 else
-  D8_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name 'd8' -perm /111 2>/dev/null | sort -V | awk 'END{print}')"
+  D8_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name 'd8' 2>/dev/null \
+    | while IFS= read -r cand; do [ -x "$cand" ] && printf '%s\n' "$cand"; done \
+    | sort -V | awk 'END{print}')"
 fi
 if [ -z "$D8_BIN" ] || [ ! -x "$D8_BIN" ]; then
   echo "error: d8 tool not found under $SDK_ROOT/build-tools" >&2
