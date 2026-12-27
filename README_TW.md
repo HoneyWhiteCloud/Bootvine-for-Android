@@ -10,9 +10,9 @@
 
 **語言 / Language**: [简体中文](./README.md) | **繁體中文 (臺灣)** | [English](./README_EN.md)
 
-> 本專案改寫並移植自 Linux（`systemd` / `OpenRC`）結構化開機相依樹視覺化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）（視圖核心已同步上游 **[`v0.5.0`](https://codeberg.org/wvhulle/bootvine/src/tag/v0.5.0/bootvine-screen)**），針對 **Android 10–18（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 環境重新打造多廠牌事件擷取、三段式自適應相依樹合成、`SurfaceFlinger` 原生畫布宿主，以及 **5 分頁 Material Design 3 莫內（Monet）動態取色 WebUI**。
+> 本專案改寫並移植自 Linux（`systemd` / `OpenRC`）結構化開機相依樹視覺化工具 **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)**（`https://codeberg.org/wvhulle/bootvine#bootvine`）（視圖核心已同步上游 **[`v0.5.0`](https://codeberg.org/wvhulle/bootvine/src/tag/v0.5.0/bootvine-screen)**），針對 **Android 10–18（GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk）** 環境重新打造多廠牌事件擷取、三段式自適應相依樹合成、`SurfaceFlinger` 原生畫布宿主，以及 **支援 Material 3 與 Miuix 兩種風格的五分頁 WebUI**。
 
-不同於傳統將 `logcat` / `dmesg` 文字逐行洗版輸出的開機紀錄工具（例如 `LiveBoot`），**Bootvine for Android** 延續了上游 `bootvine-screen` 終端機狀態機架構，原生支援 **`kmscon`（彩色絲帶 · 圓角樹 · 實線時間軸）** 與 **`console`（純文字頂欄 · `[√]` 方括號 · `■` 串珠條）** 雙套顯示風格，在 Android `SurfaceFlinger` 最頂層建立純黑（`#000000` OLED 真黑，亦可調整半透明遮罩）畫布取代原廠開機動畫，即時呈現**雙階段啟動里程碑、動態摺疊的有向等待服務樹（Waiting Tree）、異常結束診斷面板（Failure Panel）以及底部最慢任務耗時時間軸（Timeline）**，並內建**開機耗時報告與節點溯源、實機等比硬體畫布模擬器與 MD3 日誌匯出選擇器**。
+不同於傳統將 `logcat` / `dmesg` 文字逐行洗版輸出的開機紀錄工具（例如 `LiveBoot`），**Bootvine for Android** 延續了上游 `bootvine-screen` 終端機狀態機架構，原生支援 **`kmscon`（彩色絲帶 · 圓角樹 · 實線時間軸）** 與 **`console`（純文字頂欄 · `[√]` 方括號 · `■` 串珠條）** 雙套顯示風格，在 Android `SurfaceFlinger` 最頂層建立純黑（`#000000` OLED 真黑，亦可調整半透明遮罩）畫布取代原廠開機動畫，即時呈現**雙階段啟動里程碑、動態摺疊的有向等待服務樹（Waiting Tree）、異常結束診斷面板（Failure Panel）以及底部最慢任務耗時時間軸（Timeline）**，並內建**開機耗時報告與節點溯源、實機等比硬體畫布模擬器與日誌匯出功能**。
 
 **文件導覽**：[安裝、WebUI 與救磚](./docs/zh-TW/USAGE.md) · [相容性與核心設定](./docs/zh-TW/COMPATIBILITY.md) · [安全與溯源驗證](./docs/zh-TW/SECURITY.md) · [系統架構](./docs/zh-TW/ARCHITECTURE.md) · [原始碼編譯](./docs/zh-TW/BUILD.md) · [版本與發布通道](./docs/zh-TW/RELEASES.md) · [更新紀錄](./CHANGELOG.md)
 
@@ -20,20 +20,50 @@
 
 ## 參考畫面展示
 
-| 冷啟動雙階段相依樹畫布 | MD3 莫內 WebUI · 相容性看板 | MD3 莫內 WebUI · 畫布與主題 |
-| :---: | :---: | :---: |
-| <img src="./docs/assets/boot-canvas.png" width="268" alt="Bootvine 冷啟動雙階段相依樹畫布" /><br/><sub>OLED 真黑頂層畫布 · 動態摺疊等待樹 · 慢速任務時間軸</sub> | <img src="./docs/assets/webui-compat.png" width="268" alt="MD3 莫內 WebUI 相容性檢測看板" /><br/><sub>深色莫內 · 三段執行規格評估 · 13 項系統與核心探針</sub> | <img src="./docs/assets/webui-themes.png" width="268" alt="MD3 莫內 WebUI 主題與畫布參數微調" /><br/><sub>實機等比畫布模擬器 · 開機快照回放 · 莫內動態與 7 組預設集</sub> |
+畫面使用內建範例資料，點選可查看原圖。切換 Material 3 與 Miuix 只影響 WebUI，開機畫布可另選主題。
+
+<table>
+  <tr>
+    <th width="33%">開機相依樹</th>
+    <th width="33%">Material 3</th>
+    <th width="33%">Miuix</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="./docs/assets/boot-canvas.png"><img src="./docs/assets/boot-canvas.png" width="260" alt="開機 10.9 秒時的相依樹、異常面板與慢任務時間軸" /></a></td>
+    <td align="center"><a href="./docs/assets/zh-TW/webui-compat.png"><img src="./docs/assets/zh-TW/webui-compat.png" width="260" alt="深色相容性頁面顯示目前的執行規格與系統檢測結果" /></a></td>
+    <td align="center"><a href="./docs/assets/zh-TW/webui-appearance.png"><img src="./docs/assets/zh-TW/webui-appearance.png" width="260" alt="淺色外觀面板已選用 Miuix，可調整語言、深淺模式與配色" /></a></td>
+  </tr>
+</table>
+
+### 回看慢任務執行時的開機畫面
+
+在啟動報告的慢任務排行中點選 **APK & APEX Package Scan**。掃描從 10.14 秒持續到 11.59 秒。點選「在畫布時間軸定位」，即可回看 10.9 秒時的相依樹。
+
+<table>
+  <tr>
+    <th width="33%">慢任務排行</th>
+    <th width="33%">節點詳情</th>
+    <th width="33%">畫布快照</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="./docs/assets/zh-TW/webui-slow-tasks.png"><img src="./docs/assets/zh-TW/webui-slow-tasks.png" width="260" alt="慢任務排行中的 APK 與 APEX 掃描耗時 1.45 秒" /></a></td>
+    <td align="center"><a href="./docs/assets/zh-TW/webui-node.png"><img src="./docs/assets/zh-TW/webui-node.png" width="260" alt="掃描節點詳情中的起訖時間、父節點與 OPlus Phoenix 計時依據" /></a></td>
+    <td align="center"><a href="./docs/assets/zh-TW/webui-themes.png"><img src="./docs/assets/zh-TW/webui-themes.png" width="260" alt="畫布預覽已切換到上次啟動快照，時間軸停在 10.9 秒" /></a></td>
+  </tr>
+</table>
+
+### 平板與摺疊機
 
 <p align="center">
-  <img src="./docs/assets/webui-report.png" width="844" alt="Bootvine 啟動耗時報告與節點時間溯源看板" />
+  <a href="./docs/assets/zh-TW/webui-report.png"><img src="./docs/assets/zh-TW/webui-report.png" width="844" alt="橫向啟動報告中的階段耗時、首次異常、慢任務排行與節點篩選" /></a>
   <br />
-  <sub>啟動耗時報告與節點溯源看板 · 基準對比與里程碑 · 可信慢速任務排行與節點排序篩選</sub>
+  <sub>啟動報告 · 比較兩個階段的耗時與里程碑，查看首次異常，依階段篩選節點。</sub>
 </p>
 
 <p align="center">
-  <img src="./docs/assets/webui-workbench.png" width="844" alt="Bootvine 平板與摺疊機寬螢幕雙欄工作台" />
+  <a href="./docs/assets/zh-TW/webui-workbench.png"><img src="./docs/assets/zh-TW/webui-workbench.png" width="844" alt="Miuix 雙欄工作台左側顯示橫向預覽與主題，右側顯示排版與字級設定" /></a>
   <br />
-  <sub>平板 / 摺疊機寬螢幕雙欄工作台 · 橫向多欄 Nerd Font 模擬器 · `kmscon` / `console` 選單與即時復原儲存列</sub>
+  <sub>畫布工作台 · 在右側調整排版，在左側預覽效果。底部操作列可復原或儲存變更。</sub>
 </p>
 
 ---
