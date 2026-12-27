@@ -1,6 +1,7 @@
 use std::{
     fmt,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use tracing::info;
@@ -9,8 +10,10 @@ use zeroize::Zeroizing;
 use crate::{
     boot_view::{PasswordPrompt, ShownPrompt},
     screen_components::{
-        passphrase_input::{self, KeyEffect, KeyPress},
-        password_request::{PasswordRequest, TypingDisplay},
+        component::{Component, Viewed},
+        passphrase_input::{KeyEffect, KeyPress, PassphraseInput},
+        password_request::PasswordRequest,
+        screen_application::Subscription,
     },
 };
 
@@ -44,9 +47,9 @@ pub enum AnswerState {
 }
 
 pub struct AskedRequest {
-    pub request: PasswordRequest,
-    typed: Zeroizing<String>,
-    answer: AnswerState,
+    pub password_request: PasswordRequest,
+    passphrase_input: PassphraseInput,
+    answer_state: AnswerState,
 }
 
 pub enum ShownRequest {
@@ -54,13 +57,19 @@ pub enum ShownRequest {
     Idle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuitRequest {
-    Quit,
-    Continue,
+#[derive(Debug)]
+pub enum PromptMessage {
+    KeyPressed(KeyPress),
+    RequestsListed(Vec<PasswordRequest>),
+    RequestsHidden(Vec<PasswordRequest>),
+    Abandoned(PathBuf),
+    AnswerDelivered(PathBuf),
+    AnswerRejected(PathBuf),
+    AnswerUndelivered(PathBuf),
 }
 
-pub enum TypedKey {
+pub enum PromptAction {
+    Quit,
     Submitted {
         request: PasswordRequest,
         passphrase: Passphrase,
@@ -69,15 +78,15 @@ pub enum TypedKey {
 }
 
 pub struct Prompt {
-    pub shown: ShownRequest,
-    waiting: Vec<PasswordRequest>,
+    pub shown_request: ShownRequest,
+    waiting_requests: Vec<PasswordRequest>,
 }
 
 impl Default for Prompt {
     fn default() -> Self {
         Self {
-            shown: ShownRequest::Idle,
-            waiting: Vec::new(),
+            shown_request: ShownRequest::Idle,
+            waiting_requests: Vec::new(),
         }
     }
 }
@@ -86,119 +95,133 @@ impl AskedRequest {
     fn open(request: PasswordRequest) -> Self {
         info!(path = %request.file.display(), "asking for a password");
         Self {
-            request,
-            typed: passphrase_input::empty(),
-            answer: AnswerState::Typing,
+            passphrase_input: PassphraseInput::from(request.typing_display),
+            password_request: request,
+            answer_state: AnswerState::Typing,
         }
+    }
+}
+
+impl Component for Prompt {
+    type Message = PromptMessage;
+    type Action = PromptAction;
+
+    fn update(&mut self, message: PromptMessage, now: Duration) -> PromptAction {
+        match message {
+            PromptMessage::KeyPressed(key) => return self.press_key(key, now),
+            PromptMessage::RequestsListed(listed) => self.follow(listed),
+            PromptMessage::RequestsHidden(listed) => {
+                self.waiting_requests = listed;
+                self.shown_request = ShownRequest::Idle;
+            }
+            PromptMessage::Abandoned(file) => self.abandon(&file),
+            PromptMessage::AnswerRejected(file) => self.mark_answer(&file, AnswerState::Rejected),
+            PromptMessage::AnswerDelivered(file) => self.mark_answer(&file, AnswerState::Sent),
+            PromptMessage::AnswerUndelivered(file) => {
+                self.mark_answer(&file, AnswerState::Typing);
+            }
+        }
+        PromptAction::Absorbed
+    }
+}
+
+impl Viewed for Prompt {
+    type View<'view> = ShownPrompt<'view>;
+
+    fn view(&self, now: Duration) -> ShownPrompt<'_> {
+        let ShownRequest::Asking(asked) = &self.shown_request else {
+            return ShownPrompt::Hidden;
+        };
+        ShownPrompt::Asking(PasswordPrompt {
+            message: &asked.password_request.message,
+            hint: &asked.password_request.hint,
+            input: asked.passphrase_input.view(now),
+            answer: asked.answer_state,
+        })
     }
 }
 
 impl Prompt {
     #[must_use]
     pub fn asked(&self) -> Option<&AskedRequest> {
-        match &self.shown {
+        match &self.shown_request {
             ShownRequest::Asking(asked) => Some(asked),
             ShownRequest::Idle => None,
         }
     }
 
-    #[must_use]
-    pub fn quit_request(&self, key: KeyPress) -> QuitRequest {
-        match (key, &self.shown) {
-            (KeyPress::Escape, _)
-            | (KeyPress::Character('q') | KeyPress::Interrupt, ShownRequest::Idle) => {
-                QuitRequest::Quit
+    pub fn subscriptions(&self) -> impl Iterator<Item = Subscription> + use<> {
+        self.asked()
+            .map(|asked| Subscription::AbandonmentOf {
+                file: asked.password_request.file.clone(),
+                deadline: asked.password_request.not_after,
+                asker: asked.password_request.asker,
+            })
+            .into_iter()
+    }
+
+    fn press_key(&mut self, key: KeyPress, now: Duration) -> PromptAction {
+        let asked = match (&mut self.shown_request, key) {
+            (_, KeyPress::Escape)
+            | (ShownRequest::Idle, KeyPress::Character('q') | KeyPress::Interrupt) => {
+                return PromptAction::Quit;
             }
-            (KeyPress::Character('q') | KeyPress::Interrupt, ShownRequest::Asking(_))
-            | (
-                KeyPress::Character(_)
-                | KeyPress::Enter
-                | KeyPress::Backspace
-                | KeyPress::ClearLine
-                | KeyPress::Other,
-                _,
-            ) => QuitRequest::Continue,
+            (ShownRequest::Idle, _) => return PromptAction::Absorbed,
+            (ShownRequest::Asking(asked), _) => asked,
+        };
+        if asked.answer_state == AnswerState::Sent {
+            return PromptAction::Absorbed;
+        }
+        match asked.passphrase_input.update(key, now) {
+            KeyEffect::Submitted(submitted) => {
+                asked.answer_state = AnswerState::Sent;
+                PromptAction::Submitted {
+                    request: asked.password_request.clone(),
+                    passphrase: Passphrase(submitted),
+                }
+            }
+            KeyEffect::Edited => PromptAction::Absorbed,
         }
     }
 
-    pub fn follow(&mut self, listed: Vec<PasswordRequest>) {
-        self.waiting = listed;
-        let still_listed = |file: &Path| self.waiting.iter().any(|request| request.file == file);
-        if let ShownRequest::Asking(asked) = &self.shown
-            && still_listed(&asked.request.file)
+    fn follow(&mut self, listed: Vec<PasswordRequest>) {
+        self.waiting_requests = listed;
+        let still_listed = |file: &Path| {
+            self.waiting_requests
+                .iter()
+                .any(|request| request.file == file)
+        };
+        if let ShownRequest::Asking(asked) = &self.shown_request
+            && still_listed(&asked.password_request.file)
         {
             return;
         }
         self.open_next();
     }
 
-    pub fn hide(&mut self, listed: Vec<PasswordRequest>) {
-        self.waiting = listed;
-        self.shown = ShownRequest::Idle;
-    }
-
-    pub fn abandon(&mut self, file: &Path) {
-        self.waiting.retain(|request| request.file != file);
-        if self.asked().is_some_and(|asked| asked.request.file == file) {
+    fn abandon(&mut self, file: &Path) {
+        self.waiting_requests.retain(|request| request.file != file);
+        if self
+            .asked()
+            .is_some_and(|asked| asked.password_request.file == file)
+        {
             self.open_next();
         }
     }
 
     fn open_next(&mut self) {
-        self.shown = match self.waiting.first() {
+        self.shown_request = match self.waiting_requests.first() {
             Some(request) => ShownRequest::Asking(AskedRequest::open(request.clone())),
             None => ShownRequest::Idle,
         };
     }
 
-    pub fn type_key(&mut self, key: KeyPress) -> TypedKey {
-        let ShownRequest::Asking(asked) = &mut self.shown else {
-            return TypedKey::Absorbed;
-        };
-        if asked.answer == AnswerState::Sent {
-            return TypedKey::Absorbed;
-        }
-        match passphrase_input::type_key(&mut asked.typed, key) {
-            KeyEffect::Submitted(submitted) => {
-                asked.answer = AnswerState::Sent;
-                TypedKey::Submitted {
-                    request: asked.request.clone(),
-                    passphrase: Passphrase(submitted),
-                }
-            }
-            KeyEffect::Edited => TypedKey::Absorbed,
-        }
-    }
-
-    pub fn mark_answer(&mut self, file: &Path, answer: AnswerState) {
-        if let ShownRequest::Asking(asked) = &mut self.shown
-            && asked.request.file == file
+    fn mark_answer(&mut self, file: &Path, answer: AnswerState) {
+        if let ShownRequest::Asking(asked) = &mut self.shown_request
+            && asked.password_request.file == file
         {
-            asked.answer = answer;
+            asked.answer_state = answer;
         }
-    }
-
-    #[must_use]
-    pub fn view(&self) -> ShownPrompt<'_> {
-        let ShownRequest::Asking(asked) = &self.shown else {
-            return ShownPrompt::Hidden;
-        };
-        let request = &asked.request;
-        ShownPrompt::Asking(PasswordPrompt {
-            message: &request.message,
-            hint: &request.hint,
-            input: match request.typing_display {
-                TypingDisplay::Silent => String::new(),
-                TypingDisplay::Plain => asked.typed.to_string(),
-                TypingDisplay::Masked => passphrase_input::masked(&asked.typed),
-            },
-            answer: asked.answer,
-        })
-    }
-
-    #[must_use]
-    pub fn shown_file(&self) -> Option<PathBuf> {
-        self.asked().map(|asked| asked.request.file.clone())
     }
 }
 
@@ -208,7 +231,7 @@ mod tests {
     use crate::screen_components::password_request::tests::cryptsetup_request;
 
     fn asked_prompt(prompt: &Prompt) -> PasswordPrompt<'_> {
-        match prompt.view() {
+        match prompt.view(Duration::ZERO) {
             ShownPrompt::Asking(asking) => asking,
             ShownPrompt::Hidden => panic!("no request is shown"),
         }
@@ -216,7 +239,7 @@ mod tests {
 
     fn type_text(prompt: &mut Prompt, text: &str) {
         text.chars().for_each(|character| {
-            let _ = prompt.type_key(KeyPress::Character(character));
+            let _ = prompt.press_key(KeyPress::Character(character), Duration::ZERO);
         });
     }
 
@@ -232,12 +255,18 @@ mod tests {
             cryptsetup_request("ask.a"),
             cryptsetup_request("ask.b"),
         ]);
-        assert_eq!(prompt.shown_file(), Some(PathBuf::from("ask.a")));
+        assert_eq!(
+            prompt.asked().map(|ask| ask.password_request.file.clone()),
+            Some(PathBuf::from("ask.a"))
+        );
         assert_eq!(asked_prompt(&prompt).input, "***");
         prompt.follow(vec![cryptsetup_request("ask.b")]);
-        assert_eq!(prompt.shown_file(), Some(PathBuf::from("ask.b")));
+        assert_eq!(
+            prompt.asked().map(|ask| ask.password_request.file.clone()),
+            Some(PathBuf::from("ask.b"))
+        );
         prompt.follow(Vec::new());
-        assert!(matches!(prompt.shown, ShownRequest::Idle));
+        assert!(matches!(prompt.shown_request, ShownRequest::Idle));
     }
 
     #[test]
@@ -245,12 +274,12 @@ mod tests {
         let mut prompt = Prompt::default();
         prompt.follow(vec![cryptsetup_request("ask.x")]);
         type_text(&mut prompt, "secret");
-        let _ = prompt.type_key(KeyPress::Backspace);
+        let _ = prompt.press_key(KeyPress::Backspace, Duration::ZERO);
         assert_eq!(asked_prompt(&prompt).input, "*****");
-        let TypedKey::Submitted {
+        let PromptAction::Submitted {
             request,
             passphrase,
-        } = prompt.type_key(KeyPress::Enter)
+        } = prompt.press_key(KeyPress::Enter, Duration::ZERO)
         else {
             panic!("enter submits the typed passphrase");
         };
@@ -280,29 +309,26 @@ mod tests {
             cryptsetup_request("ask.b"),
         ]);
         prompt.abandon(Path::new("ask.a"));
-        assert_eq!(prompt.shown_file(), Some(PathBuf::from("ask.b")));
+        assert_eq!(
+            prompt.asked().map(|ask| ask.password_request.file.clone()),
+            Some(PathBuf::from("ask.b"))
+        );
         prompt.abandon(Path::new("ask.b"));
-        assert!(matches!(prompt.shown, ShownRequest::Idle));
+        assert!(matches!(prompt.shown_request, ShownRequest::Idle));
     }
 
     #[test]
     fn quit_keys_count_only_outside_a_prompt_except_escape() {
         let mut prompt = Prompt::default();
-        assert_eq!(
-            prompt.quit_request(KeyPress::Character('q')),
-            QuitRequest::Quit
-        );
-        assert_eq!(prompt.quit_request(KeyPress::Interrupt), QuitRequest::Quit);
+        let quit = |prompt: &mut Prompt, key| {
+            matches!(prompt.press_key(key, Duration::ZERO), PromptAction::Quit)
+        };
+        assert!(quit(&mut prompt, KeyPress::Character('q')));
+        assert!(quit(&mut prompt, KeyPress::Interrupt));
         prompt.follow(vec![cryptsetup_request("ask.x")]);
-        assert_eq!(prompt.quit_request(KeyPress::Escape), QuitRequest::Quit);
-        assert_eq!(
-            prompt.quit_request(KeyPress::Character('q')),
-            QuitRequest::Continue
-        );
-        assert_eq!(
-            prompt.quit_request(KeyPress::Interrupt),
-            QuitRequest::Continue
-        );
+        assert!(quit(&mut prompt, KeyPress::Escape));
+        assert!(!quit(&mut prompt, KeyPress::Character('q')));
+        assert!(!quit(&mut prompt, KeyPress::Interrupt));
     }
 
     #[test]
@@ -319,13 +345,13 @@ mod tests {
         prompt.follow(vec![cryptsetup_request("ask.x")]);
         type_text(&mut prompt, "secret");
         assert!(matches!(
-            prompt.type_key(KeyPress::Enter),
-            TypedKey::Submitted { .. }
+            prompt.press_key(KeyPress::Enter, Duration::ZERO),
+            PromptAction::Submitted { .. }
         ));
         assert_eq!(asked_prompt(&prompt).answer, AnswerState::Sent);
         assert!(matches!(
-            prompt.type_key(KeyPress::Enter),
-            TypedKey::Absorbed
+            prompt.press_key(KeyPress::Enter, Duration::ZERO),
+            PromptAction::Absorbed
         ));
     }
 }

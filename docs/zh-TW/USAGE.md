@@ -63,7 +63,7 @@ extra-daemons = []                   # 額外納入 Stage 1 監控的原生 init
 ignored-failures = []                # 於異常面板中忽略的非零結束服務名稱清單
 
 [display]
-theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
+theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt" | "custom"
 style = "kmscon"                     # "kmscon" (現代富渲染) | "console" (原版核心 VT 終端機風格)
 orientation = "auto"                 # "auto" (跟隨實機：手機直向/平板橫向) | "portrait" | "landscape"
 # monet-seed = "#4f63ac"             # 選用：當 theme = "monet" 且無法讀取系統桌布設定時的退回種子色
@@ -83,6 +83,18 @@ pin-timeline = true                  # 樹狀圖項目過多時仍為底部時�
 max-timeline-runs = 5                # 底部時間軸最多顯示的歷史慢速任務筆數 (1..=10)
 show-failures = true                 # 是否顯示非零結束服務異常診斷面板
 ```
+
+### 自訂配色與字型
+
+在 `config.toml` 既有的 `[display]` 中將 `theme` 設為 `"custom"`，再視需要加入或修改下方色值。`0` 到 `15` 對應終端機調色盤的 16 個色槽，也可以沿用舊版色彩名稱與十六進位字串。混用兩種寫法時，未指定的欄位採用上游預設色槽。
+
+```toml
+[colors.tree]
+failed-unit = 9
+running-unit = "#7dcfff"
+```
+
+`kmscon` 風格下，`nerd-icons = "auto"` 會在字型缺字時整套切換到 Unicode。`"always"` 強制使用 Nerd Font，適合已確認字型完整的裝置。`"never"` 固定使用 Unicode。
 
 ### 執行期記憶體診斷檔案
 

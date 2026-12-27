@@ -20,7 +20,7 @@ use bootvine_android::{
     monotonic_clock::monotonic_now,
     synthesizer::AndroidBootSynthesizer,
 };
-use bootvine_screen::boot_model::{BootProgress, BootState, Phase, boot_origin::BootOrigin};
+use bootvine_screen::boot_model::{BootJobs, BootProgress, Phase, boot_origin::BootOrigin};
 
 use super::{
     INSTANCE_LOCK_PATH, INSTANCE_PID_PATH, LIVE_REPORT_PATH, apply_state_change, boot_event_window,
@@ -227,7 +227,7 @@ pub(super) fn pump_preview_events(
     simulated_now: Duration,
     end_boot_ts: Duration,
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
     state_generation: &mut u64,
 ) {
     while *cursor < events.len() {
@@ -276,10 +276,10 @@ pub(crate) fn run_preview(
     };
     let (origin, events, end_boot_ts) = collect_recorded_boot_events(root_prefix, cfg);
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     let zygote_env = discover_zygote_runtime_env();
@@ -380,27 +380,27 @@ fn replay_recorded_events_to_completion(
     events: Vec<AndroidEvent>,
     end_boot_ts: Duration,
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
 ) {
     let basic_stage_two_mark = end_boot_ts / 2;
     for event in events {
         if matches!(event, AndroidEvent::BootCompleted { .. }) && synth.is_stage_one() {
             for change in synth.advance_basic_stage_two(basic_stage_two_mark) {
-                state.apply(change);
+                state.update(change);
             }
         }
         for change in synth.ingest(event) {
-            state.apply(change);
+            state.update(change);
         }
     }
     if synth.is_stage_one() {
         for change in synth.advance_basic_stage_two(basic_stage_two_mark) {
-            state.apply(change);
+            state.update(change);
         }
     }
     if state.progress() != BootProgress::Finished {
         for change in synth.finish_boot(end_boot_ts) {
-            state.apply(change);
+            state.update(change);
         }
     }
 }
@@ -417,10 +417,10 @@ pub(super) fn resolve_dump_text_dimensions(display: &DisplayConfig) -> (u16, u16
 pub(crate) fn dump_text_snapshot(root_prefix: &Path, cfg: &FullAndroidConfig) -> io::Result<()> {
     let (origin, events, end_boot_ts) = collect_recorded_boot_events(root_prefix, cfg);
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     replay_recorded_events_to_completion(events, end_boot_ts, &mut synth, &mut state);
     let colors = resolve_runtime_colors(cfg, root_prefix == Path::new("/"));
@@ -453,10 +453,10 @@ pub(super) fn build_reconstructed_report_json(
 ) -> String {
     let (origin, events, end_boot_ts) = collect_recorded_boot_events(root_prefix, cfg);
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     replay_recorded_events_to_completion(events, end_boot_ts, &mut synth, &mut state);
     let snap = synth.build_report(

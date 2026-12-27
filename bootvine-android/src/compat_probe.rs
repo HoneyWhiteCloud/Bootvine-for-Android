@@ -1,6 +1,5 @@
 use std::{env, fmt::Write as _, fs, path::Path, time::Duration};
 
-use bootvine_screen::boot_model::boot_origin::OriginDetail;
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
@@ -10,7 +9,7 @@ use crate::{
     },
     boot_events::{
         decode_utf8_lines, extract_boot_origin, has_kernel_timestamp, parse_boottime_properties,
-        read_system_build_prop_sdk, supplement_props_from_partitions,
+        read_system_build_prop_sdk, supplement_props_from_partitions, system_label,
     },
     build_provenance::verify_module_provenance,
 };
@@ -1543,10 +1542,7 @@ pub fn probe_live_compatibility_with_lang(
             sdk_diagnostics,
             android_release,
             host_label: origin.host,
-            rom_label: match origin.system {
-                OriginDetail::Known(sys) => sys,
-                OriginDetail::Unknown => "Android".to_owned(),
-            },
+            rom_label: system_label(&origin.system),
             kernel_release: uname_r,
             selinux_mode,
             root_provider,

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::{
-    Activity, BootState, DisplayHandoff, FailureCause, JobKind, JobResult, RunEnding, UnitFacts,
+    Activity, BootJobs, DisplayHandoff, FailureCause, JobKind, JobResult, RunEnding, UnitFacts,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +46,13 @@ pub enum BootChange {
     BootFinished,
 }
 
-impl BootState {
-    pub fn apply(&mut self, change: BootChange) {
+impl BootJobs {
+    #[must_use]
+    pub fn screen_clock(&self, now: Duration) -> Duration {
+        now.max(self.latest_report).max(self.origin)
+    }
+
+    pub fn update(&mut self, change: BootChange) {
         match change {
             BootChange::TrackUnit { facts, activity } => self.track_unit(facts, activity),
             BootChange::UpdateActivity { unit, activity } => self.update_activity(&unit, activity),
@@ -57,14 +62,27 @@ impl BootState {
             BootChange::ExplainFailure { unit, cause } => self.explain_failure(&unit, cause),
             BootChange::SetRoot(root) => self.set_root(root),
             BootChange::SetHandoff(unit) => {
-                if let DisplayHandoff::ToUnit(handoff_unit) = &mut self.handoff {
+                if let DisplayHandoff::ToUnit(handoff_unit) = &mut self.handoff
+                    && *handoff_unit != unit
+                {
+                    self.handoff_started = false;
                     *handoff_unit = unit;
                 }
             }
-            BootChange::SetOrigin(origin) => self.origin = origin,
+            BootChange::SetOrigin(origin) => {
+                self.origin = origin;
+                self.latest_report = self.latest_report.max(origin);
+                if let RunEnding::ManagerExited { at } = &mut self.run_ending {
+                    *at = (*at).max(origin);
+                }
+            }
             BootChange::SwitchRoot { at } => self.switch_root(at),
             BootChange::ForgetJobs => self.forget_jobs(),
-            BootChange::ManagerExited { at } => self.run_ending = RunEnding::ManagerExited { at },
+            BootChange::ManagerExited { at } => {
+                let at = at.max(self.origin);
+                self.latest_report = self.latest_report.max(at);
+                self.run_ending = RunEnding::ManagerExited { at };
+            }
             BootChange::BootFinished => self.run_ending = RunEnding::BootFinished,
         }
     }
@@ -75,12 +93,12 @@ mod tests {
     use super::*;
     use crate::{
         boot_model::{BootProgress, Phase},
-        boot_test_fixtures::{MS, facts, test_vocabulary, waiting_rows},
+        boot_test_fixtures::{MS, facts, test_vocabulary},
     };
 
     #[test]
     fn applied_changes_match_the_direct_calls() {
-        let mut applied = BootState::new(Phase::Host, &test_vocabulary());
+        let mut applied = BootJobs::new(Phase::Host, &test_vocabulary());
         [
             BootChange::SetOrigin(100 * MS),
             BootChange::TrackUnit {
@@ -101,8 +119,8 @@ mod tests {
             },
         ]
         .into_iter()
-        .for_each(|change| applied.apply(change));
-        let mut called = BootState::new(Phase::Host, &test_vocabulary());
+        .for_each(|change| applied.update(change));
+        let mut called = BootJobs::new(Phase::Host, &test_vocabulary());
         called.origin = 100 * MS;
         called.track_unit(facts("web.service", &[]), Activity::default());
         called.set_root("web.service".to_owned());
@@ -110,14 +128,21 @@ mod tests {
         called.finish_job(1, JobResult::Done, 900 * MS);
         assert_eq!(applied.tally(), called.tally());
         assert_eq!(applied.progress(), called.progress());
-        assert_eq!(waiting_rows(&applied), waiting_rows(&called));
+        assert_eq!(
+            applied.waiting_forest(Duration::MAX),
+            called.waiting_forest(Duration::MAX)
+        );
+        assert_eq!(
+            applied.screen_clock(Duration::ZERO),
+            called.screen_clock(Duration::ZERO)
+        );
     }
 
     #[test]
     fn boot_finished_change_marks_the_boot_complete() {
-        let mut state = BootState::new(Phase::Host, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Host, &test_vocabulary());
         assert_eq!(state.progress(), BootProgress::InProgress);
-        state.apply(BootChange::BootFinished);
+        state.update(BootChange::BootFinished);
         assert_eq!(state.progress(), BootProgress::Finished);
     }
 }

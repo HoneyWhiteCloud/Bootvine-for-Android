@@ -9,18 +9,17 @@ name = "bootvine-screen"
 readme = "../README.md"
 repository = "https://codeberg.org/wvhulle/bootvine"
 rust-version = "1.91"
-version = "0.2.0"
+version = "0.5.0"
 
 [lints]
 workspace = true
 
 [dependencies]
-futures-core = { version = "0.3.34", default-features = false }
-heck = "0.5.0"
 jiff = { version = "0.2.38", default-features = false, features = [
   "serde",
   "std",
 ] }
+nf-icons = "0.1.0"
 petgraph = { version = "0.8.3", default-features = false, features = [
   "std",
   "graphmap",
@@ -34,4 +33,5 @@ toml = { version = "1.1.8", features = ["preserve_order"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 unicode-truncate = "2.0.1"
 unicode-width = "0.2.2"
+unicode_names2_macros = "4.0.0"
 zeroize = "1.9.1"

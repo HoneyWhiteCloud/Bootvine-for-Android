@@ -220,7 +220,7 @@ impl AndroidBootSynthesizer {
         self.last_system_server_start_at = Some(at);
 
         // Track surfaceflinger.service as Active with Progress::Untouched so
-        // BootState::started_display_manager() resolves even in Basic/fallback mode
+        // BootJobs::started_display_manager() resolves even in Basic/fallback mode
         // without affecting tally(), waiting_tree, or telemetry_nodes.
         let sf_activity = Activity {
             state: ActiveState::Active,

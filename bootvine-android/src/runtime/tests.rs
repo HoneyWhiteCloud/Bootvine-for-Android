@@ -125,27 +125,29 @@ fn console_and_kmscon_styles_render_distinct_headers_markers_and_footers() {
         synthesizer::AndroidBootSynthesizer,
     };
     use bootvine_screen::boot_model::{
-        BootState, Phase,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs, Phase,
+        boot_origin::{BootOrigin, BootedGeneration, SystemName},
     };
     use ratatui_core::style::Color;
 
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     for change in synth.ingest(AndroidEvent::NativeServiceStarting {
         at: Duration::from_millis(500),
         name: "ueventd".to_owned(),
     }) {
-        state.apply(change);
+        state.update(change);
     }
     let origin = BootOrigin {
         host: "Phone".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let mut cfg = FullAndroidConfig::default();
@@ -191,6 +193,47 @@ fn console_and_kmscon_styles_render_distinct_headers_markers_and_footers() {
     assert_ne!(kmscon_buf[(0, 0)].bg, Color::Reset);
     assert!(!kmscon_text.contains("[|]"));
     assert!(kmscon_text.contains('∑'));
+}
+
+#[test]
+fn kmscon_uses_custom_slot_backgrounds_and_legacy_plain_headers() {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        android_config::{DisplayStyle, FullAndroidConfig},
+        android_vocabulary::android_vocabulary,
+        boot_events::extract_boot_origin,
+    };
+    use bootvine_screen::boot_model::{BootJobs, Phase};
+    use ratatui_core::style::Color;
+
+    let state = BootJobs::new(Phase::Initrd, &android_vocabulary());
+    let origin = extract_boot_origin("[ro.product.model]: [Phone]", "6.6");
+    let glyphs = super::glyphs_for(DisplayStyle::Kmscon, true);
+    let render = |colors: &str| {
+        let cfg = FullAndroidConfig::parse_toml_str(&format!(
+            "[display]\nstyle='kmscon'\ntheme='custom'\n[colors.header]\n{colors}"
+        ));
+        super::render_frame_buffer(
+            &state,
+            &origin,
+            &cfg,
+            cfg.resolved_colors(),
+            &glyphs,
+            Duration::from_secs(1),
+            (72, 24),
+        )
+    };
+    let rich = render("host-background = 13\nsegment-text = '#274846'");
+    assert_eq!(rich[(0, 0)].bg, Color::LightMagenta);
+    assert_eq!(rich[(0, 0)].fg, Color::Rgb(0x27, 0x48, 0x46));
+    let plain = render("origin = 'green'\nseparators = 'blue'");
+    assert_eq!(plain[(0, 0)].bg, Color::Reset);
+    assert_eq!(plain[(0, 0)].fg, Color::Blue);
+    let host_initial = (0..plain.area.width)
+        .find(|&col| plain[(col, 0)].symbol() == "P")
+        .expect("host name follows the Nerd Font icon");
+    assert_eq!(plain[(host_initial, 0)].fg, Color::Green);
 }
 
 #[test]
@@ -275,7 +318,7 @@ fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
     use std::{io::Cursor, sync::atomic::AtomicBool, time::Duration};
 
     use bootvine_android::{boot_report::CaptureMode, synthesizer::AndroidBootSynthesizer};
-    use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
+    use bootvine_screen::boot_model::boot_origin::{BootOrigin, BootedGeneration, SystemName};
 
     use super::{bounded_live_event_channel, read_logcat_stream_with_clock};
 
@@ -316,8 +359,10 @@ fn live_logcat_stream_rebases_clock_jump_before_synthesizing_boot_report() {
 
     let origin = BootOrigin {
         host: "OnePlus 13 (CPH2653)".to_owned(),
-        system: OriginDetail::Known("ColorOS 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "ColorOS 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -778,8 +823,8 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
         synthesizer::AndroidBootSynthesizer,
     };
     use bootvine_screen::boot_model::{
-        BootState, Phase,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs, Phase,
+        boot_origin::{BootOrigin, BootedGeneration, SystemName},
     };
 
     use super::{CachedRenderState, advance_frame_deadline};
@@ -802,15 +847,17 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
     assert_eq!(next_overrun, Duration::from_millis(156));
 
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     let origin = BootOrigin {
         host: "Phone (ModelX)".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let cfg = FullAndroidConfig::default();
@@ -843,7 +890,7 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
         at: Duration::from_millis(1120),
         name: "ueventd".to_owned(),
     }) {
-        state.apply(change);
+        state.update(change);
     }
     assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(1150), 2));
     let dirty_decoded = decode_frame_packet(cache.packet()).expect("valid generation diff");
@@ -858,6 +905,47 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
             .expect("valid reset frame")
             .full_clear
     );
+}
+
+#[test]
+fn cached_and_offline_frames_follow_stage_handoff_ahead_of_the_clock() {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        android_config::FullAndroidConfig, android_vocabulary::android_vocabulary,
+        boot_events::extract_boot_origin, synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::{BootJobs, Phase};
+    use ratatui_core::buffer::Cell;
+
+    let mut state = BootJobs::new(Phase::Initrd, &android_vocabulary());
+    let mut synth = AndroidBootSynthesizer::new();
+    let handoff = Duration::from_secs(8);
+    for change in synth.opening_changes() {
+        state.update(change);
+    }
+    for change in synth.advance_basic_stage_two(handoff) {
+        state.update(change);
+    }
+
+    let origin = extract_boot_origin("[ro.product.model]: [Phone]", "6.6");
+    let cfg = FullAndroidConfig::default();
+    let colors = cfg.resolved_colors();
+    let glyphs = super::glyphs_for(cfg.display.style, true);
+    let render =
+        |now| super::render_frame_buffer(&state, &origin, &cfg, colors, &glyphs, now, (72, 24));
+    let early = Duration::from_secs(7);
+    let buffer = render(early);
+    assert_eq!(buffer, render(handoff));
+    let text: String = buffer.content.iter().map(Cell::symbol).collect();
+    assert!(text.contains("Android Framework"));
+
+    let mut cache = super::CachedRenderState::new(&origin, cfg.display.style, 72, 24, true);
+    assert!(cache.render_diff_for(&state, &cfg, colors, early, 1));
+    cache.commit_sent();
+    assert!(!cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(7500), 1));
+    assert!(!cache.render_diff_for(&state, &cfg, colors, handoff, 1));
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(8100), 1));
 }
 
 #[test]
@@ -1196,6 +1284,21 @@ fn surface_host_command_forwards_orientation_and_dump_text_adapts_landscape() {
         .expect("--orientation flag must be passed to SurfaceHost");
     assert_eq!(args.get(orient_pos + 1).copied(), Some("landscape"));
 
+    let symbols = args
+        .windows(2)
+        .find(|pair| pair[0] == "--nerd-glyphs")
+        .expect("SurfaceHost must check the entire glyph tier")[1];
+    let decoded: Vec<_> = symbols
+        .split(',')
+        .map(|hex| u32::from_str_radix(hex, 16).expect("ASCII hex glyph"))
+        .collect();
+    assert!(decoded.windows(2).all(|pair| pair[0] < pair[1]));
+    let nerd = cfg.display.style.glyphs(true);
+    assert!(
+        nerd.drawn_symbols()
+            .all(|c| decoded.contains(&u32::from(c)))
+    );
+
     assert_eq!(resolve_dump_text_dimensions(&cfg.display), (106, 34));
     let portrait_cfg =
         FullAndroidConfig::parse_toml_str("[display]\norientation = \"portrait\"\ncolumns = 68\n");
@@ -1221,17 +1324,17 @@ fn preview_jumping_past_boot_end_keeps_basic_stage_two_handoff_and_reports_real_
         synthesizer::AndroidBootSynthesizer,
     };
     use bootvine_screen::boot_model::{
-        BootProgress, BootState, Phase,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs, BootProgress, Phase,
+        boot_origin::{BootOrigin, BootedGeneration, SystemName},
     };
 
     use super::{SurfaceHostProcess, pump_preview_events};
 
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     let end = Duration::from_secs(16);
     let events = vec![AndroidEvent::BootCompleted {
@@ -1255,8 +1358,10 @@ fn preview_jumping_past_boot_end_keeps_basic_stage_two_handoff_and_reports_real_
     assert_eq!(state.progress(), BootProgress::Finished);
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -1347,19 +1452,21 @@ mod auto_column_layout {
         synthesizer::AndroidBootSynthesizer,
     };
     use bootvine_screen::boot_model::{
-        BootState, Phase,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs, Phase,
+        boot_origin::{BootOrigin, BootedGeneration, SystemName},
     };
 
-    fn render_auto_layout_text(state: &BootState, now: Duration, dims: (u16, u16)) -> String {
+    fn render_auto_layout_text(state: &BootJobs, now: Duration, dims: (u16, u16)) -> String {
         let cfg = FullAndroidConfig::default();
         assert_eq!(cfg.display.column_layout, ColumnLayout::Auto);
         let colors = cfg.resolved_colors();
         let glyphs = super::super::glyphs_for(cfg.display.style, true);
         let origin = BootOrigin {
             host: "OnePlus 13 (CPH2653)".to_owned(),
-            system: OriginDetail::Known("ColorOS 16".to_owned()),
-            generation: OriginDetail::Unknown,
+            system: SystemName::OsRelease {
+                pretty_name: "ColorOS 16".to_owned(),
+            },
+            generation: BootedGeneration::Unknown,
             kernel: "Linux 6.6.144-android15".to_owned(),
         };
         let buf =
@@ -1377,10 +1484,10 @@ mod auto_column_layout {
     #[test]
     fn switches_at_92_cols_in_stage_one() {
         let vocabulary = android_vocabulary();
-        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
         let mut synth = AndroidBootSynthesizer::new();
         for change in synth.opening_changes() {
-            state.apply(change);
+            state.update(change);
         }
         for ev in [
             AndroidEvent::ModuleDiscovered {
@@ -1411,7 +1518,7 @@ mod auto_column_layout {
             },
         ] {
             for change in synth.ingest(ev) {
-                state.apply(change);
+                state.update(change);
             }
         }
 
@@ -1453,10 +1560,10 @@ mod auto_column_layout {
     #[test]
     fn switches_at_92_cols_in_full_and_basic_stage_two() {
         let vocabulary = android_vocabulary();
-        let mut state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
         let mut synth = AndroidBootSynthesizer::new();
         for change in synth.opening_changes() {
-            state.apply(change);
+            state.update(change);
         }
         for ev in [
             AndroidEvent::VendorProbe {
@@ -1481,7 +1588,7 @@ mod auto_column_layout {
             },
         ] {
             for change in synth.ingest(ev) {
-                state.apply(change);
+                state.update(change);
             }
         }
 
@@ -1510,13 +1617,13 @@ mod auto_column_layout {
             "stage headings must not render Target leaf tag:\n{stage2_multi}"
         );
 
-        let mut basic_state = BootState::new(Phase::Initrd, &vocabulary);
+        let mut basic_state = BootJobs::new(Phase::Initrd, &vocabulary);
         let mut basic_synth = AndroidBootSynthesizer::new();
         for change in basic_synth.opening_changes() {
-            basic_state.apply(change);
+            basic_state.update(change);
         }
         for change in basic_synth.advance_basic_stage_two(Duration::from_secs(8)) {
-            basic_state.apply(change);
+            basic_state.update(change);
         }
         for compact_width in [85_u16, 91_u16] {
             let compact = render_auto_layout_text(&basic_state, stage2_now, (compact_width, 16));

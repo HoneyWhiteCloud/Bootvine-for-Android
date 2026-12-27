@@ -63,7 +63,7 @@ extra-daemons = []                   # 额外纳入 Stage 1 监控的原生 init
 ignored-failures = []                # 在异常面板中忽略的非零退出服务名列表
 
 [display]
-theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
+theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt" | "custom"
 style = "kmscon"                     # "kmscon" (现代富渲染) | "console" (原版内核 VT 终端风)
 orientation = "auto"                 # "auto" (跟随真机：手机竖屏/平板横屏) | "portrait" | "landscape"
 # monet-seed = "#4f63ac"             # 可选：当 theme = "monet" 且无法读取系统壁纸配置时的回退种子色
@@ -83,6 +83,18 @@ pin-timeline = true                  # 树状图项目过多时仍为底部时�
 max-timeline-runs = 5                # 底部时间轴最多展示的历史慢任务条数 (1..=10)
 show-failures = true                 # 是否显示非零退出服务异常诊断面板
 ```
+
+### 自定义配色与字体
+
+在 `config.toml` 已有的 `[display]` 中将 `theme` 设为 `"custom"`，再按需添加或修改下方色值。`0` 到 `15` 对应终端调色板的 16 个色槽，也可沿用旧版颜色名和十六进制字符串。混用两种写法时，未指定的字段采用上游默认色槽。
+
+```toml
+[colors.tree]
+failed-unit = 9
+running-unit = "#7dcfff"
+```
+
+`kmscon` 风格下，`nerd-icons = "auto"` 会在字体缺字时整套切换到 Unicode。`"always"` 强制使用 Nerd Font，适合已确认字体完整的设备。`"never"` 固定使用 Unicode。
 
 ### 运行期内存诊断文件
 

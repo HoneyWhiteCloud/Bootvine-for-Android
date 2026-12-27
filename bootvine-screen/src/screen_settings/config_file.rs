@@ -1,50 +1,16 @@
-use std::{mem::take, str::FromStr, time::Duration};
+use std::{str::FromStr, time::Duration};
 
-use heck::ToKebabCase;
 use jiff::fmt::serde::unsigned_duration::friendly::compact::required as friendly_duration;
 use serde::{Deserialize, Serialize};
-use toml::{Table, Value, de::Error as ParseError, ser::Error as SerializeError};
+use toml::de::Error as ParseError;
 
-use crate::screen_settings::color_scheme::{ColorChoice, Colors};
+use crate::screen_settings::color_scheme::Colors;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Config {
-    pub colors: ColorChoice,
-    pub timing: Timing,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            colors: ColorChoice::Automatic,
-            timing: Timing::default(),
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct ConfigFile {
-    colors: Option<Colors>,
-    timing: Timing,
-}
-
-impl From<ConfigFile> for Config {
-    fn from(file: ConfigFile) -> Self {
-        Self {
-            colors: file.colors.map_or(ColorChoice::Automatic, |colors| {
-                ColorChoice::Configured(Box::new(colors))
-            }),
-            timing: file.timing,
-        }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "kebab-case")]
-struct PrintedDefaults {
-    colors: Colors,
-    timing: Timing,
+pub struct Config {
+    pub colors: Colors,
+    pub timing: Timing,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -75,27 +41,8 @@ impl FromStr for Config {
     type Err = ParseError;
 
     fn from_str(text: &str) -> Result<Self, ParseError> {
-        toml::from_str::<ConfigFile>(text).map(Self::from)
+        toml::from_str(text)
     }
-}
-
-pub fn default_config_table() -> Result<Table, SerializeError> {
-    Table::try_from(PrintedDefaults {
-        colors: Colors::default(),
-        timing: Timing::default(),
-    })
-    .map(kebab_color_names)
-}
-
-fn kebab_color_names(mut table: Table) -> Table {
-    table.iter_mut().for_each(|(_, value)| match value {
-        Value::Table(nested) => *nested = kebab_color_names(take(nested)),
-        Value::String(name) if name.starts_with(char::is_alphabetic) => {
-            *name = name.to_kebab_case();
-        }
-        _ => {}
-    });
-    table
 }
 
 #[cfg(test)]
@@ -103,18 +50,21 @@ mod tests {
     use ratatui_core::style::Color;
 
     use super::*;
-    use crate::boot_view::console_palette::ConsolePalette;
 
     fn printed_defaults() -> String {
-        toml::to_string_pretty(&default_config_table().expect("serializable defaults"))
-            .expect("printable defaults")
+        toml::to_string_pretty(&Config::default()).expect("printable defaults")
+    }
+
+    fn parsed_config(text: &str) -> Config {
+        text.parse().expect("valid config")
     }
 
     #[test]
     fn timing_reads_friendly_durations_and_keeps_unset_defaults() {
-        let config: Config = "[timing]\nkeep-finished-units-for = \"500ms\"\n"
-            .parse()
-            .expect("valid config");
+        let config = parsed_config(
+            r#"[timing]
+keep-finished-units-for = "500ms""#,
+        );
         assert_eq!(
             config.timing.keep_finished_units_for,
             Duration::from_millis(500)
@@ -127,44 +77,61 @@ mod tests {
 
     #[test]
     fn nonsense_durations_are_rejected() {
-        "[timing]\nkeep-final-frame-for = \"soon\"\n"
+        r#"[timing]
+keep-final-frame-for = "soon""#
             .parse::<Config>()
             .expect_err("a duration that is not one");
     }
 
     #[test]
-    fn unknown_color_keys_are_rejected() {
-        "[colors.tree]\nbogus = \"red\"\n"
-            .parse::<Config>()
-            .expect_err("a color key that does not exist");
+    fn non_slot_host_colors_return_a_serialization_error() {
+        let mut config = Config::default();
+        config.colors.header.origin = Color::Rgb(15, 30, 60);
+        let error = toml::to_string(&config).expect_err("RGB has no terminal slot");
+        assert!(error.to_string().contains("palette slots"));
+    }
+
+    #[test]
+    fn unknown_keys_and_non_slots_are_rejected() {
+        [
+            r"[colors.tree]
+bogus = 3",
+            r"[colors.tree]
+failed-unit = 16",
+            r#"[colors.tree]
+failed-unit = "red""#,
+            r##"[colors.tree]
+failed-unit = "#ff0000""##,
+            r#"[palette]
+running = "base09""#,
+            r#"[console-palette]
+running = "yellow""#,
+            r##"[theme]
+base08 = "#ff0000""##,
+        ]
+        .iter()
+        .for_each(|text| {
+            text.parse::<Config>().expect_err(text);
+        });
     }
 
     #[test]
     fn printed_defaults_read_back_unchanged() {
         let printed = printed_defaults();
-        assert!(printed.contains("failed-unit = \"light-red\""), "{printed}");
-        assert_eq!(
-            printed.parse::<Config>().expect("valid defaults").colors,
-            ColorChoice::Configured(Box::default())
-        );
+        assert!(printed.contains("failed-unit = 9"), "{printed}");
+        assert!(printed.contains("finished-unit = 8"), "{printed}");
+        assert_eq!(parsed_config(&printed), Config::default());
     }
 
     #[test]
-    fn a_config_without_colors_lets_the_terminal_pick_them() {
-        let config: Config = "[timing]\nkeep-final-frame-for = \"2s\"\n"
-            .parse()
-            .expect("valid config");
-        assert_eq!(config.colors, ColorChoice::Automatic);
-        let partial: Config = "[colors.tree]\nfailed-unit = \"red\"\n"
-            .parse()
-            .expect("valid config");
-        assert_eq!(
-            partial
-                .colors
-                .resolved(ConsolePalette::TrueColorTerminal)
-                .tree
-                .failed_unit,
-            Color::Red
+    fn part_keys_take_slot_numbers_and_keep_unset_defaults() {
+        let config = parsed_config(
+            r"[colors.tree]
+failed-unit = 13
+running-marker = 0",
         );
+        assert_eq!(config.colors.tree.failed_unit, Color::LightMagenta);
+        assert_eq!(config.colors.tree.running_marker, Color::Black);
+        assert_eq!(config.colors.tree.target, Color::Cyan);
     }
 }

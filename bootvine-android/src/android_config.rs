@@ -12,13 +12,13 @@ use std::{
 
 use bootvine_screen::{
     boot_view::PanelOptions,
+    screen_glyphs::Glyphs,
     screen_settings::{
         color_scheme::{
-            ColorChoice, Colors, FailureColors, FooterColors, HeaderColors, PasswordColors,
+            Colors, FailureColors, FooterColors, HeaderColors, PALETTE_SLOTS, PasswordColors,
             StageColors, TimelineColors, TreeColors,
         },
         config_file::{Config, Timing},
-        font_glyphs::Glyphs,
     },
 };
 use ratatui_core::style::Color;
@@ -65,6 +65,21 @@ pub enum ThemePreset {
     Custom,
 }
 
+const TOKYO_NIGHT: Colors = build_palette(PaletteSeed {
+    bg: Color::Rgb(0x1a, 0x1b, 0x26),
+    fg: Color::Rgb(0xc0, 0xca, 0xf5),
+    soft_fg: Color::Rgb(0xa9, 0xb1, 0xd6),
+    muted: Color::Rgb(0x56, 0x5f, 0x89),
+    line: Color::Rgb(0x41, 0x48, 0x68),
+    primary: Color::Rgb(0x7a, 0xa2, 0xf7),
+    secondary: Color::Rgb(0xbb, 0x9a, 0xf7),
+    accent: Color::Rgb(0x7d, 0xcf, 0xff),
+    teal: Color::Rgb(0x73, 0xda, 0xca),
+    ok: Color::Rgb(0x9e, 0xce, 0x6a),
+    warn: Color::Rgb(0xff, 0x9e, 0x64),
+    err: Color::Rgb(0xf7, 0x76, 0x8e),
+});
+
 impl ThemePreset {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -89,7 +104,7 @@ impl ThemePreset {
     #[must_use]
     pub fn palette_with_monet(self, monet_rgb: (u8, u8, u8)) -> Colors {
         match self {
-            Self::TokyoNight | Self::Custom => Colors::tokyo_night(),
+            Self::TokyoNight | Self::Custom => TOKYO_NIGHT,
             Self::Monet => build_monet_colors(monet_rgb),
             Self::CatppuccinMocha => build_palette(PaletteSeed {
                 bg: Color::Rgb(0x1e, 0x1e, 0x2e),
@@ -265,7 +280,6 @@ const fn build_palette(s: PaletteSeed) -> Colors {
             message: s.fg,
             hint: s.muted,
             checking: s.soft_fg,
-            rejected: s.err,
             backdrop: s.line,
         },
     }
@@ -610,9 +624,6 @@ pub fn build_monet_colors(rgb: (u8, u8, u8)) -> Colors {
     })
 }
 
-const CONSOLE_GLYPHS: &str =
-    "•‼←↑→↓↔↕↨√×…∟≈≤≥⌂⌠⌡─│┌┐└┘├┤┬┴┼═║╒╔╗╘╙╚╛╝╞╟╠╡╣╦╧╨╩╪╬▀▄█▏▎▍▌▋▊▉▐░▒▓■▬▲▶►▼◀◄◆○◘◙☺☻☼♀♂♠♣♥♦♪♫♬·";
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayStyle {
@@ -634,9 +645,7 @@ impl DisplayStyle {
     #[must_use]
     pub fn glyphs(self, nerd_icons: bool) -> Glyphs {
         match self {
-            Self::Console => {
-                Glyphs::fitting(|symbol| symbol.is_ascii() || CONSOLE_GLYPHS.contains(symbol))
-            }
+            Self::Console => Glyphs::classic_console(),
             Self::Kmscon => {
                 if nerd_icons {
                     Glyphs::fitting(|_| true)
@@ -984,6 +993,8 @@ impl PanelConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FullAndroidConfig {
     pub screen: Config,
+    /// Android accepts named and RGB overrides alongside the platform-neutral slot config.
+    pub custom_colors: Option<Box<Colors>>,
     pub android: AndroidRuntimeConfig,
     pub display: DisplayConfig,
     pub panels: PanelConfig,
@@ -993,6 +1004,7 @@ impl Default for FullAndroidConfig {
     fn default() -> Self {
         Self {
             screen: default_android_screen_config(),
+            custom_colors: None,
             android: AndroidRuntimeConfig::default(),
             display: DisplayConfig::default(),
             panels: PanelConfig::default(),
@@ -1019,11 +1031,12 @@ impl FullAndroidConfig {
         let display = parse_display_section(root_table.get("display")).sanitized();
         let panels = parse_panels_section(root_table.get("panels")).sanitized();
         let timing = parse_timing_resilient(root_table.get("timing"));
-        let colors = parse_colors_resilient(root_table.get("colors"));
+        let (colors, custom_colors) = parse_colors_resilient(root_table.get("colors"));
         let screen = Config { colors, timing };
 
         Self {
             screen,
+            custom_colors,
             android,
             display,
             panels,
@@ -1038,7 +1051,7 @@ impl FullAndroidConfig {
     #[must_use]
     pub fn resolved_colors_with_monet(&self, detected_monet: Option<(u8, u8, u8)>) -> Colors {
         if self.display.theme == ThemePreset::Custom
-            && let ColorChoice::Configured(explicit) = &self.screen.colors
+            && let Some(explicit) = &self.custom_colors
         {
             return **explicit;
         }
@@ -1197,49 +1210,63 @@ fn parse_timing_resilient(section: Option<&Value>) -> Timing {
     clamp_timing(parse_screen_table(&root).map_or(default_timing, |cfg| cfg.timing))
 }
 
-fn parse_colors_resilient(section: Option<&Value>) -> ColorChoice {
-    let Some(colors_val) = section else {
-        return ColorChoice::Automatic;
+/// Keep the upstream slot table serializable even when an old Android config
+/// contains true-color, named or indexed overrides. Unknown keys are ignored.
+fn parse_colors_resilient(section: Option<&Value>) -> (Colors, Option<Box<Colors>>) {
+    let Some(Value::Table(table)) = section else {
+        return (Colors::default(), None);
     };
+    let mut slots = Colors::default();
+    let has_slots = apply_color_fields(&mut slots, table, |value| {
+        let index = usize::try_from(value.as_integer()?).ok()?;
+        PALETTE_SLOTS.get(index).copied()
+    });
 
-    let mut fast_root = Table::new();
-    fast_root.insert("colors".to_owned(), colors_val.clone());
-    if let Some(cfg) = parse_screen_table(&fast_root) {
-        return cfg.colors;
+    // String-only themes used plain headers unless every segment was colored.
+    // Any explicit slot opts into the new defaults for unspecified fields.
+    let mut custom = slots;
+    if !has_slots {
+        custom.header.segment_text = Color::Reset;
+        custom.header.host_background = Color::Reset;
+        custom.header.system_background = Color::Reset;
+        custom.header.generation_background = Color::Reset;
+        custom.header.kernel_background = Color::Reset;
+        custom.stages.current = Color::White;
+        custom.timeline.milestone = Color::Green;
     }
+    let has_legacy = apply_color_fields(&mut custom, table, |value| match value {
+        Value::String(_) | Value::Table(_) => value.clone().try_into::<Color>().ok(),
+        _ => None,
+    });
+    (slots, (has_slots || has_legacy).then(|| Box::new(custom)))
+}
 
-    let Value::Table(user_colors) = colors_val else {
-        return ColorChoice::Automatic;
-    };
-
-    let mut valid_colors = Table::new();
-    for (group_key, group_val) in user_colors {
-        let Value::Table(group_table) = group_val else {
-            continue;
-        };
-        let mut valid_group = Table::new();
-        for (color_key, color_val) in group_table {
-            let mut single_group = Table::new();
-            single_group.insert(color_key.clone(), color_val.clone());
-            let mut single_colors = Table::new();
-            single_colors.insert(group_key.clone(), Value::Table(single_group));
-            let mut probe_root = Table::new();
-            probe_root.insert("colors".to_owned(), Value::Table(single_colors));
-            if parse_screen_table(&probe_root).is_some() {
-                valid_group.insert(color_key.clone(), color_val.clone());
+fn apply_color_fields(
+    colors: &mut Colors,
+    table: &Table,
+    parse: impl Fn(&Value) -> Option<Color>,
+) -> bool {
+    let mut configured = false;
+    macro_rules! apply_group {
+        ($group:ident) => {
+            if let Some(Value::Table(fields)) = table.get(stringify!($group)) {
+                colors.$group.visit_mut(|name, color| {
+                    if let Some(valid) = fields.get(&name.replace('_', "-")).and_then(&parse) {
+                        *color = valid;
+                        configured = true;
+                    }
+                });
             }
-        }
-        if !valid_group.is_empty() {
-            valid_colors.insert(group_key.clone(), Value::Table(valid_group));
-        }
+        };
     }
-
-    if valid_colors.is_empty() {
-        return ColorChoice::Automatic;
-    }
-    let mut root = Table::new();
-    root.insert("colors".to_owned(), Value::Table(valid_colors));
-    parse_screen_table(&root).map_or(ColorChoice::Automatic, |cfg| cfg.colors)
+    apply_group!(header);
+    apply_group!(stages);
+    apply_group!(tree);
+    apply_group!(timeline);
+    apply_group!(failures);
+    apply_group!(footer);
+    apply_group!(password);
+    configured
 }
 
 fn default_timing_table() -> Table {
@@ -1265,7 +1292,7 @@ fn default_timing_table() -> Table {
 
 fn default_android_screen_config() -> Config {
     Config {
-        colors: ColorChoice::Automatic,
+        colors: Colors::default(),
         timing: Timing {
             keep_finished_units_for: Duration::from_millis(1600),
             hide_runs_shorter_than: Duration::from_millis(250),
@@ -1395,7 +1422,7 @@ monet-seed = "#FF2B7A5B"
 
     #[test]
     fn parses_display_styles_and_selects_distinct_glyph_profiles() {
-        use bootvine_screen::screen_settings::font_glyphs::{PowerlineArrow, UnitMarkers};
+        use bootvine_screen::screen_glyphs::{GlyphTier, PowerlineArrow, UnitMarkers};
         use ratatui_core::symbols::line;
 
         let default_cfg = FullAndroidConfig::default();
@@ -1414,18 +1441,18 @@ monet-seed = "#FF2B7A5B"
         assert_eq!(console_glyphs.rule_corner, "─");
         assert_eq!(console_glyphs.bead, '■');
         assert_eq!(console_glyphs.waiting_bead, '·');
-        assert_eq!(console_glyphs.stage_done_mark, '■');
+        assert_eq!(console_glyphs.stage_done_mark, "■");
         assert_eq!(
             (console_glyphs.stage_current, console_glyphs.stage_upcoming),
-            ('◆', '○')
+            ("◆", "○")
         );
-        assert_eq!((console_glyphs.done, console_glyphs.failed), ('√', '×'));
+        assert_eq!((console_glyphs.done, console_glyphs.failed), ("√", "×"));
         assert_eq!(console_glyphs.tree, &line::NORMAL);
 
         let kmscon_glyphs = DisplayStyle::Kmscon.glyphs(true);
         assert_eq!(
             kmscon_glyphs.powerline_arrow,
-            PowerlineArrow::Covered('\u{e0b0}')
+            PowerlineArrow::Covered("\u{e0b0}")
         );
         assert!(matches!(
             kmscon_glyphs.unit_markers,
@@ -1433,7 +1460,9 @@ monet-seed = "#FF2B7A5B"
         ));
         assert_eq!(kmscon_glyphs.bead, '━');
         assert_eq!(kmscon_glyphs.rule_corner, "╭─");
-        assert_eq!(kmscon_glyphs.sum_mark, "∑ ");
+        assert_eq!(kmscon_glyphs.sum_mark, "∑");
+        assert_eq!(kmscon_glyphs.tier, GlyphTier::NerdFont);
+        assert_eq!(DisplayStyle::Kmscon.glyphs(false).tier, GlyphTier::Unicode);
     }
 
     #[test]
@@ -1497,7 +1526,7 @@ failed-unit = "red"
             parsed.screen.timing.keep_final_frame_for,
             Duration::from_secs(2)
         );
-        assert!(matches!(parsed.screen.colors, ColorChoice::Configured(_)));
+        assert!(parsed.custom_colors.is_some());
         assert_eq!(parsed.resolved_colors().tree.failed_unit, Color::Red);
     }
 
@@ -1519,7 +1548,7 @@ bogus = "not-a-color"
             parsed.screen.timing.keep_final_frame_for,
             Duration::from_secs(4)
         );
-        assert!(matches!(parsed.screen.colors, ColorChoice::Configured(_)));
+        assert!(parsed.custom_colors.is_some());
         assert_eq!(parsed.resolved_colors().tree.failed_unit, Color::Red);
 
         let all_bad_colors = r#"
@@ -1534,7 +1563,96 @@ bogus = "red"
             parsed_bad.screen.timing.keep_final_frame_for,
             Duration::from_secs(3)
         );
-        assert_eq!(parsed_bad.screen.colors, ColorChoice::Automatic);
+        assert_eq!(parsed_bad.custom_colors, None);
+    }
+
+    #[test]
+    fn custom_palette_slots_preserve_defaults_and_skip_only_invalid_fields() {
+        let cfg = FullAndroidConfig::parse_toml_str(
+            r#"
+[display]
+theme = "custom"
+[colors.header]
+host-background = 15
+[colors.tree]
+running-marker = 0
+target = 16
+branches = -1
+bogus = 11
+failed-unit = 13
+[colors.timeline]
+milestone = 3
+[colors.password]
+rejected = 12
+frame = 10
+"#,
+        );
+        let mut expected = Colors::default();
+        expected.header.host_background = Color::White;
+        expected.tree.running_marker = Color::Black;
+        expected.tree.failed_unit = Color::LightMagenta;
+        expected.timeline.milestone = Color::Yellow;
+        expected.password.frame = Color::LightGreen;
+        assert_eq!(cfg.screen.colors, expected);
+        assert_eq!(cfg.resolved_colors(), expected);
+    }
+
+    #[test]
+    fn named_indexed_and_rgb_overrides_leave_slot_config_serializable() {
+        let cfg = FullAndroidConfig::parse_toml_str(
+            r##"
+[display]
+theme = "custom"
+[colors.tree]
+target = 12
+running-marker = "184"
+failed-unit = "#e03546"
+finished-marker = "light-green"
+"##,
+        );
+        let resolved = cfg.resolved_colors();
+        assert_eq!(resolved.tree.target, Color::LightBlue);
+        assert_eq!(resolved.tree.running_marker, Color::Indexed(184));
+        assert_eq!(resolved.tree.failed_unit, Color::Rgb(0xe0, 0x35, 0x46));
+        assert_eq!(resolved.tree.finished_marker, Color::LightGreen);
+        assert_eq!(resolved.header, HeaderColors::default());
+        let printed =
+            toml::to_string(&cfg.screen).expect("slot config contains only palette colors");
+        assert_eq!(
+            printed.parse::<Config>().expect("valid slot config"),
+            cfg.screen
+        );
+        assert_eq!(cfg.screen.colors.tree.target, Color::LightBlue);
+        assert_eq!(
+            cfg.screen.colors.tree.failed_unit,
+            TreeColors::default().failed_unit
+        );
+    }
+
+    #[test]
+    fn legacy_string_palette_keeps_plain_header_and_previous_defaults() {
+        let cfg = FullAndroidConfig::parse_toml_str(
+            r#"
+[display]
+theme = "custom"
+[colors.tree]
+failed-unit = "red"
+target = 99
+"#,
+        );
+        let colors = cfg.resolved_colors();
+        assert_eq!(colors.header.host_background, Color::Reset);
+        assert_eq!(colors.stages.current, Color::White);
+        assert_eq!(colors.timeline.milestone, Color::Green);
+        assert_eq!(colors.tree.failed_unit, Color::Red);
+        let empty = FullAndroidConfig::parse_toml_str(
+            "[display]\ntheme='custom'\n[colors.tree]\ntarget=99",
+        );
+        assert_eq!(empty.resolved_colors(), ThemePreset::TokyoNight.palette());
+        assert_eq!(
+            empty.resolved_colors().header.host_background,
+            Color::Rgb(0x7a, 0xa2, 0xf7)
+        );
     }
 
     #[test]

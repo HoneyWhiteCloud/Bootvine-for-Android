@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::{ActiveState, BootState, Outcome, Progress, TransitionTime};
+use super::{ActiveState, BootJobs, Outcome, Progress, TransitionTime};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MilestoneRow {
@@ -15,7 +15,7 @@ struct MilestoneCursor {
     consumed: usize,
 }
 
-impl BootState {
+impl BootJobs {
     fn milestone_reached_at(&self, target: &str) -> Option<Duration> {
         let record = self.units.get(target)?;
         match record.progress {
@@ -92,8 +92,8 @@ impl BootState {
 mod tests {
     use super::*;
     use crate::{
-        boot_model::{Activity, BootProgress, JobResult, Phase},
-        boot_test_fixtures::{MS, nested_boot_sample, queued_boot, waiting, waiting_rows},
+        boot_model::{Activity, BootProgress, BootTreeNode, JobResult, Phase},
+        boot_test_fixtures::{MS, nested_boot_sample, queued_boot, waiting},
     };
 
     #[test]
@@ -111,9 +111,10 @@ mod tests {
             },
         );
         assert!(
-            waiting_rows(&state)
-                .iter()
-                .all(|row| row.label != "containerd" && row.label != "basic.target")
+            BootTreeNode::depth_first(&state.waiting_forest(Duration::MAX)).all(|node| !matches!(
+                node.summary().display_label.as_str(),
+                "containerd" | "basic.target"
+            ))
         );
         let milestones = state.milestones();
         assert_eq!(milestones.len(), 1);

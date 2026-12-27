@@ -1,23 +1,24 @@
+use std::rc::Rc;
+
 use ratatui_core::{
     buffer::Buffer,
     style::{Color, Modifier},
 };
 
-use crate::screen_settings::font_glyphs::Glyphs;
+use crate::screen_glyphs::Glyphs;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConsolePalette {
-    TrueColorTerminal,
     #[default]
     Terminal,
     SixteenColorVt,
     EightColorVt,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConsoleLook {
-    pub glyphs: Glyphs,
-    pub palette: ConsolePalette,
+    pub glyph_table: Rc<Glyphs>,
+    pub console_palette: ConsolePalette,
 }
 
 const ANSI_16: [(Color, (u8, u8, u8)); 16] = [
@@ -41,7 +42,7 @@ const ANSI_16: [(Color, (u8, u8, u8)); 16] = [
 
 impl ConsolePalette {
     pub fn fit_frame(self, frame: &mut Buffer) {
-        if matches!(self, Self::TrueColorTerminal | Self::Terminal) {
+        if matches!(self, Self::Terminal) {
             return;
         }
         frame.content.iter_mut().for_each(|cell| {
@@ -62,7 +63,7 @@ impl ConsolePalette {
         };
         match self {
             Self::EightColorVt => without_brightness(fitted_16),
-            Self::SixteenColorVt | Self::TrueColorTerminal | Self::Terminal => fitted_16,
+            Self::SixteenColorVt | Self::Terminal => fitted_16,
         }
     }
 }

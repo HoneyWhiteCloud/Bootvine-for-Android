@@ -234,8 +234,11 @@ export function truncateChars(text: string, maxChars: number): string {
   const s = String(text || "");
   if (maxChars <= 0) return "";
   if (s.length <= maxChars) return s;
+  // Supplementary Nerd Font icons (e.g. nf-md-swap_horizontal) occupy one cell.
+  const chars = Array.from(s);
+  if (chars.length <= maxChars) return s;
   if (maxChars === 1) return "…";
-  return s.slice(0, maxChars - 1) + "…";
+  return chars.slice(0, maxChars - 1).join("") + "…";
 }
 
 export function computeEffectiveColumns(width: number, height: number, targetCols: number): number {
@@ -422,6 +425,7 @@ export function inferUnitKind(unitName: string, isRootModule: boolean): string {
   if (u.endsWith(".mount")) return "mount";
   if (u.endsWith(".automount")) return "automount";
   if (u.endsWith(".device")) return "device";
+  if (u.endsWith(".swap")) return "swap";
   if (u.endsWith(".timer")) return "timer";
   if (u.endsWith(".path")) return "path";
   if (u.endsWith(".slice")) return "slice";

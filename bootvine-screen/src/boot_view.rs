@@ -15,16 +15,17 @@ mod tree_height_fitting;
 mod tree_render_tests;
 mod unit_tree;
 
-use std::{iter::once, time::Duration};
+use std::{iter::once, rc::Rc, time::Duration};
 
 use jiff::fmt::friendly::{Designator, FractionalUnit, Spacing, SpanPrinter};
 use ratatui_core::{
     buffer::Buffer,
     layout::{
-        Constraint::{Fill, Length},
+        Constraint::{self, Fill, Length},
         Layout, Rect,
     },
-    style::{Color, Style},
+    style::Color,
+    symbols::border,
     text::{Line, Span},
     widgets::Widget,
 };
@@ -36,9 +37,11 @@ use self::{
     failure_panel::FailurePanel,
     run_timeline::{DEFAULT_SLOWEST_RUNS_SHOWN, RunningRun, Timeline, TimelineRoom, timeline_room},
     screen_chrome::{Footer, Header, PasswordPopup, TotalTime},
-    screen_spacing::{PANEL_MINIMUM_HEIGHT, RULED_ROW_HEIGHT, TEXT_ROW_HEIGHT},
+    screen_spacing::{
+        COLUMN_GAP_WIDTH, PANEL_MINIMUM_HEIGHT, RULED_ROW_HEIGHT, TEXT_ROW_HEIGHT, text_width,
+    },
     stage_summary::Stages,
-    tree_height_fitting::rows_within_height,
+    tree_height_fitting::nodes_within_height,
     unit_tree::UnitTree,
 };
 pub use self::{
@@ -47,10 +50,11 @@ pub use self::{
 };
 use crate::{
     boot_model::{
-        BootState, FailureKind, MilestoneRow, RowStatus, TreeNode, TreeRow, UnitKind,
+        BootJobs, BootTreeNode, FailureKind, MilestoneRow, UnitKind, UnitStatus,
         boot_origin::BootOrigin,
     },
-    screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
+    screen_glyphs::Glyphs,
+    screen_settings::{color_scheme::Colors, config_file::Timing},
 };
 
 const MIN_TIMELINE_HEIGHT: u16 = RULED_ROW_HEIGHT + PANEL_MINIMUM_HEIGHT;
@@ -95,22 +99,23 @@ impl Default for PanelOptions {
 }
 
 pub struct BootView<'a> {
-    pub state: &'a BootState,
-    pub projection: &'a BootProjection,
-    pub colors: Colors,
-    pub timing: &'a Timing,
-    pub glyphs: &'a Glyphs,
-    pub now: Duration,
-    pub origin: &'a BootOrigin,
-    pub password_prompt: ShownPrompt<'a>,
+    pub boot_jobs: &'a BootJobs,
+    pub boot_projection: &'a BootProjection,
+    pub screen_timing: &'a Timing,
+    pub screen_look: ScreenLook,
+    pub drawn_at: Duration,
+    pub boot_origin: &'a BootOrigin,
     pub panels: PanelOptions,
+    pub password_prompt: ShownPrompt<'a>,
 }
 
-fn failures_with_own_cause<'a>(
-    state: &'a BootState,
-    colors: &'a Colors,
-    glyphs: &'a Glyphs,
-) -> FailurePanel<'a> {
+#[derive(Clone, Debug, Default)]
+pub struct ScreenLook {
+    pub screen_colors: Colors,
+    pub glyph_table: Rc<Glyphs>,
+}
+
+fn failures_with_own_cause<'a>(state: &'a BootJobs, look: &'a ScreenLook) -> FailurePanel<'a> {
     FailurePanel {
         newest_first: state
             .failed
@@ -118,78 +123,95 @@ fn failures_with_own_cause<'a>(
             .rev()
             .filter(|failed| failed.kind != FailureKind::DependencyFailed)
             .collect(),
-        colors: &colors.failures,
-        glyphs,
+        colors: &look.screen_colors.failures,
+        glyphs: &look.glyph_table,
     }
 }
 
 impl BootView<'_> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a run's start and finish are separate systemd timestamps; a reordered pair \
-                  counts as an instant run instead of crashing the boot screen"
-    )]
-    fn timeline<'a>(&'a self, forest: &'a [TreeNode]) -> Timeline<'a> {
-        let mut running = Vec::new();
-        collect_running_runs(forest, &mut running);
+    pub fn paint(self, palette: console_palette::ConsolePalette, buffer: &mut Buffer) {
+        let area = buffer.area;
+        self.render(area, buffer);
+        palette.fit_frame(buffer);
+    }
+
+    fn timeline(&self) -> Timeline<'_> {
+        let mut running: Vec<RunningRun> = BootTreeNode::depth_first(&self.boot_projection.forest)
+            .filter_map(|node| match node {
+                BootTreeNode::Unit {
+                    unit,
+                    unit_status:
+                        UnitStatus::Running {
+                            queued_at, since, ..
+                        },
+                    ..
+                } if unit.unit_kind != UnitKind::Target => Some(RunningRun {
+                    label: &unit.display_label,
+                    queued_at: *queued_at,
+                    since: *since,
+                }),
+                BootTreeNode::Unit { .. } | BootTreeNode::Stage { .. } => None,
+            })
+            .collect();
         running.sort_by_key(|run| run.since);
         Timeline {
-            origin: self.state.origin,
-            now: self.now,
+            origin: self.boot_jobs.origin,
+            now: self.drawn_at,
             root_switches: self
-                .state
+                .boot_jobs
                 .finished_stages
                 .iter()
                 .map(|stage| stage.reached_at)
                 .collect(),
-            milestones: &self.projection.milestones,
+            milestones: &self.boot_projection.milestones,
             finished: self
-                .state
+                .boot_jobs
                 .finished_runs
                 .iter()
                 .filter(|run| {
-                    run.finished_at.saturating_sub(run.started_at)
-                        >= self.timing.hide_runs_shorter_than
+                    run.finished_at
+                        .checked_sub(run.started_at)
+                        .unwrap_or_default()
+                        >= self.screen_timing.hide_runs_shorter_than
                 })
                 .collect(),
             running,
             max_finished_runs: self.panels.max_timeline_runs,
-            colors: &self.colors.timeline,
-            glyphs: self.glyphs,
+            colors: &self.screen_look.screen_colors.timeline,
+            glyphs: &self.screen_look.glyph_table,
         }
     }
 }
 
 impl Widget for BootView<'_> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "boot timestamps mix systemd samples with this process's clock reads and can \
-                  arrive out of order; showing zero keeps the boot screen up where a panic would \
-                  blank the console"
-    )]
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let forest = &self.projection.forest;
-        let pending_count = count_forest_nodes(forest);
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
+        self.drawn_at = self.boot_jobs.screen_clock(self.drawn_at);
+        let forest = &self.boot_projection.forest;
+        let pending_count = BootTreeNode::depth_first(forest).count();
         let header = Header {
-            origin: self.origin,
-            total: if self.state.finished_stages.is_empty() {
+            origin: self.boot_origin,
+            total: if self.boot_jobs.finished_stages.is_empty() {
                 TotalTime::Hidden
             } else {
-                TotalTime::Shown(self.now.saturating_sub(self.state.origin))
+                TotalTime::Shown(
+                    self.drawn_at
+                        .checked_sub(self.boot_jobs.origin)
+                        .unwrap_or_default(),
+                )
             },
-            colors: &self.colors.header,
-            glyphs: self.glyphs,
+            colors: &self.screen_look.screen_colors.header,
+            glyphs: &self.screen_look.glyph_table,
         };
         let stages = Stages {
-            state: self.state,
-            now: self.now,
-            colors: &self.colors.stages,
-            glyphs: self.glyphs,
+            state: self.boot_jobs,
+            now: self.drawn_at,
+            colors: &self.screen_look.screen_colors.stages,
+            glyphs: &self.screen_look.glyph_table,
         };
         let footer = Footer {
-            tally: self.state.tally(),
-            colors: &self.colors.footer,
-            glyphs: self.glyphs,
+            tally: self.boot_jobs.tally(),
+            colors: &self.screen_look.screen_colors.footer,
+            glyphs: &self.screen_look.glyph_table,
         };
         let [header_area, stage_area, body_area, footer_area] = area.layout(&Layout::vertical([
             Length(TEXT_ROW_HEIGHT),
@@ -197,14 +219,14 @@ impl Widget for BootView<'_> {
             Fill(1),
             Length(RULED_ROW_HEIGHT),
         ]));
-        let failure_panel = (self.panels.show_failures && !self.state.failed.is_empty())
-            .then(|| failures_with_own_cause(self.state, &self.colors, self.glyphs));
         let timeline = (self.panels.show_timeline
             && matches!(timeline_room(body_area), TimelineRoom::Fits))
-        .then(|| self.timeline(forest));
+        .then(|| self.timeline());
+        let failure_panel = (self.panels.show_failures && !self.boot_jobs.failed.is_empty())
+            .then(|| failures_with_own_cause(self.boot_jobs, &self.screen_look));
         let heights = Heights::share(
             body_area.height,
-            UnitTree::height_of(pending_count, 0),
+            UnitTree::table_height(pending_count, 0),
             failure_panel.as_ref().map_or(0, FailurePanel::height),
             timeline.as_ref().map_or(0, Timeline::height),
             if self.panels.pin_timeline {
@@ -213,30 +235,25 @@ impl Widget for BootView<'_> {
                 TimelineRetention::OverflowOnly
             },
         );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a tree area shorter than its header row has no room for rows"
-        )]
-        let budget = usize::from(heights.tree.saturating_sub(TEXT_ROW_HEIGHT));
-        let rows = rows_within_height(forest, budget);
-        let tree = UnitTree {
-            phase: stages.current_phase(),
-            rows: &rows,
-            hidden: pending_count - shown_units(&rows),
-            now: self.now,
-            hide_runs_shorter_than: self.timing.hide_runs_shorter_than,
-            compact_columns: self.panels.compact_columns,
-            colors: &self.colors.tree,
-            glyphs: self.glyphs,
-        };
-        let tree_height = tree.height().min(heights.tree);
-
-        let [tree_area, _, failure_area, timeline_area] = body_area.layout(&Layout::vertical([
-            Length(tree_height),
-            Fill(1),
+        let [tree_room, failure_area, timeline_area] = body_area.layout(&Layout::vertical([
+            Length(heights.tree),
             Length(heights.failures),
             Length(heights.timeline),
         ]));
+        let [_, tree_row_room] =
+            tree_room.layout(&Layout::vertical([Length(TEXT_ROW_HEIGHT), Fill(1)]));
+        let fitted_nodes = nodes_within_height(forest, usize::from(tree_row_room.height));
+        let tree = UnitTree {
+            phase: stages.current_phase(tree_room.width),
+            tree_nodes: &fitted_nodes,
+            compact_columns: self.panels.compact_columns,
+            hidden: pending_count - shown_units(&fitted_nodes),
+            now: self.drawn_at,
+            hide_runs_shorter_than: self.screen_timing.hide_runs_shorter_than,
+            colors: &self.screen_look.screen_colors.tree,
+            glyphs: &self.screen_look.glyph_table,
+        };
+        let [tree_area, _] = tree_room.layout(&Layout::vertical([Length(tree.height()), Fill(1)]));
 
         header.render(header_area, buf);
         stages.render(stage_area, buf);
@@ -255,8 +272,9 @@ impl Widget for BootView<'_> {
         if let ShownPrompt::Asking(asking) = &self.password_prompt {
             PasswordPopup {
                 asking,
-                colors: &self.colors.password,
-                glyphs: self.glyphs,
+                colors: &self.screen_look.screen_colors.password,
+                rejection_color: self.screen_look.screen_colors.failures.title,
+                glyphs: &self.screen_look.glyph_table,
             }
             .render(area, buf);
         }
@@ -289,20 +307,23 @@ impl Heights {
         retention: TimelineRetention,
     ) -> Self {
         if retention == TimelineRetention::OverflowOnly || timeline_need == 0 {
+            let body_area = Rect::new(0, 0, 1, free);
+            let [_, beside_tree_minimum] =
+                body_area.layout(&Layout::vertical([Length(PANEL_MINIMUM_HEIGHT), Fill(1)]));
+            let [_, beside_tree] =
+                body_area.layout(&Layout::vertical([Length(tree_need), Fill(1)]));
             let reserved = PANEL_MINIMUM_HEIGHT
                 .min(failures_need)
-                .min(free.saturating_sub(PANEL_MINIMUM_HEIGHT));
-            let failures = failures_need
-                .min(free.saturating_sub(tree_need))
-                .max(reserved);
+                .min(beside_tree_minimum.height);
+            let failures = failures_need.min(beside_tree.height).max(reserved);
             let failures = if failures >= RULED_ROW_HEIGHT {
                 failures
             } else {
                 0
             };
-            let leftover = free.saturating_sub(tree_need).saturating_sub(failures);
-            let timeline = if leftover >= MIN_TIMELINE_HEIGHT {
-                timeline_need.min(leftover)
+            let [_, leftover] = beside_tree.layout(&Layout::vertical([Length(failures), Fill(1)]));
+            let timeline = if leftover.height >= MIN_TIMELINE_HEIGHT {
+                timeline_need.min(leftover.height)
             } else {
                 0
             };
@@ -365,7 +386,8 @@ pub mod layout_parity {
             FailedUnit, FailureCause, FailureExplanation, FailureKind, JournalExcerpt, JournalLine,
             LineSeverity,
         },
-        screen_settings::{color_scheme::FailureColors, font_glyphs::Glyphs},
+        screen_glyphs::Glyphs,
+        screen_settings::color_scheme::FailureColors,
     };
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,72 +537,66 @@ pub mod layout_parity {
 
 #[derive(Clone, Debug, Default)]
 pub struct BootProjection {
-    pub forest: Vec<TreeNode>,
+    pub forest: Vec<BootTreeNode>,
     pub milestones: Vec<MilestoneRow>,
 }
 
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "early in boot, before the keep window has passed, every finished unit is still kept"
-)]
-pub fn project_boot(state: &BootState, timing: &Timing, now: Duration) -> BootProjection {
+pub fn project_boot(state: &BootJobs, timing: &Timing, now: Duration) -> BootProjection {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "early in boot, before the keep window has passed, every finished unit is still kept"
+    )]
+    let keep_finished_after = state
+        .screen_clock(now)
+        .saturating_sub(timing.keep_finished_units_for);
     BootProjection {
-        forest: state.waiting_forest(now.saturating_sub(timing.keep_finished_units_for)),
+        forest: state.waiting_forest(keep_finished_after),
         milestones: state.milestones(),
     }
 }
 
-fn rule(color: Color, corner: &'static str, title: Line<'static>) -> Block<'static> {
-    let titled: Vec<Span<'static>> = once(Span::styled(corner, Style::new().fg(color)))
+fn rule(
+    color: Color,
+    frame: &'static border::Set<'static>,
+    corner: &'static str,
+    title: Line<'static>,
+) -> Block<'static> {
+    let titled: Vec<Span<'static>> = once(Span::styled(corner, color))
         .chain(title.spans)
         .collect();
     Block::new()
         .borders(Borders::TOP)
+        .border_set(*frame)
         .border_style(color)
         .title(Line::from(titled))
 }
 
-fn count_forest_nodes(forest: &[TreeNode]) -> usize {
-    forest
-        .iter()
-        .map(|node| 1 + count_forest_nodes(&node.children))
+fn shown_units(fitted_nodes: &[BootTreeNode]) -> usize {
+    BootTreeNode::depth_first(fitted_nodes)
+        .map(|node| match node {
+            BootTreeNode::Stage { .. } => 1,
+            BootTreeNode::Unit { folded_chain, .. } => 1 + folded_chain.len(),
+        })
         .sum()
 }
 
-fn collect_running_runs<'a>(forest: &'a [TreeNode], out: &mut Vec<RunningRun<'a>>) {
-    forest.iter().for_each(|node| {
-        if node.row.kind != UnitKind::Target
-            && let RowStatus::Running {
-                queued_at, since, ..
-            } = node.row.status
-        {
-            out.push(RunningRun {
-                label: &node.row.label,
-                queued_at,
-                since,
-            });
-        }
-        collect_running_runs(&node.children, out);
-    });
+fn solved_widths(constraints: &[Constraint], width: u16) -> Rc<[Rect]> {
+    Layout::horizontal(constraints)
+        .spacing(COLUMN_GAP_WIDTH)
+        .split(Rect::new(0, 0, width, TEXT_ROW_HEIGHT))
 }
 
-fn shown_units(rows: &[TreeRow]) -> usize {
-    rows.iter().map(|row| 1 + row.chain.len()).sum()
-}
-
-fn fit_width(text: &str, room: usize, ellipsis: &str) -> String {
-    if text.width() <= room {
+fn fit_width(text: &str, room: u16, ellipsis: &str) -> String {
+    if text.width() <= usize::from(room) {
         return text.to_owned();
     }
-    if room == 0 {
-        return String::new();
+    if room < text_width(ellipsis) {
+        return ellipsis.unicode_truncate(usize::from(room)).0.to_owned();
     }
-    let ellipsis_width = ellipsis.width();
-    if room < ellipsis_width {
-        return ellipsis.unicode_truncate(room).0.to_owned();
-    }
-    let (kept, _) = text.unicode_truncate(room - ellipsis_width);
+    let [kept_room, _] = Rect::new(0, 0, room, TEXT_ROW_HEIGHT)
+        .layout(&Layout::horizontal([Fill(1), Length(text_width(ellipsis))]));
+    let (kept, _) = text.unicode_truncate(usize::from(kept_room.width));
     format!("{kept}{ellipsis}")
 }
 

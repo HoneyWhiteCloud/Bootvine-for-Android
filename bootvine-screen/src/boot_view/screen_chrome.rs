@@ -14,13 +14,15 @@ use ratatui_widgets::{
     block::{Block, Padding},
     clear::Clear,
     paragraph::{Paragraph, Wrap},
+    table::{Row, Table},
 };
+
 use unicode_truncate::UnicodeTruncateStr;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
     ELAPSED, fit_width, rule,
-    screen_spacing::{ANNOTATION_COLUMN_WIDTH, TEXT_GAP},
+    screen_spacing::{ANNOTATION_COLUMN_WIDTH, COLUMN_GAP_WIDTH, TALLY_GAP_WIDTH, text_width},
 };
 use crate::{
     boot_model::{
@@ -28,17 +30,15 @@ use crate::{
         boot_origin::{BootOrigin, OriginPart, OriginRole},
     },
     screen_components::{password_request::RequestHint, prompt::AnswerState},
-    screen_settings::{
-        color_scheme::{FooterColors, HeaderColors, PasswordColors},
-        font_glyphs::{Glyphs, NerdIcons, PowerlineArrow, UnitMarkers},
-    },
+    screen_glyphs::{Glyphs, NerdIcons, PowerlineArrow, UnitMarkers},
+    screen_settings::color_scheme::{FooterColors, HeaderColors, PasswordColors},
 };
 
 const ICON_GAP: &str = "  ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderStyle {
-    Powerline(char),
+    Powerline(&'static str),
     Plain,
 }
 
@@ -68,10 +68,10 @@ pub(super) struct Header<'a> {
 }
 
 impl Header<'_> {
-    fn part_divider(&self) -> &'static str {
+    fn part_divider(&self) -> String {
         match self.glyphs.icons {
-            NerdIcons::Covered => ICON_GAP,
-            NerdIcons::Missing => self.glyphs.separator,
+            NerdIcons::Covered => ICON_GAP.to_owned(),
+            NerdIcons::Missing => format!(" {} ", self.glyphs.separator),
         }
     }
 
@@ -99,10 +99,10 @@ impl Header<'_> {
         format!(" {icon}{} ", part.text)
     }
 
-    fn powerline_origin(&self, arrow: char, parts: &[OriginPart]) -> Line<'static> {
+    fn powerline_origin(&self, arrow: &'static str, parts: &[OriginPart]) -> Line<'static> {
         let closing_arrow = parts
             .last()
-            .map(|part| Span::from(arrow.to_string()).fg(self.segment_background(part.role)));
+            .map(|part| Span::from(arrow).fg(self.segment_background(part.role)));
         let spans: Vec<Span<'static>> = parts
             .iter()
             .scan(SegmentJoint::Opening, |joint, part| {
@@ -113,9 +113,7 @@ impl Header<'_> {
                 let joined = match *joint {
                     SegmentJoint::Opening => vec![segment.bold()],
                     SegmentJoint::After(previous_background) => vec![
-                        Span::from(arrow.to_string())
-                            .fg(previous_background)
-                            .bg(background),
+                        Span::from(arrow).fg(previous_background).bg(background),
                         segment,
                     ],
                 };
@@ -130,7 +128,7 @@ impl Header<'_> {
 
     fn fit_powerline_origin(
         &self,
-        arrow: char,
+        arrow: &'static str,
         parts: &[OriginPart],
         max_width: usize,
     ) -> Line<'static> {
@@ -141,14 +139,18 @@ impl Header<'_> {
         if full.width() <= max_width {
             return full;
         }
-        let arrow_str = arrow.to_string();
+        let arrow_str = arrow;
         let arrow_width = arrow_str.width();
         let ellipsis = self.glyphs.ellipsis;
         let ellipsis_width = ellipsis.width();
         let first_bg = self.segment_background(parts[0].role);
         if max_width < ellipsis_width + arrow_width {
             return Line::from(Span::styled(
-                fit_width(ellipsis, max_width, ellipsis),
+                fit_width(
+                    ellipsis,
+                    u16::try_from(max_width).unwrap_or(u16::MAX),
+                    ellipsis,
+                ),
                 Style::new()
                     .fg(self.colors.segment_text)
                     .bg(first_bg)
@@ -176,7 +178,7 @@ impl Header<'_> {
                 if !kept_next.trim_start().is_empty() {
                     spans.push(Span::styled(text, style));
                     spans.push(
-                        Span::from(arrow_str.clone())
+                        Span::from(arrow_str)
                             .fg(bg)
                             .bg(self.segment_background(next_part.role)),
                     );
@@ -212,7 +214,7 @@ impl Header<'_> {
                 let placed = match *position {
                     PartPosition::Leading => vec![icon, text.bold()],
                     PartPosition::Following => {
-                        vec![divider.fg(self.colors.separators), icon, text]
+                        vec![divider.clone().fg(self.colors.separators), icon, text]
                     }
                 };
                 *position = PartPosition::Following;
@@ -243,7 +245,11 @@ fn truncate_line(line: Line<'static>, room: usize, ellipsis: &str) -> Line<'stat
     }
     let ellipsis_width = ellipsis.width();
     if room < ellipsis_width {
-        return Line::from(fit_width(ellipsis, room, ellipsis));
+        return Line::from(fit_width(
+            ellipsis,
+            u16::try_from(room).unwrap_or(u16::MAX),
+            ellipsis,
+        ));
     }
     let mut remaining = room - ellipsis_width;
     let mut out = Vec::with_capacity(line.spans.len() + 1);
@@ -310,13 +316,13 @@ impl Footer<'_> {
     fn waiting_mark(&self) -> String {
         match self.glyphs.unit_markers {
             UnitMarkers::Bare { waiting } => format!("{waiting} "),
-            UnitMarkers::Bracketed => self.glyphs.icons.waiting_icon().to_owned(),
+            UnitMarkers::Bracketed => self.glyphs.icons.waiting_icon(),
         }
     }
 
-    fn summary_line(&self) -> Line<'static> {
+    fn summary_cells(&self) -> Vec<Span<'static>> {
         let divider = || Span::from(self.glyphs.separator).fg(self.colors.rule);
-        Line::from(vec![
+        vec![
             Span::from(self.glyphs.sum_mark)
                 .fg(self.colors.no_failures)
                 .bold(),
@@ -340,38 +346,37 @@ impl Footer<'_> {
                 format!("{} {} failed", self.glyphs.failed, self.tally.failed),
                 self.failed_style(),
             ),
-        ])
+        ]
     }
 
-    fn tally_line(&self) -> Line<'static> {
-        Line::from(vec![
+    fn tally_cells(&self) -> Vec<Span<'static>> {
+        vec![
             format!("{} {} done", self.glyphs.done, self.tally.done).fg(self.colors.done),
             format!(
-                "{TEXT_GAP}{}{} running",
+                "{}{} running",
                 self.glyphs.icons.running_icon(),
                 self.tally.running
             )
             .fg(self.colors.running),
             format!(
-                "{TEXT_GAP}{}{} waiting",
+                "{}{} waiting",
                 self.glyphs.icons.waiting_icon(),
                 self.tally.waiting
             )
             .fg(self.colors.waiting),
             Span::styled(
-                format!(
-                    "{TEXT_GAP}{} {} failed",
-                    self.glyphs.failed, self.tally.failed
-                ),
+                format!("{} {} failed", self.glyphs.failed, self.tally.failed),
                 self.failed_style(),
             ),
-        ])
+        ]
     }
+
     fn compact_waiting_mark(&self) -> String {
         match self.glyphs.unit_markers {
             UnitMarkers::Bare { waiting } => waiting.to_string(),
             UnitMarkers::Bracketed => {
-                let icon = self.glyphs.icons.waiting_icon().trim();
+                let icon = self.glyphs.icons.waiting_icon();
+                let icon = icon.trim();
                 if icon.is_empty() {
                     "w".to_owned()
                 } else {
@@ -437,14 +442,6 @@ impl Footer<'_> {
     }
 
     fn fitted_line(&self, width: usize) -> Line<'static> {
-        let full = if self.glyphs.sum_mark.is_empty() {
-            self.tally_line()
-        } else {
-            self.summary_line()
-        };
-        if full.width() <= width {
-            return full;
-        }
         let compact = self.compact_line();
         if compact.width() <= width {
             return compact;
@@ -459,10 +456,28 @@ impl Footer<'_> {
 
 impl Widget for Footer<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let line = self.fitted_line(usize::from(area.width));
-        Paragraph::new(line)
-            .block(rule(self.colors.rule, "", Line::default()))
-            .render(area, buf);
+        let (cells, gap) = if self.glyphs.sum_mark.is_empty() {
+            (self.tally_cells(), TALLY_GAP_WIDTH)
+        } else {
+            (self.summary_cells(), COLUMN_GAP_WIDTH)
+        };
+        let block = rule(self.colors.rule, self.glyphs.frame, "", Line::default());
+        let inner = block.inner(area);
+        block.render(area, buf);
+        let width = usize::from(inner.width);
+        let content =
+            cells.iter().map(Span::width).sum::<usize>() + (cells.len() - 1) * usize::from(gap);
+        if content > width {
+            self.fitted_line(width).render(inner, buf);
+            return;
+        }
+        let widths: Vec<_> = cells
+            .iter()
+            .map(|cell| Length(text_width(&cell.content)))
+            .collect();
+        Table::new([Row::new(cells)], widths)
+            .column_spacing(gap)
+            .render(inner, buf);
     }
 }
 
@@ -481,6 +496,7 @@ pub enum ShownPrompt<'a> {
 pub(super) struct PasswordPopup<'a> {
     pub asking: &'a PasswordPrompt<'a>,
     pub colors: &'a PasswordColors,
+    pub rejection_color: Color,
     pub glyphs: &'a Glyphs,
 }
 
@@ -506,9 +522,11 @@ impl PasswordPopup<'_> {
             RequestHint::Hidden => Vec::new(),
         };
         let rejection = match self.asking.answer {
-            AnswerState::Rejected => vec![Line::from(
-                REJECTED_PASSPHRASE.fg(self.colors.rejected).bold(),
-            )],
+            AnswerState::Rejected => {
+                vec![Line::from(
+                    REJECTED_PASSPHRASE.fg(self.rejection_color).bold(),
+                )]
+            }
             AnswerState::Typing | AnswerState::Sent => Vec::new(),
         };
         let lines: Vec<Line> = once(message)
@@ -519,6 +537,7 @@ impl PasswordPopup<'_> {
             .collect();
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::bordered()
+                .border_set(*self.glyphs.frame)
                 .border_style(self.colors.frame)
                 .padding(Padding::horizontal(2))
                 .title(
@@ -528,7 +547,7 @@ impl PasswordPopup<'_> {
                 )
                 .title_bottom(
                     Line::from(
-                        format!(" Enter unlock{}Ctrl+U clear ", self.glyphs.separator)
+                        format!(" Enter unlock {} Ctrl+U clear ", self.glyphs.separator)
                             .fg(self.colors.hint),
                     )
                     .right_aligned(),
@@ -541,13 +560,17 @@ impl Widget for PasswordPopup<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         buf.set_style(area, Style::new().fg(self.colors.backdrop).bg(Color::Reset));
         let paragraph = self.paragraph();
-        let width = u16::try_from(paragraph.line_width().min(usize::from(u16::MAX)))
+        let wanted_width = u16::try_from(paragraph.line_width().min(usize::from(u16::MAX)))
             .expect("the width is capped at u16::MAX")
-            .max(Self::MIN_WIDTH)
-            .min(area.width);
-        let height = u16::try_from(paragraph.line_count(width).min(usize::from(u16::MAX)))
-            .expect("the height is capped at u16::MAX");
-        let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
+            .max(Self::MIN_WIDTH);
+        let popup_columns = area.centered_horizontally(Constraint::Length(wanted_width));
+        let height = u16::try_from(
+            paragraph
+                .line_count(popup_columns.width)
+                .min(usize::from(u16::MAX)),
+        )
+        .expect("the height is capped at u16::MAX");
+        let popup = popup_columns.centered_vertically(Constraint::Length(height));
         Clear.render(popup, buf);
         paragraph.render(popup, buf);
     }
@@ -556,7 +579,7 @@ impl Widget for PasswordPopup<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boot_model::boot_origin::OriginDetail;
+    use crate::boot_model::boot_origin::{BootedGeneration, GenerationVariant, SystemName};
 
     fn render_line(widget: impl Widget, width: u16, height: u16, row: u16) -> String {
         let area = Rect::new(0, 0, width, height);
@@ -573,8 +596,10 @@ mod tests {
     fn header_uses_full_width_when_total_time_is_hidden_and_truncates_with_ellipsis() {
         let origin = BootOrigin {
             host: "android-host".to_owned(),
-            system: OriginDetail::Known("Android 16".to_owned()),
-            generation: OriginDetail::Unknown,
+            system: SystemName::OsRelease {
+                pretty_name: "Android 16".to_owned(),
+            },
+            generation: BootedGeneration::Unknown,
             kernel: "Linux 6.6.144".to_owned(),
         };
         let glyphs = Glyphs::default();
@@ -654,11 +679,16 @@ mod tests {
 
         let origin = BootOrigin {
             host: "ryzen".to_owned(),
-            system: OriginDetail::Known("NixOS 26.11".to_owned()),
-            generation: OriginDetail::Known("2771".to_owned()),
+            system: SystemName::NixOs {
+                version: "26.11".to_owned(),
+            },
+            generation: BootedGeneration::Known {
+                number: 2771,
+                variant: GenerationVariant::Base,
+            },
             kernel: "Linux 7.2.9".to_owned(),
         };
-        let colors = Colors::tokyo_night().header;
+        let colors = Colors::default().header;
         let glyphs = Glyphs::fitting(|_| true);
         let full_width = u16::try_from(
             Header {
@@ -745,11 +775,16 @@ mod tests {
 
         let origin = BootOrigin {
             host: "ryzen".to_owned(),
-            system: OriginDetail::Known("NixOS 26.11".to_owned()),
-            generation: OriginDetail::Known("2771".to_owned()),
+            system: SystemName::NixOs {
+                version: "26.11".to_owned(),
+            },
+            generation: BootedGeneration::Known {
+                number: 2771,
+                variant: GenerationVariant::Base,
+            },
             kernel: "Linux 7.2.9".to_owned(),
         };
-        let colors = Colors::tokyo_night();
+        let colors = Colors::default();
         let glyphs = Glyphs::fitting(|_| true);
         let area = Rect::new(0, 0, 80, 24);
         let mut buf = Buffer::empty(area);
@@ -775,6 +810,7 @@ mod tests {
         PasswordPopup {
             asking: &asking,
             colors: &colors.password,
+            rejection_color: colors.failures.title,
             glyphs: &glyphs,
         }
         .render(area, &mut buf);

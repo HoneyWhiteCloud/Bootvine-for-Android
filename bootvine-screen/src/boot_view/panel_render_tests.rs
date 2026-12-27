@@ -1,6 +1,6 @@
 use std::{iter::once, time::Duration};
 
-use ratatui_core::layout::Size;
+use ratatui_core::{layout::Size, style::Color};
 
 use super::{
     PanelOptions, PasswordPrompt, ShownPrompt,
@@ -10,14 +10,15 @@ use super::{
 };
 use crate::{
     boot_model::{
-        ActiveState, Activity, BootState, FailureCause, JobResult, JournalExcerpt, JournalLine,
+        ActiveState, Activity, BootJobs, FailureCause, JobResult, JournalExcerpt, JournalLine,
         LineSeverity, Phase, RunEnding,
     },
     boot_test_fixtures::{
         HANDOFF_UNIT, MS, queue_unit, queued_boot, running, test_vocabulary, waiting,
     },
     screen_components::{password_request::RequestHint, prompt::AnswerState},
-    screen_settings::{color_scheme::Colors, font_glyphs::Glyphs},
+    screen_glyphs::Glyphs,
+    screen_settings::color_scheme::Colors,
 };
 
 const CRYPTSETUP_MESSAGE: &str =
@@ -25,7 +26,7 @@ const CRYPTSETUP_MESSAGE: &str =
 
 #[test]
 fn the_stage_says_when_the_manager_has_not_answered_yet() {
-    let mut state = BootState::new(Phase::Host, &test_vocabulary());
+    let mut state = BootJobs::new(Phase::Host, &test_vocabulary());
     let lines = render(&state, 500 * MS, 110, 24);
     assert!(
         lines[1].contains("Stage 2") && lines[1].contains("waiting for the system manager"),
@@ -48,7 +49,7 @@ fn a_nerd_font_on_a_truecolor_terminal_gets_the_rich_look() {
         12_400 * MS,
         Size::new(110, 24),
         &Glyphs::fitting(|_| true),
-        Colors::tokyo_night(),
+        Colors::default(),
     );
     let lines = screen_lines(&buffer);
     let screen = lines.join("\n");
@@ -56,10 +57,7 @@ fn a_nerd_font_on_a_truecolor_terminal_gets_the_rich_look() {
         lines[0].starts_with(" \u{f108} ryzen \u{e0b0} \u{f313} NixOS 26.11 \u{e0b0}"),
         "{screen}"
     );
-    assert_eq!(
-        buffer[(1, 0)].bg,
-        Colors::tokyo_night().header.host_background
-    );
+    assert_eq!(buffer[(1, 0)].bg, Colors::default().header.host_background);
     assert!(lines.iter().any(|line| line.contains("╰─ ")), "{screen}");
     assert!(
         lines.iter().any(|line| line.contains("\u{f04c} web")),
@@ -98,7 +96,7 @@ fn tree_on_top_timeline_below() {
     );
     assert!(lines[4].starts_with("   │  ├─ [|] docker"), "{screen}");
     assert!(lines[5].starts_with("   │  └─ [ ] web"), "{screen}");
-    assert!(lines[6].starts_with("   ├─ ◇ graphical.target"), "{screen}");
+    assert!(lines[6].starts_with("   ├─ ○ graphical.target"), "{screen}");
     assert!(lines[7].starts_with("   └─ [×] nvidia-powerd"), "{screen}");
     let timeline = lines
         .iter()
@@ -256,7 +254,7 @@ fn a_rejected_passphrase_is_called_out_under_the_hint() {
         .map(|column| &buffer[(column, rejection_row)])
         .find(|cell| cell.symbol() == "W")
         .unwrap_or_else(|| panic!("{screen}"));
-    assert_eq!(warning.fg, Colors::default().password.rejected, "{screen}");
+    assert_eq!(warning.fg, Color::LightRed, "{screen}");
 }
 
 #[test]
@@ -339,6 +337,27 @@ fn finished_stages_collapse_into_a_summary_rule() {
 }
 
 #[test]
+fn narrow_stage_summary_keeps_the_time_unit_and_failures() {
+    let mut state = queued_boot(
+        Phase::Initrd,
+        Duration::ZERO,
+        [
+            waiting("initrd.target", &["net.service"]),
+            waiting("net.service", &[]),
+        ],
+    );
+    state.finish_job(2, JobResult::Failed, 3000 * MS);
+    state.finish_job(1, JobResult::Done, 6000 * MS);
+    state.switch_root(12_200 * MS);
+    let lines = render(&state, 13_500 * MS, 48, 24);
+    assert!(
+        lines[1].contains("■ 12.2s │ 1 unit │ × 1 failed"),
+        "{}",
+        lines[1]
+    );
+}
+
+#[test]
 fn completion_without_a_display_manager_hands_back_the_console() {
     let mut state = queued_boot(
         Phase::Host,
@@ -377,6 +396,12 @@ fn completion_names_the_display_manager_that_started() {
         "{}",
         lines.join("\n")
     );
+    let narrow = render(&state, 9500 * MS, 48, 24);
+    assert!(
+        narrow[1].ends_with("Boot 9.5s │ display-manager.service"),
+        "{}",
+        narrow[1]
+    );
 }
 
 #[test]
@@ -397,7 +422,7 @@ fn shutdown_in_progress_names_its_stage() {
 
 #[test]
 fn shutdown_announces_the_handover_once_the_manager_exits() {
-    let mut state = BootState::new(Phase::Shutdown, &test_vocabulary());
+    let mut state = BootJobs::new(Phase::Shutdown, &test_vocabulary());
     state.origin = 20_000 * MS;
     state.run_ending = RunEnding::ManagerExited { at: 24_200 * MS };
     let lines = render(&state, 30_000 * MS, 110, 24);
@@ -455,7 +480,7 @@ fn the_timeline_keeps_only_the_slowest_finished_runs() {
     );
 }
 
-fn explained_nvidia_failure() -> BootState {
+fn explained_nvidia_failure() -> BootJobs {
     let mut state = boot_in_progress();
     state.explain_failure(
         "nvidia-powerd.service",
@@ -588,7 +613,7 @@ fn failure_telling_lines_use_theme_severity_colors() {
         },
     );
 
-    let colors = Colors::tokyo_night();
+    let colors = Colors::default();
     let buffer = draw_in_font(
         &state,
         4000 * MS,

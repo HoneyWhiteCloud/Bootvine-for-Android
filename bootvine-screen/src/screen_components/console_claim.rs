@@ -1,6 +1,12 @@
+use std::time::Duration;
+
 use tracing::info;
 
-use crate::boot_view::console_palette::ConsoleLook;
+use crate::{
+    boot_model::ConsolePrompt,
+    boot_view::console_palette::ConsoleLook,
+    screen_components::{component::Component, screen_application::Command},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refresh {
@@ -73,12 +79,61 @@ pub enum ForegroundMove {
     Stay,
 }
 
+#[derive(Debug)]
+pub enum ConsoleMessage {
+    ForegroundTaken(ForegroundOutcome),
+    OwnTerminalPlaced(OwnTerminalPlacement),
+    ResumeMarker(MarkerPresence),
+    Inspected {
+        kernel: KernelLevel,
+        look: ConsoleLook,
+    },
+    Overwritten,
+    PromptChanged(ConsolePrompt),
+    Drawn,
+}
+
 pub struct ConsoleClaim {
     pub own_console: OwnConsole,
-    pub foreground: Foreground,
-    pub lending: Lending,
-    pub look: ConsoleLook,
-    pub refresh: Refresh,
+    pub foreground_state: Foreground,
+    pub console_lending: Lending,
+    pub console_look: ConsoleLook,
+    pub pending_refresh: Refresh,
+}
+
+impl Component for ConsoleClaim {
+    type Message = ConsoleMessage;
+    type Action = Vec<Command>;
+
+    fn update(&mut self, message: ConsoleMessage, _now: Duration) -> Vec<Command> {
+        match message {
+            ConsoleMessage::ForegroundTaken(outcome) => {
+                self.foreground_taken(outcome);
+                Vec::new()
+            }
+            ConsoleMessage::OwnTerminalPlaced(placement) => {
+                self.own_terminal_placed(placement);
+                Vec::new()
+            }
+            ConsoleMessage::ResumeMarker(marker) => {
+                self.marker_seen(marker);
+                Vec::new()
+            }
+            ConsoleMessage::Inspected { kernel, look } => match self.inspected(kernel, look) {
+                KernelLevel::Raised => vec![Command::QuietKernel],
+                KernelLevel::Quiet | KernelLevel::Untouched => Vec::new(),
+            },
+            ConsoleMessage::Overwritten => {
+                self.request(Refresh::Repaint);
+                Vec::new()
+            }
+            ConsoleMessage::PromptChanged(prompt) => self.follow_console_prompt(prompt),
+            ConsoleMessage::Drawn => {
+                self.pending_refresh = Refresh::Steady;
+                Vec::new()
+            }
+        }
+    }
 }
 
 impl ConsoleClaim {
@@ -91,23 +146,37 @@ impl ConsoleClaim {
     ) -> Self {
         Self {
             own_console,
-            foreground,
-            lending: match marker {
+            foreground_state: foreground,
+            console_lending: match marker {
                 MarkerPresence::Present => Lending::Lent,
                 MarkerPresence::Absent => Lending::Kept,
             },
-            look,
-            refresh: Refresh::Steady,
+            console_look: look,
+            pending_refresh: Refresh::Steady,
+        }
+    }
+
+    fn follow_console_prompt(&mut self, prompt: ConsolePrompt) -> Vec<Command> {
+        match prompt {
+            ConsolePrompt::Showing if self.foreground_state != Foreground::StayingBehind => {
+                info!("another program is prompting on the console, stepping aside");
+                self.foreground_state = Foreground::StayingBehind;
+                vec![Command::StepAside]
+            }
+            ConsolePrompt::Absent if self.foreground_move(0) == ForegroundMove::TakeForeground => {
+                vec![Command::TakeForeground]
+            }
+            ConsolePrompt::Showing | ConsolePrompt::Absent => Vec::new(),
         }
     }
 
     pub fn request(&mut self, refresh: Refresh) {
-        self.refresh = self.refresh.max(refresh);
+        self.pending_refresh = self.pending_refresh.max(refresh);
     }
 
     #[must_use]
     pub fn own_terminal_switch(&self) -> OwnTerminalSwitch {
-        match (self.foreground, self.lending) {
+        match (self.foreground_state, self.console_lending) {
             (Foreground::Switching, Lending::Kept | Lending::Returned) => {
                 OwnTerminalSwitch::Pending
             }
@@ -118,7 +187,11 @@ impl ConsoleClaim {
 
     #[must_use]
     pub fn terminal_switched(&self, active: u16) -> TerminalSwitch {
-        match (self.own_console, self.foreground, self.lending) {
+        match (
+            self.own_console,
+            self.foreground_state,
+            self.console_lending,
+        ) {
             (
                 OwnConsole::Virtual(own) | OwnConsole::Hosted(own),
                 Foreground::Holding | Foreground::Switching,
@@ -129,7 +202,7 @@ impl ConsoleClaim {
     }
 
     pub fn own_terminal_placed(&mut self, placement: OwnTerminalPlacement) {
-        self.foreground = match (self.foreground, placement) {
+        self.foreground_state = match (self.foreground_state, placement) {
             (Foreground::StayingBehind, _) => Foreground::StayingBehind,
             (Foreground::Switching, OwnTerminalPlacement::InFront) => {
                 info!("the kernel switched to the own console");
@@ -144,8 +217,8 @@ impl ConsoleClaim {
         };
     }
 
-    pub fn marker_seen(&mut self, marker: MarkerPresence) {
-        self.lending = match (marker, self.lending) {
+    fn marker_seen(&mut self, marker: MarkerPresence) {
+        self.console_lending = match (marker, self.console_lending) {
             (MarkerPresence::Present, _) => Lending::Lent,
             (MarkerPresence::Absent, Lending::Lent) => {
                 self.request(Refresh::Repaint);
@@ -155,13 +228,12 @@ impl ConsoleClaim {
         };
     }
 
-    #[must_use]
-    pub fn inspected(&mut self, kernel: KernelLevel, look: ConsoleLook) -> KernelLevel {
-        if self.lending == Lending::Lent {
+    fn inspected(&mut self, kernel: KernelLevel, look: ConsoleLook) -> KernelLevel {
+        if self.console_lending == Lending::Lent {
             return KernelLevel::Untouched;
         }
-        if look != self.look {
-            self.look = look;
+        if look != self.console_look {
+            self.console_look = look;
             self.request(Refresh::Repaint);
         }
         if kernel == KernelLevel::Raised {
@@ -172,7 +244,7 @@ impl ConsoleClaim {
 
     #[must_use]
     pub fn foreground_move(&self, prompts_elsewhere: usize) -> ForegroundMove {
-        match (self.foreground, self.own_console) {
+        match (self.foreground_state, self.own_console) {
             (Foreground::StayingBehind, OwnConsole::Virtual(_)) if prompts_elsewhere == 0 => {
                 ForegroundMove::TakeForeground
             }
@@ -180,10 +252,10 @@ impl ConsoleClaim {
         }
     }
 
-    pub fn foreground_taken(&mut self, outcome: ForegroundOutcome) {
+    fn foreground_taken(&mut self, outcome: ForegroundOutcome) {
         if outcome == ForegroundOutcome::Taken {
             info!("password prompt answered, taking the console back");
-            self.foreground = Foreground::Switching;
+            self.foreground_state = Foreground::Switching;
             self.request(Refresh::Clear);
         }
     }
@@ -210,7 +282,7 @@ mod tests {
         console.marker_seen(MarkerPresence::Present);
         assert_eq!(console.terminal_switched(1), TerminalSwitch::Ignored);
         console.marker_seen(MarkerPresence::Absent);
-        console.foreground = Foreground::StayingBehind;
+        console.foreground_state = Foreground::StayingBehind;
         assert_eq!(console.terminal_switched(1), TerminalSwitch::Ignored);
     }
 
@@ -218,11 +290,11 @@ mod tests {
     fn the_console_is_repainted_only_after_it_was_lent_for_resume() {
         let mut console = holding_console();
         console.marker_seen(MarkerPresence::Present);
-        assert_eq!(console.lending, Lending::Lent);
-        assert_eq!(console.refresh, Refresh::Steady);
+        assert_eq!(console.console_lending, Lending::Lent);
+        assert_eq!(console.pending_refresh, Refresh::Steady);
         console.marker_seen(MarkerPresence::Absent);
-        assert_eq!(console.lending, Lending::Returned);
-        assert_eq!(console.refresh, Refresh::Repaint);
+        assert_eq!(console.console_lending, Lending::Returned);
+        assert_eq!(console.pending_refresh, Refresh::Repaint);
     }
 
     #[test]
@@ -234,24 +306,24 @@ mod tests {
             KernelLevel::Untouched
         );
         console.marker_seen(MarkerPresence::Absent);
-        console.refresh = Refresh::Steady;
+        console.pending_refresh = Refresh::Steady;
         assert_eq!(
             console.inspected(KernelLevel::Raised, ConsoleLook::default()),
             KernelLevel::Raised
         );
-        assert_eq!(console.refresh, Refresh::Repaint);
+        assert_eq!(console.pending_refresh, Refresh::Repaint);
     }
 
     #[test]
     fn coming_forward_after_another_agents_prompt_clears_the_screen() {
         let mut console = holding_console();
-        console.foreground = Foreground::StayingBehind;
+        console.foreground_state = Foreground::StayingBehind;
         assert_eq!(console.foreground_move(1), ForegroundMove::Stay);
         assert_eq!(console.foreground_move(0), ForegroundMove::TakeForeground);
         console.foreground_taken(ForegroundOutcome::Taken);
-        assert_ne!(console.foreground, Foreground::StayingBehind);
+        assert_ne!(console.foreground_state, Foreground::StayingBehind);
         assert_eq!(console.own_terminal_switch(), OwnTerminalSwitch::Pending);
-        assert_eq!(console.refresh, Refresh::Clear);
+        assert_eq!(console.pending_refresh, Refresh::Clear);
     }
 
     #[test]
@@ -266,16 +338,16 @@ mod tests {
         assert_eq!(console.own_terminal_switch(), OwnTerminalSwitch::Pending);
         console.own_terminal_placed(OwnTerminalPlacement::InFront);
         assert_eq!(console.own_terminal_switch(), OwnTerminalSwitch::Settled);
-        assert_ne!(console.foreground, Foreground::StayingBehind);
+        assert_ne!(console.foreground_state, Foreground::StayingBehind);
     }
 
     #[test]
     fn a_console_left_behind_stays_behind_whatever_the_placement() {
         let mut console = holding_console();
-        console.foreground = Foreground::StayingBehind;
+        console.foreground_state = Foreground::StayingBehind;
         console.own_terminal_placed(OwnTerminalPlacement::Behind);
         assert_eq!(console.own_terminal_switch(), OwnTerminalSwitch::Settled);
         console.own_terminal_placed(OwnTerminalPlacement::InFront);
-        assert_eq!(console.foreground, Foreground::StayingBehind);
+        assert_eq!(console.foreground_state, Foreground::StayingBehind);
     }
 }

@@ -1,11 +1,9 @@
 use std::time::Duration;
 
-use bootvine_screen::boot_model::{
-    UnitKind,
-    boot_origin::{BootOrigin, OriginDetail},
-};
+use bootvine_screen::boot_model::{UnitKind, boot_origin::BootOrigin};
 
 use super::AndroidBootSynthesizer;
+use crate::boot_events::system_label;
 use crate::boot_report::{
     CaptureMode, NodeEntry, Snapshot, StageId, TimeConfidence, duration_to_ms, select_slow_tasks,
 };
@@ -191,10 +189,7 @@ impl AndroidBootSynthesizer {
             boot_id,
             capture_mode,
             host: origin.host.clone(),
-            system: match &origin.system {
-                OriginDetail::Known(sys) => sys.clone(),
-                OriginDetail::Unknown => "Android".to_owned(),
-            },
+            system: system_label(&origin.system),
             kernel: origin.kernel.clone(),
             total_ms,
             stage1_ms,

@@ -9,17 +9,17 @@ use ratatui_core::{
     widgets::Widget,
 };
 use ratatui_widgets::table::{Row, Table};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     fit_width, rule,
-    screen_spacing::{COLUMN_GAP_WIDTH, TEXT_ROW_HEIGHT},
+    screen_spacing::{COLUMN_GAP_WIDTH, TEXT_ROW_HEIGHT, text_width},
 };
 use crate::{
     boot_model::{
         FailedUnit, FailureCause, FailureExplanation, JournalExcerpt, JournalLine, LineSeverity,
     },
-    screen_settings::{color_scheme::FailureColors, font_glyphs::Glyphs},
+    screen_glyphs::Glyphs,
+    screen_settings::color_scheme::FailureColors,
 };
 
 const UNREADABLE_JOURNAL: &str = "the journal of this unit could not be read";
@@ -74,10 +74,6 @@ impl ColumnWidths {
     }
 }
 
-fn text_width(text: &str) -> u16 {
-    u16::try_from(text.width().min(usize::from(u16::MAX))).unwrap_or(u16::MAX)
-}
-
 fn most_severe_line(lines: &[JournalLine]) -> Option<&JournalLine> {
     [LineSeverity::Error, LineSeverity::Warning]
         .into_iter()
@@ -125,7 +121,7 @@ impl<'a> FailurePanel<'a> {
     }
 
     fn marker_width(&self) -> u16 {
-        u16::try_from(self.glyphs.failed.width().unwrap_or(1).max(1)).unwrap_or(1)
+        text_width(self.glyphs.failed).max(1)
     }
 
     fn failures_within(&self, area: Rect) -> ShownFailures<'a> {
@@ -256,9 +252,8 @@ impl<'a> FailurePanel<'a> {
     }
 
     fn table_row(&self, failed: &FailedUnit, widths: ColumnWidths) -> Row<'static> {
-        let fitted =
-            |text: &str, width: u16| fit_width(text, usize::from(width), self.glyphs.ellipsis);
-        let marker_cell = Line::from(self.glyphs.failed.to_string().fg(self.colors.unit));
+        let fitted = |text: &str, width: u16| fit_width(text, width, self.glyphs.ellipsis);
+        let marker_cell = Line::from(self.glyphs.failed.fg(self.colors.unit));
         if widths.label == 0 {
             return Row::new([marker_cell]);
         }
@@ -337,6 +332,7 @@ impl Widget for FailurePanel<'_> {
         }
         let block = rule(
             self.colors.rule,
+            self.glyphs.frame,
             self.glyphs.rule_corner,
             Line::from(" Failures ".fg(self.colors.title).bold()),
         );

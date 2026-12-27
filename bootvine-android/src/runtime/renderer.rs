@@ -1,4 +1,4 @@
-use std::{mem::swap, thread, time::Duration};
+use std::{mem::swap, rc::Rc, thread, time::Duration};
 
 use bootvine_android::{
     android_config::{
@@ -9,11 +9,12 @@ use bootvine_android::{
 };
 use bootvine_screen::{
     boot_model::{
-        BootState,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs,
+        boot_origin::{BootOrigin, SystemName},
     },
-    boot_view::{BootView, ShownPrompt, project_boot},
-    screen_settings::{color_scheme::Colors, font_glyphs::Glyphs},
+    boot_view::{BootView, ScreenLook, ShownPrompt, project_boot},
+    screen_glyphs::Glyphs,
+    screen_settings::color_scheme::Colors,
 };
 use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
 
@@ -32,30 +33,32 @@ fn fit_origin_for_columns(origin: &BootOrigin, cols: u16) -> BootOrigin {
     };
     let budget = usize::from(cols.checked_sub(14).unwrap_or(36));
     let mut host = origin.host.clone();
-    let mut system = match &origin.system {
-        OriginDetail::Known(sys) => Some(sys.clone()),
-        OriginDetail::Unknown => None,
-    };
+    let mut system = origin.system.clone();
     let mut kernel = origin.kernel.clone();
 
-    let total_len = |h: &str, sys: Option<&str>, k: &str| -> usize {
-        h.chars().count() + sys.map_or(0, |v| v.chars().count()) + k.chars().count() + 12
+    let total_len = |h: &str, sys: &SystemName, k: &str| -> usize {
+        let system_width = match sys {
+            SystemName::OsRelease { pretty_name } => pretty_name.chars().count(),
+            SystemName::NixOs { version } => "NixOS ".len() + version.chars().count(),
+            SystemName::Unknown => 0,
+        };
+        h.chars().count() + system_width + k.chars().count() + 12
     };
 
-    if total_len(&host, system.as_deref(), &kernel) > budget {
+    if total_len(&host, &system, &kernel) > budget {
         host = shorten_parens(&host);
-        if let Some(sys_str) = system.as_deref() {
-            system = Some(shorten_parens(sys_str));
+        if let SystemName::OsRelease { pretty_name } = &mut system {
+            *pretty_name = shorten_parens(pretty_name);
         }
     }
-    if total_len(&host, system.as_deref(), &kernel) > budget
+    if total_len(&host, &system, &kernel) > budget
         && let Some(short_k) = kernel.split('-').next()
     {
         kernel = short_k.trim().to_owned();
     }
     BootOrigin {
         host,
-        system: system.map_or(OriginDetail::Unknown, OriginDetail::Known),
+        system,
         generation: origin.generation.clone(),
         kernel,
     }
@@ -69,26 +72,28 @@ pub(super) fn resolve_runtime_colors(cfg: &FullAndroidConfig, allow_settings_cmd
 }
 
 fn render_frame_into_buffer(
-    state: &BootState,
+    state: &BootJobs,
     fitted_origin: &BootOrigin,
     cfg: &FullAndroidConfig,
     colors: Colors,
-    glyphs: &Glyphs,
-    now: Duration,
+    glyphs: &Rc<Glyphs>,
+    drawn_at: Duration,
     buffer: &mut Buffer,
 ) {
     buffer.reset();
     let area = buffer.area;
-    let projection = project_boot(state, &cfg.screen.timing, now);
+    let projection = project_boot(state, &cfg.screen.timing, drawn_at);
     let compact_cols = cfg.display.column_layout.use_compact_for_width(area.width);
     let view = BootView {
-        state,
-        projection: &projection,
-        colors,
-        timing: &cfg.screen.timing,
-        glyphs,
-        now,
-        origin: fitted_origin,
+        boot_jobs: state,
+        boot_projection: &projection,
+        screen_look: ScreenLook {
+            screen_colors: colors,
+            glyph_table: Rc::clone(glyphs),
+        },
+        screen_timing: &cfg.screen.timing,
+        drawn_at,
+        boot_origin: fitted_origin,
         password_prompt: ShownPrompt::Hidden,
         panels: cfg.panels.to_panel_options(compact_cols),
     };
@@ -96,17 +101,25 @@ fn render_frame_into_buffer(
 }
 
 pub(super) fn render_frame_buffer(
-    state: &BootState,
+    state: &BootJobs,
     origin: &BootOrigin,
     cfg: &FullAndroidConfig,
     colors: Colors,
-    glyphs: &Glyphs,
+    glyphs: &Rc<Glyphs>,
     now: Duration,
     (cols, rows): (u16, u16),
 ) -> Buffer {
     let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
     let fitted_origin = fit_origin_for_columns(origin, cols);
-    render_frame_into_buffer(state, &fitted_origin, cfg, colors, glyphs, now, &mut buffer);
+    render_frame_into_buffer(
+        state,
+        &fitted_origin,
+        cfg,
+        colors,
+        glyphs,
+        state.screen_clock(now),
+        &mut buffer,
+    );
     buffer
 }
 
@@ -114,7 +127,7 @@ pub(super) struct CachedRenderState {
     cols: u16,
     rows: u16,
     nerd_icons: bool,
-    glyphs: Glyphs,
+    glyphs: Rc<Glyphs>,
     fitted_origin: BootOrigin,
     current_buffer: Buffer,
     previous_buffer: Buffer,
@@ -189,13 +202,16 @@ impl CachedRenderState {
 
     pub(super) fn render_diff_for(
         &mut self,
-        state: &BootState,
+        state: &BootJobs,
         cfg: &FullAndroidConfig,
         colors: Colors,
         now: Duration,
         state_generation: u64,
     ) -> bool {
-        let time_bucket = now.as_millis() / 100;
+        // A synthetic completion (e.g. ro.boottime + 320 ms) can lead the frame clock.
+        // Use the same clock for cache expiry, tree projection and elapsed-time labels.
+        let drawn_at = state.screen_clock(now);
+        let time_bucket = drawn_at.as_millis() / 100;
         if self.has_previous
             && self.last_rendered_gen == Some(state_generation)
             && self.last_rendered_bucket == Some(time_bucket)
@@ -211,7 +227,7 @@ impl CachedRenderState {
             cfg,
             colors,
             &self.glyphs,
-            now,
+            drawn_at,
             &mut self.current_buffer,
         );
         let prev_ref = self.has_previous.then_some(&self.previous_buffer);
@@ -254,8 +270,8 @@ impl CachedRenderState {
     }
 }
 
-pub(super) fn glyphs_for(style: DisplayStyle, nerd_icons: bool) -> Glyphs {
-    style.glyphs(nerd_icons)
+pub(super) fn glyphs_for(style: DisplayStyle, nerd_icons: bool) -> Rc<Glyphs> {
+    Rc::new(style.glyphs(nerd_icons))
 }
 
 pub(super) fn should_send_frame_packet(

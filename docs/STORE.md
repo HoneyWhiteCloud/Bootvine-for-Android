@@ -11,7 +11,7 @@ Unlike traditional Android boot log overlays that dump raw scrolling `logcat` or
 
 ## Key Features
 
-- **Structured Two-Stage Boot Visualization & Dual Display Styles (`bootvine-screen v0.2.0`)**:
+- **Structured Two-Stage Boot Visualization & Dual Display Styles (`bootvine-screen v0.5.0`)**:
   - Displays a top device/OS/kernel header, **Stage 1 (`Native Init`)** and **Stage 2 (`Android Framework BootPhases`)** milestones, a live directed dependency tree, startup failure diagnostics, and a slowest-task timeline.
   - **Dual Upstream Display Styles (`[display] style`)**: Switch freely between **`kmscon` Rich Style** (Powerline ribbons, rounded tree connectors, crisp line bars) and classic **`console` VT Style** (plain text rules, `[√]` bracket status marks, `■` block bead bars).
   - **Portrait Phone & Foldable Adaptation**: Automatically selects a compact 2-column tree layout (`Service Tree + Elapsed Timer`, default `68` columns) on candybar phones so service names are never crushed, while unlocking full multi-column tables on unfolded foldables and tablets (`>= 92` columns).

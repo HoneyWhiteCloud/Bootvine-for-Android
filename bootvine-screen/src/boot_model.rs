@@ -3,6 +3,8 @@ pub mod boot_origin;
 mod job_ingestion;
 mod journal_classification;
 mod reached_milestones;
+#[cfg(test)]
+mod timestamp_order_tests;
 mod unit_facts;
 mod waiting_tree;
 
@@ -15,7 +17,7 @@ pub use self::{
         ActiveState, Activity, JobKind, JobResult, RunDeadline, TimeLimit, TransitionTime,
         UnitDescription, UnitFacts, UnitKind, UnitTimeouts,
     },
-    waiting_tree::{RowStatus, TreeNode, TreeRow, flatten_forest},
+    waiting_tree::{BootTreeNode, StageProgress, UnitStatus, UnitSummary},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,7 +264,7 @@ impl Root {
 }
 
 #[derive(Clone, Debug)]
-pub struct BootState {
+pub struct BootJobs {
     pub phase: Phase,
     pub origin: Duration,
     pub root: Root,
@@ -277,6 +279,7 @@ pub struct BootState {
     shell_units: Vec<String>,
     units: HashMap<String, UnitRecord>,
     jobs: HashMap<u32, String>,
+    latest_report: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

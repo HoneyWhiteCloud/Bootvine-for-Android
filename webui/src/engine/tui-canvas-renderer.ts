@@ -77,7 +77,6 @@ export interface MiniFrameInput {
   oriented: OrientedSize;
   marginHighlightActive: boolean;
   fontStack: string;
-  nerdFontLoaded: boolean;
 }
 
 export interface MainFrameResult {
@@ -108,42 +107,54 @@ export function drawPowerlineHeader(
   const midY = rowCenterY(layout, 0);
   const clockText = `${scene.nowSec.toFixed(1)}s`;
   const rightBound = originX + cols * cellW;
-  const arrowW = scene.powerline ? Math.max(6, Math.round(cellH * 0.44)) : Math.round(cellW * 1.1);
+  const arrowW = cellW;
 
   ctx.font = `700 ${Math.round(textSize * 0.94)}px ${fontStack}`;
   ctx.textBaseline = "middle";
 
-  const maxSegArea = Math.max(
-    cellW * 16,
-    rightBound - originX - (ANNOTATION_COLUMN_WIDTH + 1) * cellW
-  );
+  const maxSegArea = (cols - (scene.stage1.running ? 0 : ANNOTATION_COLUMN_WIDTH)) * cellW;
+  // The native renderer shortens the origin on phones before fitting its powerline.
+  let { hostLabel, sysLabel, kernelLabel } = scene;
+  if (cols < 84) {
+    const tooLong = () => Array.from(hostLabel + sysLabel + kernelLabel).length + 12 > cols - 14;
+    if (tooLong()) {
+      hostLabel = hostLabel.split("(", 1)[0].trimEnd();
+      sysLabel = sysLabel.split("(", 1)[0].trimEnd();
+    }
+    if (tooLong()) kernelLabel = kernelLabel.split("-", 1)[0].trimEnd();
+  }
+  const icons = scene.nerd && scene.nerdFontLoaded;
+  const systemIcon = sysLabel.startsWith("NixOS") ? "\uf313 " : "\uf17c ";
   const segments = [
-    { text: scene.hostLabel, bg: pal.primary, fg: pal.segText },
-    { text: scene.sysLabel, bg: pal.secondary, fg: pal.segText },
-    { text: scene.kernelLabel, bg: pal.teal, fg: pal.segText },
+    { text: hostLabel, icon: icons ? "\uf108 " : "", bg: pal.primary },
+    { text: sysLabel, icon: icons ? systemIcon : "", bg: pal.secondary },
+    { text: kernelLabel, icon: icons ? "\uf31a " : "", bg: pal.teal },
   ];
 
   let curX = originX;
   if (scene.powerline) {
-    segments.forEach((seg, idx) => {
+    for (const [idx, seg] of segments.entries()) {
       const remaining = maxSegArea - (curX - originX);
-      if (remaining < cellW * 4) return;
-      const maxChars = Math.max(3, Math.floor((remaining - arrowW * 2) / cellW) - 1);
-      const label = " " + truncateChars(seg.text, maxChars) + " ";
-      const segW = Math.min(remaining, Math.max(cellW * 3, Math.ceil(ctx.measureText(label).width)));
+      if (remaining < cellW * 2) break;
+      ctx.font = `${idx === 0 ? 700 : 500} ${Math.round(textSize * 0.94)}px ${fontStack}`;
+      const room = Math.floor((remaining - arrowW) / cellW);
+      const raw = ` ${seg.icon}${seg.text} `;
+      const hasNext = idx + 1 < segments.length;
+      const showNext = hasNext && Array.from(raw).length + 4 <= room;
+      const label = hasNext && !showNext
+        ? Array.from(raw).slice(0, room - 1).join("").trimEnd() + scene.ellipsis
+        : truncateChars(raw, room);
+      const segW = Array.from(label).length * cellW;
 
       ctx.fillStyle = seg.bg;
       ctx.fillRect(curX, yTop, segW, cellH);
 
-      ctx.fillStyle = seg.fg;
-      ctx.fillText(label, curX, midY);
+      ctx.fillStyle = pal.segText;
+      ctx.fillText(label, curX, midY, segW);
 
       const tipX = curX + segW + arrowW;
-      const nextRemaining = maxSegArea - (curX + segW + arrowW - originX);
-      const nextBg =
-        idx + 1 < segments.length && nextRemaining >= cellW * 4 ? segments[idx + 1].bg : null;
-      if (nextBg) {
-        ctx.fillStyle = nextBg;
+      if (showNext) {
+        ctx.fillStyle = segments[idx + 1].bg;
         ctx.fillRect(curX + segW, yTop, arrowW + 1, cellH);
       }
       ctx.fillStyle = seg.bg;
@@ -154,27 +165,33 @@ export function drawPowerlineHeader(
       ctx.closePath();
       ctx.fill();
 
-      curX += segW + arrowW;
-    });
+      if (!showNext) break;
+      curX = tipX;
+    }
   } else {
-    const divider = " │ ";
-    const rawPlain = `${scene.hostLabel}${divider}${scene.sysLabel}${divider}${scene.kernelLabel}`;
+    const divider = scene.sep;
+    const rawPlain = segments.map((seg) => seg.text).join(divider);
     const maxCols = Math.max(12, Math.floor(maxSegArea / cellW));
     const parts = truncateChars(rawPlain, maxCols).split(divider);
+    const plainText = (text: string) => {
+      const room = maxSegArea - (curX - originX);
+      if (room <= 0) return;
+      ctx.fillText(text, curX, midY, room);
+      curX += ctx.measureText(text).width;
+    };
     parts.forEach((part, idx) => {
       if (idx > 0) {
         ctx.font = `500 ${Math.round(textSize * 0.94)}px ${fontStack}`;
         ctx.fillStyle = pal.muted;
-        ctx.fillText(divider, curX, midY);
-        curX += ctx.measureText(divider).width;
+        plainText(divider);
       }
       ctx.font = `${idx === 0 ? 700 : 500} ${Math.round(textSize * 0.94)}px ${fontStack}`;
       ctx.fillStyle = pal.fg;
-      ctx.fillText(part, curX, midY);
-      curX += ctx.measureText(part).width;
+      plainText(part);
     });
   }
 
+  if (scene.stage1.running) return;
   ctx.fillStyle = pal.fg;
   ctx.font = `700 ${Math.round(textSize * 0.94)}px ${fontStack}`;
   const clockW = ctx.measureText(clockText).width;
@@ -195,21 +212,27 @@ export function drawStagesSummary(
   ctx.font = `500 ${Math.round(textSize * 0.92)}px ${fontStack}`;
   ctx.textBaseline = "middle";
 
-  const statusSpan = scene.stage1.running
-    ? { text: `${scene.runningMark} running ${scene.stage1.tookText}`, color: pal.warn }
-    : { text: `${scene.stageDoneMark} done in ${scene.stage1.tookText}`, color: pal.ok };
-
   const spans = [
     { text: "├─ ", color: pal.muted },
     { text: scene.stage1.label.padEnd(ANNOTATION_COLUMN_WIDTH, " "), color: pal.soft },
-    statusSpan,
+    { text: `${scene.stageDoneMark} done in ${scene.stage1.tookText}`, color: pal.ok },
     { text: `${scene.sep}${scene.stage1.unitsText}`, color: pal.muted },
   ];
+  if (scene.stage1.failedCount > 0) {
+    spans.push({
+      text: `${scene.sep}${scene.failed} ${scene.stage1.failedCount} failed`,
+      color: pal.err,
+    });
+  }
+  const usedCols = spans.reduce((sum, span) => sum + Array.from(span.text).length, 0);
+  if (usedCols > cols) {
+    spans[2].text = `${scene.stageDoneMark} ${scene.stage1.tookText}`;
+  }
   let x = originX;
   for (const sp of spans) {
     if (x >= maxX) break;
     ctx.fillStyle = sp.color;
-    ctx.fillText(sp.text, x, cy);
+    ctx.fillText(sp.text, x, cy, maxX - x);
     x += ctx.measureText(sp.text).width;
   }
 }
@@ -217,7 +240,8 @@ export function drawStagesSummary(
 export function formatTreeMarker(
   scene: TuiScene,
   role: TreeRowRole,
-  pal: TuiPalette
+  pal: TuiPalette,
+  kind = ""
 ): { text: string; color: string } {
   const wrap = (ch: string) => (scene.bracketed ? `[${ch}] ` : `${ch} `);
   switch (role) {
@@ -227,18 +251,19 @@ export function formatTreeMarker(
       return { text: `${scene.stageCur} `, color: pal.secondary };
     case "upcoming_stage":
       return { text: `${scene.stageUp} `, color: pal.accent };
-    case "running_unit":
-      return { text: wrap(scene.spinner), color: pal.warn };
-    case "waiting_unit":
-      return { text: wrap(scene.waiting), color: pal.primary };
-    default:
-      return { text: wrap(scene.done), color: pal.ok };
+    case "failed_unit":
+      return { text: wrap(scene.failed), color: pal.err };
   }
+  if (kind === "target") return { text: "", color: pal.accent };
+  if (role === "running_unit") return { text: wrap(scene.spinner), color: pal.warn };
+  if (role === "waiting_unit") return { text: wrap(scene.waiting), color: pal.primary };
+  return { text: wrap(scene.done), color: pal.ok };
 }
 
 export function getTreeLabelStyle(
   role: TreeRowRole,
-  pal: TuiPalette
+  pal: TuiPalette,
+  kind = ""
 ): { color: string; bold: boolean } {
   switch (role) {
     case "reached_stage":
@@ -247,13 +272,13 @@ export function getTreeLabelStyle(
       return { color: pal.secondary, bold: true };
     case "upcoming_stage":
       return { color: pal.accent, bold: false };
-    case "running_unit":
-      return { color: pal.fg, bold: false };
-    case "waiting_unit":
-      return { color: pal.soft, bold: false };
-    default:
-      return { color: pal.muted, bold: false };
+    case "failed_unit":
+      return { color: pal.err, bold: true };
   }
+  if (kind === "target") return { color: pal.accent, bold: false };
+  if (role === "running_unit") return { color: pal.fg, bold: false };
+  if (role === "waiting_unit") return { color: pal.soft, bold: false };
+  return { color: pal.muted, bold: false };
 }
 
 export function drawFallbackNerdKindIcon(
@@ -438,8 +463,7 @@ export function renderUnitTree(
   scene: TuiScene,
   startRow: number,
   treeHeight: number,
-  fontStack: string,
-  nerdFontLoaded: boolean
+  fontStack: string
 ): void {
   if (treeHeight < TEXT_ROW_HEIGHT) return;
   const { originX, cols, cellW, textSize, compactCols } = layout;
@@ -491,12 +515,12 @@ export function renderUnitTree(
     ctx.fillText(row.prefix, x, ry);
     x += ctx.measureText(row.prefix).width;
 
-    const marker = formatTreeMarker(scene, row.role, pal);
+    const marker = formatTreeMarker(scene, row.role, pal, row.kind);
     ctx.fillStyle = marker.color;
     ctx.fillText(marker.text, x, ry);
     x += ctx.measureText(marker.text).width;
 
-    const labelStyle = getTreeLabelStyle(row.role, pal);
+    const labelStyle = getTreeLabelStyle(row.role, pal, row.kind);
     ctx.font = `${labelStyle.bold ? 700 : 500} ${Math.round(textSize * 0.92)}px ${fontStack}`;
     const usedCols = Math.ceil((x - originX) / cellW);
     const room = Math.max(4, labelCols - usedCols);
@@ -518,7 +542,7 @@ export function renderUnitTree(
         cellW,
         textSize,
         pal.muted,
-        nerdFontLoaded
+        scene.nerdFontLoaded
       );
       ctx.fillStyle = pal.muted;
       ctx.fillText(truncateChars(row.desc, descCols), originX + descCol * cellW, ry);
@@ -629,6 +653,29 @@ export function renderFailurePanel(
   });
 }
 
+function drawStageSwitch(
+  ctx: CanvasRenderingContext2D,
+  layout: SurfaceGridLayout,
+  pal: TuiPalette,
+  scene: TuiScene,
+  axisSpan: number,
+  firstRow: number,
+  entryCount: number
+): void {
+  if (scene.stage1.running) return;
+  const { originX, originY, cellW, cellH, cols } = layout;
+  const offset = TIMELINE_LABEL_WIDTH + COLUMN_GAP_WIDTH;
+  const x = originX + (offset + Math.min(1, scene.stage1EndSec / axisSpan) * (cols - offset)) * cellW;
+  ctx.save();
+  ctx.strokeStyle = hexToRgba(pal.muted, 0.72);
+  ctx.lineWidth = Math.max(1, cellW * 0.14);
+  ctx.beginPath();
+  ctx.moveTo(x, originY + (firstRow + 0.15) * cellH);
+  ctx.lineTo(x, originY + (firstRow + entryCount - 0.15) * cellH);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function renderTimeline(
   ctx: CanvasRenderingContext2D,
   layout: SurfaceGridLayout,
@@ -686,12 +733,18 @@ export function renderTimeline(
       ],
     })),
     ...finishedShown.map((r) => ({
-      mark: `${scene.done} `,
-      markColor: pal.ok,
+      mark: `${r.failed ? scene.failed : scene.done} `,
+      markColor: r.failed ? pal.err : pal.ok,
       label: r.label,
       labelColor: pal.soft,
       segments: [
-        { fromSec: r.fromSec, toSec: r.toSec, color: pal.ok, isWaiting: false, isRunning: false },
+        {
+          fromSec: r.fromSec,
+          toSec: r.toSec,
+          color: r.failed ? pal.err : pal.ok,
+          isWaiting: false,
+          isRunning: false,
+        },
       ],
     })),
     ...scene.runningRuns.map((r) => ({
@@ -718,17 +771,7 @@ export function renderTimeline(
 
   if (entries.length === 0) return;
 
-  const switchX = barStartX + Math.min(1, scene.stage1EndSec / axis.spanSec) * barWidthPx;
-  const entriesTopY = layout.originY + (startRow + RULED_ROW_HEIGHT) * cellH;
-  const entriesBotY = entriesTopY + entries.length * cellH;
-  ctx.save();
-  ctx.strokeStyle = hexToRgba(pal.muted, 0.72);
-  ctx.lineWidth = Math.max(1, cellW * 0.14);
-  ctx.beginPath();
-  ctx.moveTo(switchX, entriesTopY + cellH * 0.15);
-  ctx.lineTo(switchX, entriesBotY - cellH * 0.15);
-  ctx.stroke();
-  ctx.restore();
+  drawStageSwitch(ctx, layout, pal, scene, axis.spanSec, startRow + RULED_ROW_HEIGHT, entries.length);
 
   const lineActiveH = Math.max(3, Math.round(cellH * 0.22));
   const lineWaitH = Math.max(1.5, Math.round(cellH * 0.09));
@@ -799,52 +842,67 @@ export function renderFooter(
   ctx.stroke();
 
   const cy = rowCenterY(layout, startRow + 1);
-  const counts = scene.footerCounts || {
-    done: 38,
-    running: 2,
-    waiting: 4,
-    failed: scene.failures.length,
+  const counts = scene.footerCounts;
+  const failed = {
+    text: `${scene.failed} ${counts.failed} failed`,
+    color: counts.failed > 0 ? pal.err : pal.muted,
+    bold: counts.failed > 0,
   };
-  const failedCount = counts.failed;
-  const parts = scene.sumMark
+  const done = { text: `${scene.done} ${counts.done} done`, color: pal.ok, bold: false };
+  const waitingMark = scene.bracketed ? "" : `${scene.waiting} `;
+  const waiting = { text: `${waitingMark}${counts.waiting} waiting`, color: pal.primary, bold: false };
+  const divider = { text: scene.sumMark ? scene.sep : "  ", color: pal.rule, bold: false };
+  const full = scene.sumMark
     ? [
         { text: scene.sumMark, color: pal.muted, bold: true },
         { text: `${scene.runningMark} ${counts.running} running`, color: pal.warn, bold: false },
-        { text: scene.sep, color: pal.rule, bold: false },
-        { text: `${scene.done} ${counts.done} done`, color: pal.ok, bold: false },
-        { text: scene.sep, color: pal.rule, bold: false },
-        { text: `${scene.waiting} ${counts.waiting} waiting`, color: pal.primary, bold: false },
-        { text: scene.sep, color: pal.rule, bold: false },
-        {
-          text: `${scene.failed} ${failedCount} failed`,
-          color: failedCount > 0 ? pal.err : pal.muted,
-          bold: failedCount > 0,
-        },
+        divider, done, divider, waiting, divider, failed,
       ]
     : [
-        { text: `${scene.done} ${counts.done} done`, color: pal.ok, bold: false },
-        { text: "   ", color: pal.rule, bold: false },
+        done, divider,
         { text: `${counts.running} running`, color: pal.warn, bold: false },
-        { text: "   ", color: pal.rule, bold: false },
-        { text: `${counts.waiting} waiting`, color: pal.primary, bold: false },
-        { text: "   ", color: pal.rule, bold: false },
-        {
-          text: `${scene.failed} ${failedCount} failed`,
-          color: failedCount > 0 ? pal.err : pal.muted,
-          bold: failedCount > 0,
-        },
+        divider, waiting, divider, failed,
       ];
 
+  // Keep the failure count in view even when the full summary exceeds the grid.
+  const fits = (parts: typeof full) => parts.reduce((sum, part) => sum + part.text.length, 0) <= cols;
+  let parts = full;
+  if (!fits(parts)) {
+    const wait = scene.bracketed ? "w" : scene.waiting;
+    const compactFailed = { ...failed, text: ` ${failed.text}` };
+    parts = scene.sumMark
+      ? [
+          { text: `${scene.runningMark} ${counts.running} run`, color: pal.warn, bold: false },
+          { ...done, text: ` ${done.text}` },
+          { ...waiting, text: ` ${wait} ${counts.waiting} wait` },
+          compactFailed,
+        ]
+      : [
+          done,
+          { text: ` ${counts.running} run`, color: pal.warn, bold: false },
+          { ...waiting, text: ` ${counts.waiting} wait` },
+          compactFailed,
+        ];
+    if (!fits(parts)) {
+      parts = [
+        { ...done, text: `${scene.done}${counts.done}` },
+        { text: ` ${scene.runningMark}${counts.running}`, color: pal.warn, bold: false },
+        { ...waiting, text: ` ${wait}${counts.waiting}` },
+        compactFailed,
+      ];
+      if (!fits(parts)) compactFailed.text = ` ${scene.failed}${counts.failed}`;
+    }
+  }
   ctx.textBaseline = "middle";
   let fx = originX;
   for (const part of parts) {
     if (!part.text) continue;
     ctx.font = `${part.bold ? 700 : 500} ${Math.round(textSize * 0.88)}px ${fontStack}`;
-    const w = ctx.measureText(part.text).width;
-    if (fx + w > lineEnd) break;
+    const w = Math.min(part.text.length * cellW, lineEnd - fx);
+    if (w <= 0) break;
     ctx.fillStyle = part.color;
-    ctx.fillText(part.text, fx, cy);
-    fx += w;
+    ctx.fillText(part.text, fx, cy, w);
+    fx += Math.min(w, ctx.measureText(part.text).width);
   }
 }
 
@@ -939,15 +997,15 @@ export function renderCompactTimeline(
     const slowest = [...scene.finishedCandidates].sort((a, b) => b.durMs - a.durMs)[0];
     if (slowest) {
       entry = {
-        mark: `${scene.done} `,
-        markColor: pal.ok,
+        mark: `${slowest.failed ? scene.failed : scene.done} `,
+        markColor: slowest.failed ? pal.err : pal.ok,
         label: slowest.label,
         labelColor: pal.soft,
         segments: [
           {
             fromSec: slowest.fromSec,
             toSec: slowest.toSec,
-            color: pal.ok,
+            color: slowest.failed ? pal.err : pal.ok,
             isWaiting: false,
             isRunning: false,
           },
@@ -990,17 +1048,7 @@ export function renderCompactTimeline(
   const rightBoundX = originX + cols * cellW;
   const axis = computeTimeAxis(scene.nowSec, barCols);
 
-  const switchX = barStartX + Math.min(1, scene.stage1EndSec / axis.spanSec) * barWidthPx;
-  const entryTopY = layout.originY + (startRow + TEXT_ROW_HEIGHT) * cellH;
-  const entryBotY = entryTopY + cellH;
-  ctx.save();
-  ctx.strokeStyle = hexToRgba(pal.muted, 0.72);
-  ctx.lineWidth = Math.max(1, cellW * 0.14);
-  ctx.beginPath();
-  ctx.moveTo(switchX, entryTopY + cellH * 0.15);
-  ctx.lineTo(switchX, entryBotY - cellH * 0.15);
-  ctx.stroke();
-  ctx.restore();
+  drawStageSwitch(ctx, layout, pal, scene, axis.spanSec, startRow + TEXT_ROW_HEIGHT, 1);
 
   const lineActiveH = Math.max(3, Math.round(cellH * 0.22));
   const lineWaitH = Math.max(1.5, Math.round(cellH * 0.09));
@@ -1145,8 +1193,8 @@ export function renderMainSimulatorFrame(
     Boolean(bootReport && Array.isArray(bootReport.nodes) && bootReport.nodes.length > 0);
   const scene =
     canSnapshot && bootReport
-      ? buildSnapshotScene(cfg, bootReport, scrubMs, meta, hardwareTier)
-      : buildSimulatedScene(cfg, meta, hardwareTier);
+      ? buildSnapshotScene(cfg, bootReport, scrubMs, meta, hardwareTier, nerdFontLoaded)
+      : buildSimulatedScene(cfg, meta, hardwareTier, nerdFontLoaded);
 
   ctx.save();
   ctx.strokeStyle = marginHighlightActive ? pal.primary : hexToRgba(pal.rule, 0.35);
@@ -1164,7 +1212,7 @@ export function renderMainSimulatorFrame(
 
   const headerRows = TEXT_ROW_HEIGHT;
   const footerRows = layout.rows >= 6 ? RULED_ROW_HEIGHT : 0;
-  const bodyStartRow = headerRows + TEXT_ROW_HEIGHT;
+  const bodyStartRow = headerRows + (scene.stage1.running ? 0 : TEXT_ROW_HEIGHT);
   const footerStartRow = layout.rows - footerRows;
   const free = Math.max(0, footerStartRow - bodyStartRow);
 
@@ -1195,8 +1243,8 @@ export function renderMainSimulatorFrame(
   const timelineStartRow = bodyStartRow + free - heights.timeline;
 
   drawPowerlineHeader(ctx, layout, pal, scene, fontStack);
-  drawStagesSummary(ctx, layout, pal, scene, headerRows, fontStack);
-  renderUnitTree(ctx, layout, pal, scene, treeStartRow, actualTreeH, fontStack, nerdFontLoaded);
+  if (!scene.stage1.running) drawStagesSummary(ctx, layout, pal, scene, headerRows, fontStack);
+  renderUnitTree(ctx, layout, pal, scene, treeStartRow, actualTreeH, fontStack);
 
   if (heights.failures > 0) {
     renderFailurePanel(ctx, layout, pal, scene, failureStartRow, heights.failures, fontStack);
@@ -1240,7 +1288,7 @@ export function renderMiniSimulatorFrame(
   dockEl: HTMLElement | null,
   input: MiniFrameInput
 ): void {
-  const { cfg, pal, scene, oriented, marginHighlightActive, fontStack, nerdFontLoaded } = input;
+  const { cfg, pal, scene, oriented, marginHighlightActive, fontStack } = input;
   bezelEl.style.width = "";
   bezelEl.style.height = "";
 
@@ -1333,7 +1381,7 @@ export function renderMiniSimulatorFrame(
   };
 
   const avail = Math.max(0, miniRows - TEXT_ROW_HEIGHT);
-  const stage1Rows = avail >= 12 ? TEXT_ROW_HEIGHT : 0;
+  const stage1Rows = !scene.stage1.running && avail >= 12 ? TEXT_ROW_HEIGHT : 0;
   const bodyAvail = Math.max(0, avail - stage1Rows);
 
   const timelineFits =
@@ -1395,8 +1443,7 @@ export function renderMiniSimulatorFrame(
       curatedMiniScene,
       treeStartRow,
       actualTreeH,
-      fontStack,
-      nerdFontLoaded
+      fontStack
     );
   }
 

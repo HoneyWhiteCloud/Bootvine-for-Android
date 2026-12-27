@@ -22,7 +22,7 @@ use bootvine_android::{
     monotonic_clock::monotonic_now,
     synthesizer::SynthesizerOptions,
 };
-use bootvine_screen::boot_model::{BootChange, BootState, boot_origin::BootOrigin};
+use bootvine_screen::boot_model::{BootChange, BootJobs, boot_origin::BootOrigin};
 
 pub(super) use self::{
     live_boot::run_live_boot,
@@ -62,11 +62,11 @@ const INSTANCE_LOCK_PATH: &str = "/dev/.bootvine.flock";
 const INSTANCE_PID_PATH: &str = "/dev/bootvine.pid";
 
 pub(super) fn apply_state_change(
-    state: &mut BootState,
+    state: &mut BootJobs,
     state_generation: &mut u64,
     change: BootChange,
 ) {
-    state.apply(change);
+    state.update(change);
     *state_generation = state_generation.checked_add(1).unwrap_or(1);
 }
 

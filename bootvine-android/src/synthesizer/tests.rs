@@ -1,7 +1,6 @@
 use bootvine_screen::boot_model::{
-    BootProgress, BootState, Phase, Root, TreeRow,
-    boot_origin::{BootOrigin, OriginDetail},
-    flatten_forest,
+    BootJobs, BootProgress, BootTreeNode, Phase, Root, UnitSummary,
+    boot_origin::{BootOrigin, BootedGeneration, SystemName},
 };
 
 use super::*;
@@ -16,24 +15,24 @@ use crate::{
 
 fn apply_parsed_lines(
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
     lines: &[&str],
     parser: fn(&str) -> Option<AndroidEvent>,
 ) {
     for line in lines {
         let event = parser(line).expect("valid fixture line");
         for change in synth.ingest(event) {
-            state.apply(change);
+            state.update(change);
         }
     }
 }
 
-fn feed_oneplus_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootState) {
+fn feed_oneplus_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootJobs) {
     for change in synth.ingest(AndroidEvent::ModuleDiscovered {
         id: "droidspaces".to_owned(),
         name: "Droidspaces".to_owned(),
     }) {
-        state.apply(change);
+        state.update(change);
     }
     apply_parsed_lines(
         synth,
@@ -66,10 +65,10 @@ fn feed_oneplus_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootSt
 #[test]
 fn synthesizes_two_stage_oneplus_13_boot_with_nested_pms_and_timeline() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     feed_oneplus_stage_one(&mut synth, &mut state);
 
@@ -101,12 +100,18 @@ fn synthesizes_two_stage_oneplus_13_boot_with_nested_pms_and_timeline() {
         parse_phoenix_line,
     );
 
-    let live_rows = flatten_forest(state.waiting_forest(Duration::from_secs(10)));
-    let scan_row = live_rows
+    let forest = state.waiting_forest(Duration::from_secs(10));
+    let pms = forest
         .iter()
-        .find(|row| row.label == "APK & APEX Package Scan")
-        .expect("package scan is nested in the live tree");
-    assert!(scan_row.depth >= 2);
+        .flat_map(BootTreeNode::child_nodes)
+        .find(|node| node.summary().display_label == "PackageManagerService")
+        .expect("PackageManagerService is nested under its stage");
+    assert!(
+        pms.child_nodes()
+            .iter()
+            .any(|node| node.summary().display_label == "APK & APEX Package Scan"),
+        "the scan must be nested under the running package manager"
+    );
 
     apply_parsed_lines(
         &mut synth,
@@ -177,8 +182,10 @@ fn builds_boot_report_with_provenance_and_excludes_shared_modules() {
 
     let origin = BootOrigin {
         host: "OnePlus 13 (CPH2653)".to_owned(),
-        system: OriginDetail::Known("ColorOS 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "ColorOS 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6.144-android15".to_owned(),
     };
     let report = synth.build_report(
@@ -213,16 +220,16 @@ fn builds_boot_report_with_provenance_and_excludes_shared_modules() {
 #[test]
 fn synthesizes_non_oplus_device_via_bootprof_and_aosp_boot_progress() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     for change in synth.ingest(AndroidEvent::ModuleDiscovered {
         id: "zygisksu".to_owned(),
         name: "Zygisk Next".to_owned(),
     }) {
-        state.apply(change);
+        state.update(change);
     }
 
     for line in [
@@ -233,7 +240,7 @@ fn synthesizes_non_oplus_device_via_bootprof_and_aosp_boot_progress() {
     ] {
         let ev = parse_bootprof_line(line).expect("bootprof event");
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
@@ -247,7 +254,7 @@ fn synthesizes_non_oplus_device_via_bootprof_and_aosp_boot_progress() {
     ] {
         let ev = parse_monotonic_logcat_line(line).expect("aosp event");
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
@@ -264,17 +271,17 @@ fn synthesizes_non_oplus_device_via_bootprof_and_aosp_boot_progress() {
 #[test]
 fn non_zero_service_exit_populates_failure_panel() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     let broken = parse_kmsg_or_dmesg_line(
         "<11>[    5.120000] init: Service 'broken_hal' (pid 2200) exited with status 127 oneshot service took 0.120000 seconds in background",
     )
     .expect("broken hal exit");
     for change in synth.ingest(broken) {
-        state.apply(change);
+        state.update(change);
     }
     assert!(state.failed.iter().any(|f| f.unit == "broken_hal.service"));
     assert_eq!(state.failed.len(), 1);
@@ -283,10 +290,10 @@ fn non_zero_service_exit_populates_failure_panel() {
 #[test]
 fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_started() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     // Seed artd and keystore2 with Synthetic ro.boottime.* and init started events.
@@ -306,7 +313,7 @@ fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_s
         },
     ] {
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
@@ -320,10 +327,10 @@ fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_s
         oneshot: true,
         took: Some(Duration::from_millis(2_400)),
     }) {
-        state.apply(change);
+        state.update(change);
     }
 
-    // Non-zero crash of already-finished keystore2 must appear in BOTH BootState and BootReport.
+    // Non-zero crash of already-finished keystore2 must appear in BOTH BootJobs and BootReport.
     for change in synth.ingest(AndroidEvent::NativeServiceExited {
         at: Duration::from_millis(3_800),
         name: "keystore2".to_owned(),
@@ -333,7 +340,7 @@ fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_s
         oneshot: false,
         took: Some(Duration::from_millis(750)),
     }) {
-        state.apply(change);
+        state.update(change);
     }
 
     assert!(
@@ -341,12 +348,14 @@ fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_s
             .failed
             .iter()
             .any(|failed| failed.unit == "keystore2.service"),
-        "crashed notable daemon after init started must be recorded in BootState.failed"
+        "crashed notable daemon after init started must be recorded in BootJobs.failed"
     );
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -381,10 +390,10 @@ fn native_exit_upgrades_synthetic_nodes_and_surfaces_crashes_after_boottime_or_s
 #[test]
 fn nested_same_tid_timing_and_ssm_steps_preserve_exact_durations() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     let lines = [
@@ -401,17 +410,19 @@ fn nested_same_tid_timing_and_ssm_steps_preserve_exact_durations() {
     for line in lines {
         let ev = parse_monotonic_logcat_line(line).expect("valid logcat line");
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
     for change in synth.finish_boot(Duration::from_secs(15)) {
-        state.apply(change);
+        state.update(change);
     }
 
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -451,30 +462,33 @@ fn nested_same_tid_timing_and_ssm_steps_preserve_exact_durations() {
 #[test]
 fn stage_two_handoff_tracks_surfaceflinger_without_polluting_tally_or_report() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     assert_eq!(state.started_display_manager(), None);
 
     for change in synth.advance_basic_stage_two(Duration::from_secs(8)) {
-        state.apply(change);
+        state.update(change);
     }
 
     assert_eq!(
         state.started_display_manager(),
         Some("surfaceflinger.service")
     );
-    let rows = flatten_forest(state.waiting_forest(Duration::from_secs(8)));
+    let rows = state.waiting_forest(Duration::from_secs(8));
     assert!(
-        !rows.iter().any(|row| row.label == "surfaceflinger"),
+        !BootTreeNode::depth_first(&rows)
+            .any(|node| node.summary().display_label == "surfaceflinger"),
         "untouched surfaceflinger handoff marker must not appear in waiting_tree"
     );
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -495,15 +509,15 @@ fn stage_two_handoff_tracks_surfaceflinger_without_polluting_tally_or_report() {
 #[test]
 fn set_root_precedes_root_job_in_stage_one_and_stage_two() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     assert_eq!(state.root, Root::Queued(NATIVE_CORE_TARGET.to_owned()));
 
     for change in synth.advance_basic_stage_two(Duration::from_secs(8)) {
-        state.apply(change);
+        state.update(change);
     }
     assert_eq!(state.root, Root::Queued(PHASE_1000_TARGET.to_owned()));
 }
@@ -544,8 +558,10 @@ fn build_report_includes_open_nodes_on_timeout_and_sorts_milestones_and_failures
 
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -629,8 +645,10 @@ fn stage_one_guards_and_fallback_modules_preserve_sources_and_switch_root_bounds
 
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -669,10 +687,10 @@ fn stage_one_guards_and_fallback_modules_preserve_sources_and_switch_root_bounds
 #[test]
 fn mid_boot_system_server_restart_records_failure_and_synthesizes_retry_services() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     let lines = [
@@ -694,12 +712,14 @@ fn mid_boot_system_server_restart_records_failure_and_synthesizes_retry_services
             .failed
             .iter()
             .any(|failed| failed.unit == "system_server-restart-1.service"),
-        "system_server restart recorded as failure in BootState"
+        "system_server restart recorded as failure in BootJobs"
     );
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -721,10 +741,10 @@ fn mid_boot_system_server_restart_records_failure_and_synthesizes_retry_services
 #[test]
 fn pms_scan_attaches_to_active_stage_two_target_when_pms_start_already_finished() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     let lines = [
@@ -738,17 +758,25 @@ fn pms_scan_attaches_to_active_stage_two_target_when_pms_start_already_finished(
 
     // Even after StartPackageManagerService ages out of keep_finished_units_for,
     // pms-scan.service must remain nested under the active Stage 2 target (depth >= 1).
-    let live_rows = flatten_forest(state.waiting_forest(Duration::from_secs(12)));
-    let scan_row = live_rows
+    let forest = state.waiting_forest(Duration::from_secs(12));
+    let new_parent = forest
         .iter()
-        .find(|row| row.label == "APK & APEX Package Scan")
-        .expect("pms-scan remains visible in waiting tree");
-    assert!(scan_row.depth >= 1);
+        .find(|node| node.summary().display_label == PHASE_500_TARGET)
+        .expect("the current stage is visible");
+    assert!(
+        new_parent
+            .child_nodes()
+            .iter()
+            .any(|node| node.summary().display_label == "APK & APEX Package Scan"),
+        "pms-scan remains nested under the active stage"
+    );
 
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -798,8 +826,10 @@ fn vendor_ams_ready_and_enable_screen_advance_boot_phase_for_subsequent_units() 
 
     let origin = BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     };
     let report = synth.build_report(
@@ -826,8 +856,10 @@ fn vendor_ams_ready_and_enable_screen_advance_boot_phase_for_subsequent_units() 
 fn test_origin() -> BootOrigin {
     BootOrigin {
         host: "TestDevice".to_owned(),
-        system: OriginDetail::Known("Android 16".to_owned()),
-        generation: OriginDetail::Unknown,
+        system: SystemName::OsRelease {
+            pretty_name: "Android 16".to_owned(),
+        },
+        generation: BootedGeneration::Unknown,
         kernel: "Linux 6.6".to_owned(),
     }
 }
@@ -975,10 +1007,10 @@ fn bootanim_stage_two_status_zero_exit_does_not_upgrade_stage_one_synthetic_node
 #[test]
 fn replayed_early_system_server_markers_do_not_trigger_false_restart() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     let lines = [
@@ -1014,10 +1046,10 @@ fn replayed_early_system_server_markers_do_not_trigger_false_restart() {
 #[test]
 fn native_signal_crash_duplicate_system_failures_and_stage_one_report_accounting() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     // Native service killed by SIGSEGV in Stage 1 (H5).
@@ -1026,7 +1058,7 @@ fn native_signal_crash_duplicate_system_failures_and_stage_one_report_accounting
     )
     .expect("signal crash parsed");
     for change in synth.ingest(sig_event) {
-        state.apply(change);
+        state.update(change);
     }
 
     // Report while still in Stage 1 assigns 100% of total_ms to stage1_ms (M10).
@@ -1069,7 +1101,7 @@ fn native_signal_crash_duplicate_system_failures_and_stage_one_report_accounting
         },
     ] {
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
@@ -1244,28 +1276,29 @@ fn build_report_clamped_stage_one_falls_back_to_stage_one_milestones_when_no_nod
     );
 }
 
-fn find_tree_row<'a>(rows: &'a [TreeRow], label: &str) -> &'a TreeRow {
-    rows.iter()
-        .find(|row| row.label == label)
+fn find_unit<'a>(forest: &'a [BootTreeNode], label: &str) -> &'a UnitSummary {
+    BootTreeNode::depth_first(forest)
+        .map(BootTreeNode::summary)
+        .find(|unit| unit.display_label == label)
         .unwrap_or_else(|| panic!("expected row {label:?} in tree"))
 }
 
 fn assert_row_annotation(
-    rows: &[TreeRow],
+    rows: &[BootTreeNode],
     label: &str,
     expected_kind: UnitKind,
     expected_desc: &str,
 ) {
-    let row = find_tree_row(rows, label);
-    assert_eq!(row.kind, expected_kind, "kind mismatch for {label}");
+    let row = find_unit(rows, label);
+    assert_eq!(row.unit_kind, expected_kind, "kind mismatch for {label}");
     assert_eq!(
-        row.description,
+        row.unit_description,
         UnitDescription::Text(expected_desc.to_owned()),
         "description mismatch for {label}"
     );
 }
 
-fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootState) {
+fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut BootJobs) {
     let ms = Duration::from_millis;
     for ev in [
         AndroidEvent::ModuleDiscovered {
@@ -1299,7 +1332,7 @@ fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut Boot
         },
     ] {
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
     for (at_ms, milestone) in [
@@ -1314,7 +1347,7 @@ fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut Boot
             milestone,
             source: ProbeSource::EventLog,
         }) {
-            state.apply(change);
+            state.update(change);
         }
     }
 }
@@ -1322,26 +1355,26 @@ fn seed_annotated_stage_one(synth: &mut AndroidBootSynthesizer, state: &mut Boot
 #[test]
 fn stage_one_synthesized_units_carry_semantic_kinds_and_descriptions() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     seed_annotated_stage_one(&mut synth, &mut state);
 
-    let rows = flatten_forest(state.waiting_forest(Duration::ZERO));
-    assert!(rows.iter().all(|row| !matches!(
-        row.kind,
+    let rows = state.waiting_forest(Duration::ZERO);
+    assert!(BootTreeNode::depth_first(&rows).all(|node| !matches!(
+        node.summary().unit_kind,
         UnitKind::Device | UnitKind::Swap | UnitKind::Automount
     )));
     assert_eq!(
-        rows.iter()
-            .filter(|row| row.kind == UnitKind::Mount)
+        BootTreeNode::depth_first(&rows)
+            .filter(|node| node.summary().unit_kind == UnitKind::Mount)
             .count(),
         1
     );
     assert_eq!(
-        find_tree_row(&rows, "Mount Partitions (fstab)").kind,
+        find_unit(&rows, "Mount Partitions (fstab)").unit_kind,
         UnitKind::Mount
     );
 
@@ -1416,10 +1449,10 @@ fn stage_one_synthesized_units_carry_semantic_kinds_and_descriptions() {
 #[test]
 fn stage_two_and_basic_units_carry_semantic_kinds_and_descriptions() {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     for ev in [
         AndroidEvent::VendorProbe {
@@ -1450,11 +1483,11 @@ fn stage_two_and_basic_units_carry_semantic_kinds_and_descriptions() {
         },
     ] {
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
-    let rows = flatten_forest(state.waiting_forest(Duration::from_secs(9)));
+    let rows = state.waiting_forest(Duration::from_secs(9));
     for (label, expected_kind, expected_desc) in [
         (
             "PackageManagerService",
@@ -1477,28 +1510,28 @@ fn stage_two_and_basic_units_carry_semantic_kinds_and_descriptions() {
             "binder transaction failed",
         ),
     ] {
-        let row = find_tree_row(&rows, label);
-        assert_eq!(row.kind, expected_kind, "kind mismatch for {label}");
+        let row = find_unit(&rows, label);
+        assert_eq!(row.unit_kind, expected_kind, "kind mismatch for {label}");
         assert_eq!(
-            row.description,
+            row.unit_description,
             UnitDescription::Text(expected_desc.to_owned()),
             "description mismatch for {label}"
         );
     }
 
-    let mut basic_state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut basic_state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut basic_synth = AndroidBootSynthesizer::new();
     for change in basic_synth.opening_changes() {
-        basic_state.apply(change);
+        basic_state.update(change);
     }
     for change in basic_synth.advance_basic_stage_two(Duration::from_secs(8)) {
-        basic_state.apply(change);
+        basic_state.update(change);
     }
-    let basic_rows = flatten_forest(basic_state.waiting_forest(Duration::from_secs(8)));
-    let basic_row = find_tree_row(&basic_rows, "Android Framework & Launcher");
-    assert_eq!(basic_row.kind, UnitKind::Service);
+    let basic_rows = basic_state.waiting_forest(Duration::from_secs(8));
+    let basic_row = find_unit(&basic_rows, "Android Framework & Launcher");
+    assert_eq!(basic_row.unit_kind, UnitKind::Service);
     assert_eq!(
-        basic_row.description,
+        basic_row.unit_description,
         UnitDescription::Text("Android framework & launcher phase".to_owned())
     );
 }
@@ -1510,10 +1543,10 @@ fn failure_explanations_strip_severity_prefixes_and_keep_clean_sentences() {
     };
 
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::new();
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
     for ev in [
         AndroidEvent::SystemFailure {
@@ -1536,7 +1569,7 @@ fn failure_explanations_strip_severity_prefixes_and_keep_clean_sentences() {
         },
     ] {
         for change in synth.ingest(ev) {
-            state.apply(change);
+            state.update(change);
         }
     }
 

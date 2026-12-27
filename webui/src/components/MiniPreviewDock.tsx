@@ -139,6 +139,7 @@ export function MiniPreviewDock() {
         };
 
         const bootRep = bootReportSignal.peek();
+        const nerdFontLoaded = simNerdFontLoadedSignal.peek();
         const canSnap =
           simSceneModeSignal.peek() === "snapshot" &&
           Boolean(bootRep && Array.isArray(bootRep.nodes) && bootRep.nodes.length > 0);
@@ -149,9 +150,10 @@ export function MiniPreviewDock() {
                 bootRep,
                 simScrubMsSignal.peek(),
                 curMeta,
-                curReport?.hardware_tier
+                curReport?.hardware_tier,
+                nerdFontLoaded
               )
-            : buildSimulatedScene(curCfg, curMeta, curReport?.hardware_tier);
+            : buildSimulatedScene(curCfg, curMeta, curReport?.hardware_tier, nerdFontLoaded);
 
         renderMiniSimulatorFrame(canvas, bezel, dock, {
           cfg: curCfg,
@@ -160,7 +162,6 @@ export function MiniPreviewDock() {
           oriented: curOriented,
           marginHighlightActive: simMarginHighlightUntilSignal.peek() > Date.now(),
           fontStack: simActiveFontStackSignal.peek(),
-          nerdFontLoaded: simNerdFontLoadedSignal.peek(),
         });
       });
     };

@@ -9,13 +9,13 @@ use std::{
 use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
 use super::{
-    BootProjection, BootView, PanelOptions, ShownPrompt, project_boot,
+    BootProjection, BootView, PanelOptions, ScreenLook, ShownPrompt, project_boot,
     screen_render_fixtures::ryzen_origin,
 };
 use crate::{
-    boot_model::{BootState, JobResult, Phase, flatten_forest},
+    boot_model::{BootJobs, JobResult, Phase},
     boot_test_fixtures::{MS, QueuedUnit, queued_boot, running, waiting},
-    screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
+    screen_settings::config_file::Timing,
 };
 
 const SERVICE_COUNT: u32 = 200;
@@ -39,7 +39,7 @@ fn crowded_service(index: u32, names: &[String]) -> QueuedUnit {
     }
 }
 
-fn crowded_boot() -> BootState {
+fn crowded_boot() -> BootJobs {
     let names: Vec<String> = (0..SERVICE_COUNT).map(service_name).collect();
     let services: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut state = queued_boot(
@@ -76,7 +76,7 @@ fn report_timed_draws(label: &str, mut work: impl FnMut(Duration)) {
 
 fn draw_boot_frame(
     terminal: &mut Terminal<TestBackend>,
-    state: &BootState,
+    state: &BootJobs,
     projection: &BootProjection,
     now: Duration,
 ) {
@@ -84,13 +84,12 @@ fn draw_boot_frame(
         .draw(|frame| {
             frame.render_widget(
                 BootView {
-                    state,
-                    projection,
-                    colors: Colors::default(),
-                    timing: &Timing::default(),
-                    glyphs: &Glyphs::default(),
-                    now,
-                    origin: &ryzen_origin(),
+                    boot_jobs: state,
+                    boot_projection: projection,
+                    screen_look: ScreenLook::default(),
+                    screen_timing: &Timing::default(),
+                    drawn_at: state.screen_clock(now),
+                    boot_origin: &ryzen_origin(),
                     password_prompt: ShownPrompt::Hidden,
                     panels: PanelOptions::default(),
                 },
@@ -127,7 +126,7 @@ fn frame_cost_with_a_cached_projection() {
 fn frame_cost_of_the_model_projection() {
     let state = crowded_boot();
     report_timed_draws("model projection", |now| {
-        black_box(flatten_forest(state.waiting_forest(now)));
+        black_box(state.waiting_forest(now));
         black_box(state.milestones());
     });
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    ActiveState, Activity, BootProgress, BootState, DisplayHandoff, FailedUnit, FailureCause,
+    ActiveState, Activity, BootJobs, BootProgress, DisplayHandoff, FailedUnit, FailureCause,
     FailureExplanation, FailureKind, FinishedRun, FinishedStage, JobKind, JobResult, JobTracking,
     JournalLines, ManagerVocabulary, Outcome, PendingJob, PendingRun, Phase, Progress, Root,
     RunDeadline, RunEnding, RunOutcome, ShellJob, ShellReadiness, Tally, TransitionTime, UnitFacts,
@@ -52,7 +52,7 @@ impl UnitRecord {
     }
 }
 
-impl BootState {
+impl BootJobs {
     #[must_use]
     pub fn new(phase: Phase, vocabulary: &ManagerVocabulary) -> Self {
         let handoff = match phase {
@@ -74,6 +74,7 @@ impl BootState {
             shutdown_successor: vocabulary.shutdown_successor.clone(),
             units: HashMap::new(),
             jobs: HashMap::new(),
+            latest_report: Duration::ZERO,
         }
     }
 
@@ -117,6 +118,9 @@ impl BootState {
                 });
             }
         }
+        self.latest_report = activity
+            .reported_times()
+            .fold(self.latest_report, Duration::max);
         if let Some((unit, label)) = failed {
             self.record_failure(&unit, label, FailureKind::Broke);
         }
@@ -127,6 +131,9 @@ impl BootState {
             return;
         };
         record.activity = record.activity.merge(activity);
+        self.latest_report = activity
+            .reported_times()
+            .fold(self.latest_report, Duration::max);
         if activity.state == ActiveState::Failed {
             let label = display_label(&record.facts);
             self.record_failure(unit, label, FailureKind::Broke);
@@ -222,11 +229,13 @@ impl BootState {
             kind,
         });
         record.last_job_kind = Some(kind);
+        self.latest_report = self.latest_report.max(at);
         self.jobs.insert(id, unit.to_owned());
         JobTracking::Tracked
     }
 
     pub fn finish_job(&mut self, id: u32, result: JobResult, at: Duration) {
+        self.latest_report = self.latest_report.max(at);
         let Some(unit) = self.jobs.remove(&id) else {
             return;
         };
@@ -286,6 +295,8 @@ impl BootState {
             .finished_stages
             .last()
             .map_or(self.origin, |stage| stage.reached_at);
+        let at = at.max(started_at).max(self.origin);
+        self.latest_report = self.latest_report.max(at);
         self.finished_stages.push(FinishedStage {
             label: self.phase.label(),
             finished_units: finished_here,
@@ -386,12 +397,12 @@ mod tests {
     use super::*;
     use crate::{
         boot_model::{
-            BootChange, JournalExcerpt, JournalLine, LineSeverity, RowStatus, TimeLimit,
-            UnitTimeouts,
+            BootChange, BootTreeNode, JournalExcerpt, JournalLine, LineSeverity, TimeLimit,
+            UnitStatus, UnitTimeouts,
         },
         boot_test_fixtures::{
             HANDOFF_UNIT, MS, activating, facts, nested_boot_sample as sample, queue_unit,
-            queued_boot, running, test_vocabulary, waiting, waiting_rows,
+            queued_boot, running, test_vocabulary, waiting,
         },
     };
 
@@ -401,7 +412,7 @@ mod tests {
         kind: FailureKind,
     }
 
-    fn failure_kinds(state: &BootState) -> Vec<KindOfFailure<'_>> {
+    fn failure_kinds(state: &BootJobs) -> Vec<KindOfFailure<'_>> {
         state
             .failed
             .iter()
@@ -434,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_collected_job_on_a_multi_device_mount_source_is_not_a_failure() {
-        let mut state = BootState::new(Phase::Initrd, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Initrd, &test_vocabulary());
         queue_unit(
             &mut state,
             1,
@@ -473,9 +484,11 @@ mod tests {
             }
         );
         assert!(
-            waiting_rows(&state)
-                .iter()
-                .any(|row| row.label == "nm" && row.status == RowStatus::Failed(FailureKind::Broke))
+            BootTreeNode::depth_first(&state.waiting_forest(Duration::MAX)).any(
+                |node| matches!(node, BootTreeNode::Unit {
+                    unit, unit_status: UnitStatus::Failed(FailureKind::Broke), ..
+                } if unit.display_label == "nm")
+            )
         );
         state.finish_job(4, JobResult::Timeout, 2000 * MS);
         assert_eq!(
@@ -600,14 +613,14 @@ mod tests {
     fn boot_finished_hands_the_console_over() {
         let mut state = sample();
         queue_unit(&mut state, 20, waiting(HANDOFF_UNIT, &[]), 500 * MS);
-        state.apply(BootChange::BootFinished);
+        state.update(BootChange::BootFinished);
         assert_eq!(state.progress(), BootProgress::Finished);
     }
 
     #[test]
     fn boot_finished_is_ignored_in_the_initrd() {
-        let mut state = BootState::new(Phase::Initrd, &test_vocabulary());
-        state.apply(BootChange::BootFinished);
+        let mut state = BootJobs::new(Phase::Initrd, &test_vocabulary());
+        state.update(BootChange::BootFinished);
         assert_eq!(state.progress(), BootProgress::InProgress);
     }
 
@@ -635,29 +648,22 @@ mod tests {
         );
         assert_eq!(state.milestones()[0].reached_at, 2000 * MS);
         assert_eq!(state.tally().done, 2);
-        assert!(waiting_rows(&state).is_empty());
+        assert!(state.waiting_forest(Duration::MAX).is_empty());
     }
 
     #[test]
     fn display_manager_started_in_stage_one_survives_switch_root() {
-        let mut state = BootState::new(Phase::Initrd, &test_vocabulary());
-        state.handoff = DisplayHandoff::ToUnit("surfaceflinger.service".to_owned());
-        queue_unit(
-            &mut state,
-            1,
-            waiting("surfaceflinger.service", &[]),
-            200 * MS,
-        );
-        state.update_activity("surfaceflinger.service", activating(400 * MS));
-        assert_eq!(
-            state.started_display_manager(),
-            Some("surfaceflinger.service")
-        );
+        let mut state = BootJobs::new(Phase::Initrd, &test_vocabulary());
+        let unit = "compositor.service";
+        state.update(BootChange::SetHandoff(unit.to_owned()));
+        queue_unit(&mut state, 1, waiting(unit, &[]), 200 * MS);
+        state.update_activity(unit, activating(400 * MS));
+        assert_eq!(state.started_display_manager(), Some(unit));
         state.switch_root(1000 * MS);
-        assert_eq!(
-            state.started_display_manager(),
-            Some("surfaceflinger.service")
-        );
+        state.update(BootChange::SetHandoff(unit.to_owned()));
+        assert_eq!(state.started_display_manager(), Some(unit));
+        state.update(BootChange::SetHandoff(HANDOFF_UNIT.to_owned()));
+        assert_eq!(state.started_display_manager(), None);
     }
 
     #[test]
@@ -690,7 +696,7 @@ mod tests {
 
     #[test]
     fn stopped_units_join_the_timeline_from_when_they_began_stopping() {
-        let mut state = BootState::new(Phase::Shutdown, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Shutdown, &test_vocabulary());
         state.origin = 1000 * MS;
         state.track_unit(facts("db.service", &[]), Activity::default());
         state.queue_job(1, "db.service", JobKind::TakesDown, 1000 * MS);
@@ -703,8 +709,8 @@ mod tests {
             },
         );
         assert_eq!(
-            waiting_rows(&state)[0].status,
-            RowStatus::Running {
+            first_unit_status(&state),
+            UnitStatus::Running {
                 queued_at: 1000 * MS,
                 since: 1200 * MS,
                 deadline: RunDeadline::Unlimited,
@@ -722,10 +728,17 @@ mod tests {
         );
     }
 
-    fn deadline_of(state: &BootState) -> RunDeadline {
-        match waiting_rows(state)[0].status {
-            RowStatus::Running { deadline, .. } => deadline,
-            RowStatus::Waiting | RowStatus::Failed(_) | RowStatus::Done => {
+    fn first_unit_status(state: &BootJobs) -> UnitStatus {
+        let BootTreeNode::Unit { unit_status, .. } = state.waiting_forest(Duration::MAX)[0] else {
+            panic!("the first node is not a unit");
+        };
+        unit_status
+    }
+
+    fn deadline_of(state: &BootJobs) -> RunDeadline {
+        match first_unit_status(state) {
+            UnitStatus::Running { deadline, .. } => deadline,
+            UnitStatus::Waiting | UnitStatus::Failed(_) | UnitStatus::Done => {
                 panic!("the first row is not running")
             }
         }
@@ -760,7 +773,7 @@ mod tests {
                     ..UnitTimeouts::default()
                 })],
         );
-        assert_eq!(waiting_rows(&state)[0].status, RowStatus::Waiting);
+        assert_eq!(first_unit_status(&state), UnitStatus::Waiting);
         state.update_activity(
             "db.service",
             Activity {
@@ -774,7 +787,7 @@ mod tests {
 
     #[test]
     fn set_root_after_queue_or_finish_promotes_directly_to_queued() {
-        let mut pending_first = BootState::new(Phase::Host, &test_vocabulary());
+        let mut pending_first = BootJobs::new(Phase::Host, &test_vocabulary());
         queue_unit(&mut pending_first, 1, waiting("graphical.target", &[]), MS);
         pending_first.set_root("graphical.target".to_owned());
         assert_eq!(
@@ -785,7 +798,7 @@ mod tests {
         pending_first.finish_job(1, JobResult::Done, 2 * MS);
         assert_eq!(pending_first.progress(), BootProgress::Finished);
 
-        let mut finished_first = BootState::new(Phase::Host, &test_vocabulary());
+        let mut finished_first = BootJobs::new(Phase::Host, &test_vocabulary());
         queue_unit(&mut finished_first, 1, waiting("graphical.target", &[]), MS);
         finished_first.finish_job(1, JobResult::Done, 2 * MS);
         finished_first.set_root("graphical.target".to_owned());
@@ -798,7 +811,7 @@ mod tests {
 
     #[test]
     fn set_root_repeat_call_promotes_awaiting_root_once_unit_finishes() {
-        let mut state = BootState::new(Phase::Host, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Host, &test_vocabulary());
         state.track_unit(facts("multi-user.target", &[]), Activity::default());
         state.set_root("multi-user.target".to_owned());
         assert_eq!(state.root, Root::Awaiting("multi-user.target".to_owned()));
@@ -814,7 +827,7 @@ mod tests {
 
     #[test]
     fn tracking_an_already_failed_unit_records_its_failure() {
-        let mut state = BootState::new(Phase::Host, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Host, &test_vocabulary());
         state.track_unit(
             facts("broken.service", &[]),
             Activity {
@@ -834,7 +847,7 @@ mod tests {
 
     #[test]
     fn superseded_jobs_are_evicted_and_cannot_record_stale_failures() {
-        let mut state = BootState::new(Phase::Host, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Host, &test_vocabulary());
         queue_unit(&mut state, 10, waiting("emergency.service", &[]), MS);
         state.queue_job(20, "emergency.service", JobKind::BringsUp, 2 * MS);
         // Stale job 10 finishing as Failed must not record a failure.
@@ -849,7 +862,7 @@ mod tests {
 
     #[test]
     fn finished_takes_down_job_on_root_does_not_promote_or_complete_boot() {
-        let mut set_root_after_stop = BootState::new(Phase::Host, &test_vocabulary());
+        let mut set_root_after_stop = BootJobs::new(Phase::Host, &test_vocabulary());
         queue_unit(
             &mut set_root_after_stop,
             1,
@@ -864,7 +877,7 @@ mod tests {
         );
         assert_eq!(set_root_after_stop.progress(), BootProgress::InProgress);
 
-        let mut queued_then_stopped = BootState::new(Phase::Host, &test_vocabulary());
+        let mut queued_then_stopped = BootJobs::new(Phase::Host, &test_vocabulary());
         queued_then_stopped.set_root("graphical.target".to_owned());
         queue_unit(
             &mut queued_then_stopped,
@@ -883,7 +896,7 @@ mod tests {
 
     #[test]
     fn switch_root_counts_state_only_failed_units() {
-        let mut state = BootState::new(Phase::Initrd, &test_vocabulary());
+        let mut state = BootJobs::new(Phase::Initrd, &test_vocabulary());
         state.track_unit(
             facts("crash.service", &[]),
             Activity {

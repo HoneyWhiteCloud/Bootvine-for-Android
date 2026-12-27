@@ -8,7 +8,7 @@
 
 **Bootvine for Android** 采用**「平台无关终端状态机 + Android 多源事件合成器 + 独立 `app_process` 原生图层宿主 + 免挂载 MD3 WebUI」**的四层解耦架构：
 
-- **双风格零副作用视图状态机（`bootvine-screen v0.2.0`）**：完整保留上游 `kmscon`（Powerline 彩色丝带 / 圆角树 / 实线时间轴）与 `console`（Linux VT 纯文本 / `[√]` 方括号 / `■` 串珠条）双套显示风格，针对竖屏直板手机（默认 `68` 列）自适应启用精简双列布局，在折叠屏与平板宽屏（`>= 92` 列）自动展开多列表格。
+- **双风格零副作用视图状态机（`bootvine-screen v0.5.0`）**：提供 `kmscon`（Powerline 彩色丝带 / 圆角树 / 实线时间轴）与 `console`（Linux VT 纯文本 / `[√]` 方括号 / `■` 串珠条）双套显示风格，针对竖屏直板手机（默认 `68` 列）自适应启用精简双列布局，在折叠屏与平板宽屏（`>= 92` 列）自动展开多列表格。
 - **动态分辨率追踪与双阶段树合成**：将无显式依赖声明的 Android 内核 `kmsg`、AOSP `monotonic logcat` 与多厂商阶段探针实时合成为 Stage 1（`Native Init`）与 Stage 2（`Android Framework BootPhases`）有向依赖树；画布宿主以 `100ms` 主循环周期（配合独立 `40ms` 显示监听线程）追踪面板分辨率切换并无损重建 `BLASTBufferQueue`，到达 `sys.boot_completed=1` 后执行余弦 Alpha 淡出并彻底退出进程（**零后台常驻**）。
 - **纯免挂载与纯安全 Rust**：工作区强制启用 `#![forbid(unsafe_code)]` 与 `clippy::pedantic`；模块全程采用 `skip_mount`（零系统分区挂载、零 SELinux 策略注入），运行期日志与启动报告仅写内存 `/dev/bootvine*`。
 
@@ -29,7 +29,7 @@ flowchart LR
         PROBE["CompatProbe 多语言预检<br/>(三档评估 · display_modes · 签名核验)"]
         SYN["AndroidBootSynthesizer<br/>双阶段有向等待树合成"]
         REPORT["BootReport 快照与溯源<br/>(/dev/bootvine-report.json)"]
-        VIEW["bootvine-screen v0.2.0::BootView<br/>(kmscon/console · 双列/多列)"]
+        VIEW["bootvine-screen v0.5.0::BootView<br/>(kmscon/console · 双列/多列)"]
         DIFF["BVF1 二进制脏格差分编码"]
     end
 
@@ -56,7 +56,7 @@ flowchart LR
 | :--- | :--- |
 | `bootvine-android/` | Android 核心守护进程与探针引擎（纯安全 Rust）：多源启动日志解析、多厂商探针合成、开机报告与节点耗时溯源（`boot_report.rs`）、三档版本评估与分辨率探测（`compat_probe.rs`）、RSA-2048 构建签名与完整性核验（`build_provenance.rs`）、莫奈种子色提取、开机中途时钟跳变重校准（`MonotonicLogcatRebaser`）及 `SurfaceHost` 调度；运行时按职责拆分为 `runtime/{surface_host,watchers,renderer,live_boot,replay}`，合成器拆分为 `synthesizer/{native,vendor,framework,report}` |
 | `android-surface-host/` | 独立 `app_process` 画布宿主（`bootvine.SurfaceHost`）：支持 Android 10–18（API 29–38）顶层图层创建（`BLASTBufferQueue` / Legacy `Surface`）、多源原生分辨率实时追踪、CJK 双宽字符跨格居中渲染、背景不透明度控制、开机方向（跟随设备 / 锁定横竖屏，`[display] orientation`）与横屏脏行旋转缓存及余弦平滑淡出 |
-| `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.2.0`**）的纯函数状态机与 TUI 视图渲染核心：保持平台无关性，支持 `kmscon` / `console` 双套字形与色板、`PanelOptions` 子面板显隐控制及 `TreeColumnMode` 直屏精简双列适配，以及 `pin_timeline` 底部耗时条形图高度预留（核心默认 `false` 保持上游一致，Android 端默认开启） |
+| `bootvine-screen/` | 源自上游 `wvhulle/bootvine`（已同步至 **`v0.5.0`**）的纯函数状态机与 TUI 视图渲染核心：保持平台无关性，支持 `kmscon` / `console` 双套字形与色板、`PanelOptions` 子面板显隐控制及 `TreeColumnMode` 直屏精简双列适配，以及 `pin_timeline` 底部耗时条形图高度预留（核心默认 `false` 保持上游一致，Android 端默认开启） |
 | `webui/` | 现代前端源码工程（`Vite` + `TypeScript` + `Preact` + `@preact/signals` + 纯 TS Canvas 模拟器引擎）：采用零外部 CDN 离线打包（`es2020`），构建产物按需写入暂存 `webroot/` 并支持 `STRIP_WEBUI_DEMO=1` 编译期摇树剔除演示代码 |
 | `packaging/ksu-module/` | 免挂载（`skip_mount`）通用模块包模板：含多语言窄屏预检与免重启热更新 `customize.sh`、`module.prop`、`config.toml`、`post-fs-data.sh`、`action.sh` 及接收 Vite 构建产物的 `webroot/` 占位目录 |
 | `scripts/` | 自动化 `javac`/`d8` 编译、多架构（`arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86`）交叉编译、Vite WebUI 生产打包（`STRIP_WEBUI_DEMO=1` 编译期演示代码摇树剔除）、RSA-2048 构建清单签名（`generate-build-info.py`）与模块 ZIP 打包脚本 |
@@ -76,4 +76,7 @@ flowchart LR
 - 在 Android 12–18（API 31–38）上优先使用 `BLASTBufferQueue`（含 Android 17 两步初始化兼容），在 Android 10–11（API 29–30）上自动回退至传统 `Surface`，并在退出时按余弦曲线平滑降低图层不透明度后彻底释放 `SurfaceControl`。
 
 ### 3. `bootvine-screen`（纯函数视图核心）
-- 与上游 `wvhulle/bootvine` **`v0.2.0`** 保持同步的无副作用 `BootState` 状态机与 `BootView` 终端布局计算，支持 `kmscon` 富渲染字形集与 `console` 原生内核终端字形集（`console_palette`），并提供动态树高度裁剪、已完成节点延时折叠（`keep-finished-units-for`）、短耗时过滤（`hide-runs-shorter-than`）与最慢任务甘特时间轴。
+
+- 视图核心以 [上游 v0.5.0](https://codeberg.org/wvhulle/bootvine/src/tag/v0.5.0/bootvine-screen)（`52114838d4bc`）为基线。`BootJobs` 接收启动事件，`BootTreeNode` 区分阶段和服务节点，`BootView` 使用 `ScreenLook` 中的字形表和配色绘制画面。Linux 的 init 系统接口、NixOS 探测和 kmscon 进程管理留在上游。
+- 实时启动、预览和回放都通过 `BootJobs::screen_clock` 校准绘制时间。迟到的事件和时钟回退不会造成负耗时。视图按 `keep-finished-units-for` 延迟折叠已完成的节点，按 `hide-runs-shorter-than` 过滤时间轴上的短任务。
+- 核心提供 Nerd Font、Unicode、CodePage 和 ASCII 四档字形。Android 的 `kmscon` 风格由 SurfaceHost 逐个检测整套 Nerd Font 字形，自动模式下缺字就切换到 Unicode。`console` 沿用方括号标记和方块时间轴。主题和旧版配色解析由 Android 端负责。

@@ -9,7 +9,7 @@ use bootvine_android::{
     synthesizer::AndroidBootSynthesizer,
 };
 use bootvine_screen::{
-    boot_model::{BootProgress, BootState, Phase, boot_origin::BootOrigin},
+    boot_model::{BootJobs, BootProgress, Phase, boot_origin::BootOrigin},
     screen_settings::color_scheme::Colors,
 };
 use rustix::fd::OwnedFd;
@@ -149,7 +149,7 @@ fn wait_for_surfaceflinger_ready(deadline: Duration) -> SurfaceWait {
 }
 
 struct LiveBootInit {
-    state: BootState,
+    state: BootJobs,
     synth: AndroidBootSynthesizer,
     origin: BootOrigin,
     offsets: ProbeCursors,
@@ -158,16 +158,16 @@ struct LiveBootInit {
 
 fn initialize_live_boot_state(cfg: &FullAndroidConfig) -> LiveBootInit {
     let vocabulary = android_vocabulary();
-    let mut state = BootState::new(Phase::Initrd, &vocabulary);
+    let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
     for change in synth.opening_changes() {
-        state.apply(change);
+        state.update(change);
     }
 
     if cfg.android.origin.show_root_modules {
         for module_event in discover_enabled_ksu_modules(Path::new("/data/adb/modules")) {
             for change in synth.ingest(module_event) {
-                state.apply(change);
+                state.update(change);
             }
         }
     }
@@ -176,7 +176,7 @@ fn initialize_live_boot_state(cfg: &FullAndroidConfig) -> LiveBootInit {
     let origin = read_origin_from_system(&props_text, cfg);
     for prop_event in parse_boottime_properties(&props_text, boot_event_window(cfg)) {
         for change in synth.ingest(prop_event) {
-            state.apply(change);
+            state.update(change);
         }
     }
 
@@ -186,7 +186,7 @@ fn initialize_live_boot_state(cfg: &FullAndroidConfig) -> LiveBootInit {
         let fd = drain_dev_kmsg_backlog(&mut backlog);
         for event in backlog {
             for change in synth.ingest(event) {
-                state.apply(change);
+                state.update(change);
             }
         }
         fd
@@ -198,7 +198,7 @@ fn initialize_live_boot_state(cfg: &FullAndroidConfig) -> LiveBootInit {
     if sources.enable_vendor_probe {
         for probe_event in poll_new_vendor_probe_events(&mut offsets) {
             for change in synth.ingest(probe_event) {
-                state.apply(change);
+                state.update(change);
             }
         }
     }
@@ -267,7 +267,7 @@ fn query_stage_two_boot_state_fallback() -> (bool, bool) {
 fn pump_live_boot_events(
     rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
     poll_state: &mut LivePollState,
     surface: Option<&mut SurfaceSession>,
     cfg: &FullAndroidConfig,
@@ -458,7 +458,7 @@ fn handle_surface_retry_pause(next_frame_at: &mut Duration, frame_interval: Dura
 
 fn ensure_live_surface(
     ctx: &LiveLoopContext<'_>,
-    state: &BootState,
+    state: &BootJobs,
     surface: &mut Option<SurfaceSession>,
     render_state: &mut Option<CachedRenderState>,
     spawn_attempts: &mut u32,
@@ -492,7 +492,7 @@ fn drive_live_render_loop(
     ctx: &LiveLoopContext<'_>,
     rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
     offsets: ProbeCursors,
 ) {
     let frame_interval = ctx.cfg.android.frame_interval();
@@ -616,13 +616,13 @@ pub(super) const fn should_persist_live_report(
 fn drain_final_live_events(
     rx: &LiveEventReceiver,
     synth: &mut AndroidBootSynthesizer,
-    state: &mut BootState,
+    state: &mut BootJobs,
     leftover_offsets: Option<ProbeCursors>,
     cfg: &FullAndroidConfig,
 ) {
     while let Some(event) = rx.try_recv() {
         for change in synth.ingest(event) {
-            state.apply(change);
+            state.update(change);
         }
     }
     let dropped = rx.take_dropped_count();
@@ -636,7 +636,7 @@ fn drain_final_live_events(
     {
         for probe_event in poll_new_vendor_probe_events(&mut final_offsets) {
             for change in synth.ingest(probe_event) {
-                state.apply(change);
+                state.update(change);
             }
         }
     }
@@ -720,7 +720,7 @@ pub(crate) fn run_live_boot(module_dir: &Path, cfg: &FullAndroidConfig) {
     if should_persist_live_report(state.progress(), sys_completed) {
         if state.progress() != BootProgress::Finished {
             for change in synth.finish_boot(monotonic_now()) {
-                state.apply(change);
+                state.update(change);
             }
         }
         let snap = synth.build_report(

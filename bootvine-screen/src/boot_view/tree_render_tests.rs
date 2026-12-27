@@ -6,7 +6,7 @@ use super::screen_render_fixtures::{
     boot_in_progress, chain_boot, described_boot, render, render_with_panels,
 };
 use crate::{
-    boot_model::{BootState, JobResult, Phase, TimeLimit, UnitTimeouts},
+    boot_model::{BootJobs, JobResult, Phase, TimeLimit, UnitTimeouts},
     boot_test_fixtures::{MS, queue_unit, queued_boot, running, waiting},
     boot_view::PanelOptions,
 };
@@ -79,7 +79,7 @@ fn only_running_units_carry_a_timer() {
     );
 }
 
-fn timing_out_boot() -> BootState {
+fn timing_out_boot() -> BootJobs {
     let start_timeout = UnitTimeouts {
         start: TimeLimit::Within(Duration::from_secs(90)),
         ..UnitTimeouts::default()
@@ -280,12 +280,12 @@ fn leaf_services_targets_and_scopes_show_icons_while_stage_headings_omit_target_
 
     use super::screen_render_fixtures::{draw_in_font, screen_lines};
     use crate::{
-        boot_model::{RowStatus, TreeRow, UnitDescription, UnitKind},
-        boot_view::unit_tree::UnitTree,
-        screen_settings::{
-            color_scheme::{Colors, TreeColors},
-            font_glyphs::Glyphs,
+        boot_model::{
+            BootTreeNode, StageProgress, UnitDescription, UnitKind, UnitStatus, UnitSummary,
         },
+        boot_view::unit_tree::UnitTree,
+        screen_glyphs::Glyphs,
+        screen_settings::color_scheme::{Colors, TreeColors},
     };
     use ratatui_core::{buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
 
@@ -308,7 +308,7 @@ fn leaf_services_targets_and_scopes_show_icons_while_stage_headings_omit_target_
         3000 * MS,
         Size::new(110, 24),
         &Glyphs::fitting(|_| true),
-        Colors::tokyo_night(),
+        Colors::default(),
     );
     let nerd_lines = screen_lines(&nerd_buf);
     let nerd_screen = nerd_lines.join("\n");
@@ -329,36 +329,33 @@ fn leaf_services_targets_and_scopes_show_icons_while_stage_headings_omit_target_
         "service row should render Service icon and tag:\n{nerd_screen}"
     );
 
-    let scope_and_slice = [
-        TreeRow {
-            depth: 0,
-            label: "multi-user.target".to_owned(),
-            description: UnitDescription::Missing,
-            kind: UnitKind::Target,
-            status: RowStatus::Waiting,
-            chain: Vec::new(),
-        },
-        TreeRow {
-            depth: 1,
-            label: "pms-scan".to_owned(),
-            description: UnitDescription::Missing,
-            kind: UnitKind::Scope,
-            status: RowStatus::Waiting,
-            chain: Vec::new(),
-        },
-        TreeRow {
-            depth: 1,
-            label: "ksud-post-fs-data".to_owned(),
-            description: UnitDescription::Missing,
-            kind: UnitKind::Slice,
-            status: RowStatus::Done,
-            chain: Vec::new(),
-        },
-    ];
+    let summary = |label: &str, unit_kind| UnitSummary {
+        display_label: label.to_owned(),
+        unit_description: UnitDescription::Missing,
+        unit_kind,
+    };
+    let scope_and_slice = [BootTreeNode::Stage {
+        target: summary("multi-user.target", UnitKind::Target),
+        stage_progress: StageProgress::Current,
+        child_nodes: vec![
+            BootTreeNode::Unit {
+                unit: summary("pms-scan", UnitKind::Scope),
+                unit_status: UnitStatus::Waiting,
+                folded_chain: Vec::new(),
+                child_nodes: Vec::new(),
+            },
+            BootTreeNode::Unit {
+                unit: summary("ksud-post-fs-data", UnitKind::Slice),
+                unit_status: UnitStatus::Done,
+                folded_chain: Vec::new(),
+                child_nodes: Vec::new(),
+            },
+        ],
+    }];
     let glyphs = Glyphs::fitting(|_| true);
     let tree = UnitTree {
         phase: Line::from("Stage 2"),
-        rows: &scope_and_slice,
+        tree_nodes: &scope_and_slice,
         hidden: 0,
         now: Duration::ZERO,
         hide_runs_shorter_than: Duration::from_secs(1),

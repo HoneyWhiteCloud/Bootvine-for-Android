@@ -3,7 +3,11 @@ use std::time::Duration;
 use tracing::info;
 
 use crate::{
-    boot_model::{BootProgress, BootState},
+    boot_model::{BootJobs, BootProgress},
+    screen_components::{
+        component::Component,
+        screen_application::{Command, Subscription},
+    },
     screen_settings::config_file::Timing,
 };
 
@@ -24,6 +28,11 @@ pub enum Handover {
     Ended(WatchEnding),
 }
 
+#[derive(Debug)]
+pub enum HandoverMessage {
+    DeadlinePassed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellStart {
     Starting,
@@ -42,7 +51,40 @@ pub enum DisplayManager {
     NotRunning,
 }
 
+impl Component for Handover {
+    type Message = HandoverMessage;
+    type Action = Vec<Command>;
+
+    fn update(&mut self, message: HandoverMessage, now: Duration) -> Vec<Command> {
+        match message {
+            HandoverMessage::DeadlinePassed => self.deadline_passed(now),
+        }
+    }
+}
+
 impl Handover {
+    fn deadline_passed(&mut self, now: Duration) -> Vec<Command> {
+        if self.deadline().is_none_or(|deadline| now < deadline) {
+            return Vec::new();
+        }
+        match self {
+            Self::HandingOver { .. } => {
+                info!("nothing took the console, switching back");
+                *self = Self::Ended(WatchEnding::BootCompleted);
+                Vec::new()
+            }
+            Self::SettlingForShell { .. } => {
+                *self = Self::Ended(WatchEnding::ShellTookOver);
+                vec![Command::StayInFront]
+            }
+            Self::Watching | Self::Ended(_) => Vec::new(),
+        }
+    }
+
+    pub fn subscriptions(&self) -> impl Iterator<Item = Subscription> + use<> {
+        self.deadline().map(Subscription::DeadlineAt).into_iter()
+    }
+
     #[must_use]
     pub fn deadline(&self) -> Option<Duration> {
         match self {
@@ -51,7 +93,7 @@ impl Handover {
         }
     }
 
-    pub fn follow_boot(&mut self, boot: &BootState, timing: &Timing, now: Duration) {
+    pub fn follow_boot(&mut self, boot: &BootJobs, timing: &Timing, now: Duration) {
         if !matches!(self, Self::Watching) {
             return;
         }
@@ -96,7 +138,7 @@ mod tests {
         let mut handover = Handover::Watching;
         handover.follow_boot(&state, &timing, 1000 * MS);
         assert!(matches!(handover, Handover::Watching));
-        state.apply(BootChange::UpdateActivity {
+        state.update(BootChange::UpdateActivity {
             unit: HANDOFF_UNIT.to_owned(),
             activity: Activity {
                 state: ActiveState::Active,
@@ -119,7 +161,7 @@ mod tests {
     #[test]
     fn handover_deadlines_clamp_at_duration_max_without_panicking() {
         let mut state = nested_boot_sample();
-        state.apply(BootChange::BootFinished);
+        state.update(BootChange::BootFinished);
         let timing = Timing {
             keep_final_frame_for: Duration::MAX,
             ..Timing::default()

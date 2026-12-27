@@ -1,18 +1,19 @@
-use std::{ops::RangeInclusive, time::Duration};
+use std::time::Duration;
 
 use ratatui_core::{backend::TestBackend, buffer::Buffer, layout::Size, terminal::Terminal};
 
-use super::{BootView, PanelOptions, ShownPrompt, project_boot};
+use super::{BootView, PanelOptions, ScreenLook, ShownPrompt, project_boot};
 use crate::{
     boot_model::{
-        BootState, JobResult, Phase,
-        boot_origin::{BootOrigin, OriginDetail},
+        BootJobs, JobResult, Phase,
+        boot_origin::{BootOrigin, BootedGeneration, GenerationVariant, SystemName},
     },
     boot_test_fixtures::{MS, queued_boot, running, waiting},
-    screen_settings::{color_scheme::Colors, config_file::Timing, font_glyphs::Glyphs},
+    screen_glyphs::Glyphs,
+    screen_settings::{color_scheme::Colors, config_file::Timing},
 };
 
-pub(super) fn render(state: &BootState, now: Duration, width: u16, height: u16) -> Vec<String> {
+pub(super) fn render(state: &BootJobs, now: Duration, width: u16, height: u16) -> Vec<String> {
     screen_lines(&render_prompted(
         state,
         now,
@@ -23,7 +24,7 @@ pub(super) fn render(state: &BootState, now: Duration, width: u16, height: u16) 
 }
 
 pub(super) fn draw_in_font(
-    state: &BootState,
+    state: &BootJobs,
     now: Duration,
     size: Size,
     glyphs: &Glyphs,
@@ -32,21 +33,12 @@ pub(super) fn draw_in_font(
     draw_screen(state, now, size, ShownPrompt::Hidden, glyphs, colors)
 }
 
-const RICH_ONLY_GLYPHS: &str = "┣┗┃━╸╭╰⏸∑⏱";
-
-const BASIC_PRIVATE_USE: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
-const FIRST_SUPPLEMENTARY_PRIVATE_USE: char = '\u{f0000}';
-
 pub(super) fn classic_unicode_glyphs() -> Glyphs {
-    Glyphs::fitting(|symbol| {
-        !RICH_ONLY_GLYPHS.contains(symbol)
-            && !BASIC_PRIVATE_USE.contains(&symbol)
-            && symbol < FIRST_SUPPLEMENTARY_PRIVATE_USE
-    })
+    Glyphs::classic_console()
 }
 
 pub(super) fn render_prompted(
-    state: &BootState,
+    state: &BootJobs,
     now: Duration,
     width: u16,
     height: u16,
@@ -63,7 +55,7 @@ pub(super) fn render_prompted(
 }
 
 pub(super) fn render_with_panels(
-    state: &BootState,
+    state: &BootJobs,
     now: Duration,
     width: u16,
     height: u16,
@@ -81,7 +73,7 @@ pub(super) fn render_with_panels(
 }
 
 fn draw_screen(
-    state: &BootState,
+    state: &BootJobs,
     now: Duration,
     size: Size,
     password_prompt: ShownPrompt,
@@ -100,7 +92,7 @@ fn draw_screen(
 }
 
 fn draw_screen_with_panels(
-    state: &BootState,
+    state: &BootJobs,
     now: Duration,
     size: Size,
     password_prompt: ShownPrompt,
@@ -116,13 +108,15 @@ fn draw_screen_with_panels(
         .draw(|frame| {
             frame.render_widget(
                 BootView {
-                    state,
-                    projection: &projection,
-                    colors,
-                    timing: &timing,
-                    glyphs,
-                    now,
-                    origin: &ryzen_origin(),
+                    boot_jobs: state,
+                    boot_projection: &projection,
+                    screen_look: ScreenLook {
+                        screen_colors: colors,
+                        glyph_table: (*glyphs).into(),
+                    },
+                    screen_timing: &timing,
+                    drawn_at: state.screen_clock(now),
+                    boot_origin: &ryzen_origin(),
                     password_prompt,
                     panels,
                 },
@@ -136,8 +130,13 @@ fn draw_screen_with_panels(
 pub(super) fn ryzen_origin() -> BootOrigin {
     BootOrigin {
         host: "ryzen".to_owned(),
-        system: OriginDetail::Known("NixOS 26.11".to_owned()),
-        generation: OriginDetail::Known("2771".to_owned()),
+        system: SystemName::NixOs {
+            version: "26.11".to_owned(),
+        },
+        generation: BootedGeneration::Known {
+            number: 2771,
+            variant: GenerationVariant::Base,
+        },
         kernel: "Linux 7.2.9".to_owned(),
     }
 }
@@ -154,7 +153,7 @@ pub(super) fn screen_lines(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn boot_in_progress() -> BootState {
+pub(super) fn boot_in_progress() -> BootJobs {
     let mut state = queued_boot(
         Phase::Host,
         1000 * MS,
@@ -178,7 +177,7 @@ pub(super) fn boot_in_progress() -> BootState {
     state
 }
 
-pub(super) fn chain_boot() -> BootState {
+pub(super) fn chain_boot() -> BootJobs {
     queued_boot(
         Phase::Host,
         Duration::ZERO,
@@ -193,7 +192,7 @@ pub(super) fn chain_boot() -> BootState {
     )
 }
 
-pub(super) fn described_boot() -> BootState {
+pub(super) fn described_boot() -> BootJobs {
     queued_boot(
         Phase::Host,
         Duration::ZERO,

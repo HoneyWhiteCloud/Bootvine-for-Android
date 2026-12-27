@@ -912,7 +912,8 @@ test("tui-layout.ts tracks real native device resolution instead of legacy simDe
 
 test("tui-layout.ts & tui-scene.ts formatUnitKindTag and computeTreeColumnLayout match Rust leaf icons and stage heading rules", () => {
   const ctx = createWebUiContext();
-  const { formatUnitKindTag, computeTreeColumnLayout, resolveSceneGlyphs } = ctx.__testExports.tuiSim;
+  const { formatUnitKindTag, computeTreeColumnLayout, resolveSceneGlyphs, inferUnitKind, truncateChars } =
+    ctx.__testExports.tuiSim;
 
   assert.equal(formatUnitKindTag("service", true), "\uf013 Service");
   assert.equal(formatUnitKindTag("service", false), "Service");
@@ -931,6 +932,10 @@ test("tui-layout.ts & tui-scene.ts formatUnitKindTag and computeTreeColumnLayout
   assert.equal(formatUnitKindTag("device", true), "\uf0a0 Device");
   assert.equal(formatUnitKindTag("timer", true), "\uf017 Timer");
   assert.equal(formatUnitKindTag("path", true), "\uf15b Path");
+  assert.equal(inferUnitKind("data.swap", false), "swap");
+  assert.equal(formatUnitKindTag("swap", true), "\u{f04e1} Swap");
+  assert.equal(truncateChars(formatUnitKindTag("swap", true), 6), "\u{f04e1} Swap");
+  assert.equal(truncateChars(formatUnitKindTag("swap", true), 2), "\u{f04e1}…");
   assert.equal(formatUnitKindTag("other", true), "");
 
   const kmsconGlyphs = resolveSceneGlyphs({ style: "kmscon", nerd_icons: "auto" });
@@ -961,6 +966,105 @@ test("tui-layout.ts & tui-scene.ts formatUnitKindTag and computeTreeColumnLayout
     treeRows: [{ role: "current_stage", kind: "target", desc: "" }],
   });
   assert.equal(stageOnlyCols.showsAnnotations, false);
+});
+
+test("screen glyph tiers match bootvine v0.5.0 and the Android console preset", () => {
+  const { tuiSim, theme } = createWebUiContext().__testExports;
+  const { resolveSceneGlyphs, formatTreeMarker } = tuiSim;
+  const palette = theme.THEME_PALETTES["tokyo-night"];
+  const marker = (g, role, kind) => formatTreeMarker(g, role, palette, kind).text;
+  const rich = resolveSceneGlyphs({ style: "kmscon", nerd_icons: "auto" });
+  const unicode = resolveSceneGlyphs({ style: "kmscon", nerd_icons: "never" });
+  const consoleStyle = resolveSceneGlyphs({ style: "console", nerd_icons: "always" });
+  const marks = (g) => [
+    g.done, g.failed, g.runningMark, g.stageCur, g.stageUp, g.stageDoneMark,
+    g.sep, g.lastBranch, g.ruleCorner, g.sumMark, g.ellipsis,
+  ];
+  assert.deepEqual(marks(rich), [
+    "\uf00c", "\uf00d", "\uf04b", "\uf111", "\uf10c", "\uf00c",
+    " \ue0b1 ", "╰─ ", "╭─", "∑ ", "…",
+  ]);
+  assert.deepEqual(marks(unicode), [
+    "√", "×", "→", "●", "○", "√", " │ ", "╰─ ", "╭─", "∑ ", "…",
+  ]);
+  assert.deepEqual(marks(consoleStyle), [
+    "√", "×", "►", "◆", "○", "■", " │ ", "└─ ", "─", "", "…",
+  ]);
+  assert.equal(marker(rich, "waiting_unit"), "\uf04c ");
+  assert.equal(marker(rich, "done_unit"), "\uf00c ");
+  assert.equal(marker(rich, "failed_unit"), "\uf00d ");
+  assert.equal(marker(rich, "running_unit", "target"), "");
+  assert.equal(marker(rich, "current_stage", "target"), "\uf111 ");
+  assert.equal(marker(rich, "upcoming_stage", "target"), "\uf10c ");
+  assert.equal(marker(rich, "reached_stage", "target"), "\uf00c ");
+  for (const glyphs of [unicode, consoleStyle]) {
+    assert.equal(marker(glyphs, "waiting_unit"), "[ ] ");
+    assert.equal(marker(glyphs, "running_unit"), "[|] ");
+    assert.equal(marker(glyphs, "done_unit"), "[√] ");
+    assert.equal(marker(glyphs, "failed_unit"), "[×] ");
+  }
+  for (const [cfg, frames] of [
+    [{ nerd_icons: "always" }, "\uee06\uee07\uee08\uee09\uee0a\uee0b"],
+    [{ nerd_icons: "never" }, "|/-\\"],
+    [{ style: "console" }, "|/-\\"],
+  ]) {
+    for (let i = 0; i <= frames.length; i += 1) {
+      assert.equal(resolveSceneGlyphs(cfg, i * 100).spinner, frames[i % frames.length]);
+      assert.equal(resolveSceneGlyphs(cfg, i * 100 + 99).spinner, frames[i % frames.length]);
+    }
+  }
+});
+
+test("Canvas keeps origin icons, stage counts and failure totals readable with or without a Nerd Font", () => {
+  const { tuiSim, theme, constants } = createWebUiContext().__testExports;
+  const pal = theme.THEME_PALETTES["tokyo-night"];
+  const layout = { originX: 0, originY: 0, cols: 68, cellW: 10, cellH: 20, textSize: 16 };
+  const lines = [];
+  const ctx = {
+    measureText: (text) => ({ width: Array.from(text).length * layout.cellW }),
+    fillText: (text) => lines.push(text),
+    fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+    save() {}, restore() {}, arc() {},
+  };
+  const draw = (scene) => {
+    lines.length = 0;
+    tuiSim.drawPowerlineHeader(ctx, layout, pal, scene, "mono");
+    tuiSim.drawStagesSummary(ctx, layout, pal, scene, 1, "mono");
+    tuiSim.renderFooter(ctx, layout, pal, scene, 10, "mono");
+    return lines.join("");
+  };
+  const cfg = { ...constants.DEFAULT_CONFIG, custom_host: "Device", custom_system: "Android" };
+  const rich = tuiSim.buildSimulatedScene(cfg, {}, "full", true);
+  rich.stage1.failedCount = 1;
+  const richText = draw(rich);
+  assert.match(richText, /\uf108 Device .*?\uf17c Android .*?\uf31a Linux/);
+  assert.ok(richText.includes("\uf00c done in 9.4s \ue0b1 28 units \ue0b1 \uf00d 1 failed"));
+  assert.ok(richText.endsWith("∑ \uf04b 2 running \ue0b1 \uf00c 38 done \ue0b1 \uf04c 4 waiting \ue0b1 \uf00d 2 failed"));
+
+  assert.equal(rich.stage1.label, "Initrd");
+  layout.cols = 48;
+  assert.ok(draw(rich).includes("\uf00c 9.4s \ue0b1 28 units \ue0b1 \uf00d 1 failed"));
+  layout.cols = 68;
+
+  const noFont = tuiSim.buildSimulatedScene(cfg, {}, "full", false);
+  draw(noFont);
+  const tag = tuiSim.formatUnitKindTag("service", noFont.nerd);
+  tuiSim.drawUnitKindCell(ctx, tag, 0, 0, 10, 16, pal.fg, noFont.nerdFontLoaded);
+  assert.equal(lines.at(-1), "Service");
+  assert.doesNotMatch(lines.join(""), /[\ue000-\uf8ff]/u);
+  const plain = tuiSim.buildSimulatedScene({ ...cfg, nerd_icons: "never" });
+  assert.ok(draw(plain).endsWith("∑ → 2 running │ √ 38 done │ 4 waiting │ × 2 failed"));
+  const classic = tuiSim.buildSimulatedScene({ ...cfg, style: "console" });
+  assert.ok(draw(classic).endsWith("√ 38 done  2 running  4 waiting  × 2 failed"));
+  const hiddenFailures = tuiSim.buildSimulatedScene({ ...cfg, show_failures: false });
+  assert.equal(hiddenFailures.failures.length, 0);
+  assert.equal(hiddenFailures.footerCounts.failed, 2);
+
+  layout.cols = 44;
+  for (const scene of [rich, noFont, plain, classic]) {
+    scene.footerCounts = { running: 123, waiting: 234, done: 3456, failed: 78 };
+    assert.ok(draw(scene).endsWith(scene.failed + " 78 failed"));
+  }
 });
 
 test("tui-layout.ts classifyJournalLine and single-line failure panel parity", () => {
@@ -1508,6 +1612,25 @@ test("tui-layout & tui-scene scale aspect-ratio columns, compute heights, curate
   const snapDefault = buildSnapshotScene(constants.DEFAULT_CONFIG, sampleReport, 6000, {}, "full");
   assert.equal(snapDefault.failures.length, 1);
   assert.equal(snapDefault.footerCounts.failed, 1);
+  assert.ok(snapDefault.treeRows.some((r) => r.role === "failed_unit" && r.name === "wifisar"));
+  assert.ok(snapDefault.finishedCandidates.some((run) => run.failed && run.label === "wifisar"));
+  assert.equal(snapDefault.spinner, "\uee06");
+  assert.equal(buildSnapshotScene(constants.DEFAULT_CONFIG, sampleReport, 6100).spinner, "\uee07");
+  const stageOne = buildSnapshotScene(constants.DEFAULT_CONFIG, sampleReport, 800);
+  assert.equal(stageOne.stage1.running, true);
+  assert.equal(stageOne.milestones.length, 0);
+  assert.equal(snapDefault.milestones[0].toSec, 4);
+  const withParents = buildSnapshotScene(constants.DEFAULT_CONFIG, {
+    ...sampleReport,
+    nodes: ["phase-100.target", "phase-200.target", "timing-Boot.service"].map((parent) => ({
+      ...sampleReport.nodes[2], parent,
+    })),
+  }, 6100);
+  assert.equal(withParents.treeRows.find((r) => r.name === "phase-100.target").role, "current_stage");
+  assert.equal(withParents.treeRows.find((r) => r.name === "phase-200.target").role, "upcoming_stage");
+  const scope = withParents.treeRows.find((r) => r.name === "timing-Boot.service");
+  assert.equal(scope.kind, "scope");
+  assert.equal(scope.role, "running_unit");
 
   const snapFiltered = buildSnapshotScene(
     {

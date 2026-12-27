@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
@@ -310,8 +311,26 @@ public final class SurfaceHost {
         }
     }
 
+    // The renderer supplies the entire tier, including any supplementary code points.
+    static boolean coversGlyphs(String codepoints, Predicate<String> hasGlyph) {
+        if (codepoints == null || codepoints.isEmpty()) return false;
+        try {
+            for (String hex : codepoints.split(",", -1)) {
+                int cp = Integer.parseInt(hex, 16);
+                if (!Character.isValidCodePoint(cp) || (cp >= 0xd800 && cp <= 0xdfff)
+                        || !hasGlyph.test(new String(Character.toChars(cp)))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
     static final class HostOptions {
         String fontPath = null;
+        String nerdGlyphs = null;
         int orientationMode = ORIENT_AUTO;
         int targetColumns = DEFAULT_TARGET_COLUMNS;
         int padTop = 0;
@@ -331,6 +350,9 @@ public final class SurfaceHost {
                 String val = args[i + 1];
                 if ("--font".equals(key)) {
                     opts.fontPath = val;
+                    i++;
+                } else if ("--nerd-glyphs".equals(key)) {
+                    opts.nerdGlyphs = val;
                     i++;
                 } else if ("--orientation".equals(key)) {
                     opts.orientationMode = parseOrientationMode(val);
@@ -2013,9 +2035,7 @@ public final class SurfaceHost {
 
             boolean nerdSupported = false;
             try {
-                nerdSupported = regularPaint.hasGlyph("\uf00c")
-                        && regularPaint.hasGlyph("\ue0b0")
-                        && regularPaint.hasGlyph("\uee06");
+                nerdSupported = coversGlyphs(opts.nerdGlyphs, regularPaint::hasGlyph);
             } catch (Throwable ignored) {
             }
 

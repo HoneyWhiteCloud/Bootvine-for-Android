@@ -50,6 +50,14 @@ public final class BootProjectionTest {
     }
 
     public static void main(String[] args) {
+        var options = SurfaceHost.HostOptions.parse(new String[]{"--nerd-glyphs", "f00c,e0b0,ee06,f04e1"});
+        var glyphs = List.of("\uf00c", "\ue0b0", "\uee06", new String(Character.toChars(0xf04e1)));
+        check(SurfaceHost.coversGlyphs(options.nerdGlyphs, glyphs::contains), "complete glyph tier");
+        check(!SurfaceHost.coversGlyphs(options.nerdGlyphs, glyphs.subList(0, 3)::contains),
+                "one missing icon must disable the entire Nerd Font tier");
+        for (String invalid : new String[]{null, "", "f00c,", "xyz", "d800", "110000"}) {
+            check(!SurfaceHost.coversGlyphs(invalid, s -> true), "reject invalid code points");
+        }
         String header = "Display 42 (physical, \"Built-in Screen\")";
         String portraitStack = space("layerStackSpace", 2136, 3200, 0);
         String landscapePanel = space("displaySpace", 3200, 2136, 270);

@@ -5,6 +5,7 @@ import { inferUnitKind, type FailureInputItem } from "./tui-layout";
 export interface SceneGlyphs {
   isConsole: boolean;
   nerd: boolean;
+  nerdFontLoaded: boolean;
   done: string;
   failed: string;
   runningMark: string;
@@ -29,6 +30,7 @@ export type TreeRowRole =
   | "upcoming_stage"
   | "running_unit"
   | "waiting_unit"
+  | "failed_unit"
   | "done_unit";
 
 export interface SceneTreeRow {
@@ -57,6 +59,7 @@ export interface SceneFinishedRun {
   fromSec: number;
   toSec: number;
   durMs: number;
+  failed?: boolean;
 }
 
 export interface SceneRunningRun {
@@ -130,35 +133,45 @@ export function computeEffectiveTier(
 export function formatKernelLabel(rawKernel?: string, hideSuffix = true): string {
   const k = String(rawKernel || "6.6.144-android15-8").trim();
   if (!k) return "Linux 6.6";
-  if (!hideSuffix) {
-    return `Linux ${k.length > 18 ? k.slice(0, 17) + "…" : k}`;
-  }
-  const clean = k.split("-").slice(0, 2).join("-");
+  const clean = hideSuffix ? k.split("-").slice(0, 2).join("-") : k;
   return `Linux ${clean}`;
 }
 
-export function resolveSceneGlyphs(cfg: Partial<BootvineConfig>): SceneGlyphs {
+// Match screen_glyphs/tier_glyph_sets.rs. The browser demo has no bundled font,
+// so it draws the same layout with vector icons and non-private status marks.
+const NERD_SPINNER = "\uee06\uee07\uee08\uee09\uee0a\uee0b";
+const PLAIN_SPINNER = "|/-\\";
+const PREVIEW_SPINNER = "◐◓◑◒";
+
+export function resolveSceneGlyphs(
+  cfg: Partial<BootvineConfig>,
+  atMs = 0,
+  nerdFontLoaded = true
+): SceneGlyphs {
   const isConsole = (cfg.style || "kmscon") === "console";
   const nerd = !isConsole && (cfg.nerd_icons || "auto") !== "never";
-  const done = isConsole ? "√" : nerd ? "✓" : "√";
-  const failed = "×";
-  const runningMark = isConsole ? "▶" : nerd ? "►" : "▶";
-  const spinner = isConsole ? "|" : nerd ? "◐" : "|";
-  const waiting = isConsole ? " " : "⏸";
-  const stageCur = "◆";
-  const stageUp = isConsole ? "○" : "◇";
+  const icons = nerd && nerdFontLoaded;
+  const done = icons ? "\uf00c" : nerd ? "✓" : "√";
+  const failed = icons ? "\uf00d" : "×";
+  const runningMark = icons ? "\uf04b" : isConsole || nerd ? "►" : "→";
+  const frames = icons ? NERD_SPINNER : nerd ? PREVIEW_SPINNER : PLAIN_SPINNER;
+  const spinner = frames[Math.floor(Math.max(0, atMs) / 100) % frames.length];
+  const waiting = icons ? "\uf04c" : nerd ? "⏸" : " ";
+  const stageCur = icons ? "\uf111" : isConsole ? "◆" : "●";
+  const stageUp = icons ? "\uf10c" : "○";
   const lastBranch = isConsole ? "└─ " : "╰─ ";
   const stageDoneMark = isConsole ? "■" : done;
   const ruleCorner = isConsole ? "─" : "╭─";
-  const sep = " │ ";
+  const sep = icons ? " \ue0b1 " : " │ ";
   const sumMark = isConsole ? "" : "∑ ";
   const ellipsis = "…";
-  const bracketed = isConsole;
+  const bracketed = !nerd;
   const powerline = nerd;
   const beadBars = isConsole;
   return {
     isConsole,
     nerd,
+    nerdFontLoaded,
     done,
     failed,
     runningMark,
@@ -192,17 +205,19 @@ function buildIgnoredFailureSet(list: unknown): Set<string> {
 export function buildSimulatedScene(
   cfg: Partial<BootvineConfig>,
   meta: CompatMeta = {},
-  hardwareTier?: string
+  hardwareTier?: string,
+  nerdFontLoaded = true
 ): TuiScene {
   const tier = computeEffectiveTier(cfg, hardwareTier);
-  const g = resolveSceneGlyphs(cfg);
+  const nowSec = 17.8;
+  const g = resolveSceneGlyphs(cfg, nowSec * 1000, nerdFontLoaded);
 
   const hostLabel = (cfg.custom_host || "").trim() || meta.host_label || "OnePlus 13";
   const sysLabel = (cfg.custom_system || "").trim() || meta.rom_label || "ColorOS 16";
   const kernelLabel = formatKernelLabel(meta.kernel_release, cfg.hide_kernel_suffix !== false);
 
   const stage1 = {
-    label: "Stage 1",
+    label: "Initrd",
     tookText: "9.4s",
     unitsText: tier === "basic" ? "14 units" : "28 units",
     failedCount: 0,
@@ -245,7 +260,7 @@ export function buildSimulatedScene(
       role: "reached_stage",
       name: "phase-100.target",
       kind: "target",
-      desc: "Bootstrap & Core Services",
+      desc: "Bootstrap & Package Manager",
       elapsedMs: 0,
     });
     treeRows.push({
@@ -253,7 +268,7 @@ export function buildSimulatedScene(
       role: "current_stage",
       name: "phase-200.target",
       kind: "target",
-      desc: "Activity & Package Manager",
+      desc: "Core & System Services",
       elapsedMs: 0,
     });
     treeRows.push({
@@ -268,7 +283,7 @@ export function buildSimulatedScene(
       prefix: "   │  ├─ ",
       role: "running_unit",
       name: tier === "full" ? "APK & APEX Package Scan" : "PackageManagerService",
-      kind: "scope",
+      kind: tier === "full" ? "scope" : "service",
       desc: "/system, /product, /data/app",
       elapsedMs: 1420,
     });
@@ -329,16 +344,14 @@ export function buildSimulatedScene(
       logs: ["[WARN] wifisar exited while probing SAR table"],
     },
   ];
-  const failures = cfg.show_failures
-    ? candidateFailures.filter((f) => !ignored.has(f.name))
-    : [];
+  const failures = candidateFailures.filter((f) => !ignored.has(f.name));
 
   const hideMs = Number(cfg.hide_shorter_ms) || 0;
   const maxRuns = Math.max(1, Math.min(12, Number(cfg.max_timeline_runs) || 5));
 
   const milestones: SceneMilestone[] = [
     {
-      label: `Stage 1 (${stage1.unitsText})`,
+      label: `${stage1.label} (${stage1.unitsText})`,
       fromSec: 0,
       toSec: 9.4,
     },
@@ -372,14 +385,14 @@ export function buildSimulatedScene(
     hostLabel,
     sysLabel,
     kernelLabel,
-    nowSec: 17.8,
+    nowSec,
     stage1EndSec: 9.4,
     hideMs,
     maxRuns,
     stage1,
     stage2,
     treeRows,
-    failures,
+    failures: cfg.show_failures ? failures : [],
     milestones,
     finishedCandidates,
     runningRuns,
@@ -413,10 +426,10 @@ export function buildSnapshotScene(
   rep: BootReport,
   atMs: number,
   meta: CompatMeta = {},
-  hardwareTier?: string
+  hardwareTier?: string,
+  nerdFontLoaded = true
 ): TuiScene {
   const tier = computeEffectiveTier(cfg, hardwareTier);
-  const g = resolveSceneGlyphs(cfg);
 
   const hostLabel = (cfg.custom_host || "").trim() || rep.host || meta.host_label || "OnePlus 13";
   const sysLabel = (cfg.custom_system || "").trim() || rep.system || meta.rom_label || "ColorOS 16";
@@ -425,6 +438,7 @@ export function buildSnapshotScene(
 
   const totalMs = Math.max(1000, Number(rep.total_ms) || 18000);
   const clampedMs = Math.max(0, Math.min(totalMs, Number(atMs) || 0));
+  const g = resolveSceneGlyphs(cfg, clampedMs, nerdFontLoaded);
   const nowSec = clampedMs / 1000;
   const rawStage1Ms = Number(rep.stage1_ms);
   const stage1EndMs = Math.max(
@@ -494,18 +508,18 @@ export function buildSnapshotScene(
     }
   }
 
-  const s1TotalCount = filtered.filter((n) => n.stage === "stage1").length;
+  const s1DoneCount = doneNodes.filter((n) => n.stage === "stage1").length;
   const s1FailedCount = failNodes.filter((n) => n.stage === "stage1").length;
   const stage1 = {
-    label: "Stage 1",
+    label: "Initrd",
     tookText: `${(inStage1 ? nowSec : stage1EndSec).toFixed(1)}s`,
-    unitsText: `${s1TotalCount} units`,
+    unitsText: s1DoneCount === 1 ? "1 unit" : `${s1DoneCount} units`,
     failedCount: s1FailedCount,
     running: inStage1,
   };
   const stage2 = inStage1
     ? {
-        label: "Stage 1",
+        label: "Initrd",
         elapsedText: `${nowSec.toFixed(1)}s`,
       }
     : {
@@ -513,7 +527,7 @@ export function buildSnapshotScene(
         elapsedText: `${Math.max(0, (clampedMs - stage1EndMs) / 1000).toFixed(1)}s`,
       };
 
-  const keepFinishedMs = Math.max(0, Number(cfg.keep_finished_ms) || 1600);
+  const keepFinishedMs = Math.max(0, cfg.keep_finished_ms ?? 1600);
   const activeStage = inStage1 ? "stage1" : "stage2";
   const hasStage2 = filtered.some((n) => n.stage === "stage2");
   const treeStage = isFinalSummary && hasStage2 ? "stage2" : activeStage;
@@ -551,6 +565,8 @@ export function buildSnapshotScene(
         item,
         elapsedMs: Math.max(0, clampedMs - item.startMs),
       });
+    } else if (item.failed && item.finishMs <= clampedMs) {
+      group.visible.push({ role: "failed_unit", item, elapsedMs: 0 });
     } else if (recentlyDone) {
       group.visible.push({
         role: "done_unit",
@@ -568,22 +584,28 @@ export function buildSnapshotScene(
   }
 
   const treeRows: SceneTreeRow[] = [];
+  let currentStageFound = false;
   for (const group of groups.values()) {
     const hasRunning = group.all.some((it) => it.startMs <= clampedMs && it.finishMs > clampedMs);
-    const allFinished = group.all.length > 0 && group.all.every((it) => it.finishMs <= clampedMs);
-    const stageRole: TreeRowRole = hasRunning
-      ? "current_stage"
-      : allFinished
-      ? "reached_stage"
-      : "upcoming_stage";
+    const allFinished = group.all.every((it) => it.finishMs <= clampedMs);
+    if (group.visible.length === 0) continue;
 
-    if (group.visible.length === 0 && !allFinished) continue;
+    // Only a top-level target is a stage. A service/scope with children is
+    // still a unit, and retains its kind tag and unit marker.
+    const kind = inferUnitKind(group.parent, false);
+    let role: TreeRowRole;
+    if (kind === "target") {
+      role = allFinished ? "reached_stage" : currentStageFound ? "upcoming_stage" : "current_stage";
+      if (role === "current_stage") currentStageFound = true;
+    } else {
+      role = hasRunning ? "running_unit" : allFinished ? "done_unit" : "waiting_unit";
+    }
 
     treeRows.push({
       prefix: "   ├─ ",
-      role: stageRole,
+      role,
       name: group.parent,
-      kind: inferUnitKind(group.parent, false),
+      kind,
       desc: `${group.all.length} unit${group.all.length === 1 ? "" : "s"}`,
       elapsedMs: 0,
     });
@@ -621,24 +643,18 @@ export function buildSnapshotScene(
   const hideMs = Number(cfg.hide_shorter_ms) || 0;
   const maxRuns = Math.max(1, Math.min(12, Number(cfg.max_timeline_runs) || 5));
 
-  const milestones: SceneMilestone[] =
-    clampedMs > 0
-      ? [
-          {
-            label: `Stage 1 (${stage1.unitsText})`,
-            fromSec: 0,
-            toSec: Math.min(nowSec, stage1EndSec),
-          },
-        ]
-      : [];
+  const milestones: SceneMilestone[] = inStage1
+    ? []
+    : [{ label: `${stage1.label} (${stage1.unitsText})`, fromSec: 0, toSec: stage1EndSec }];
 
-  const finishedCandidates: SceneFinishedRun[] = doneNodes
+  const finishedCandidates: SceneFinishedRun[] = [...doneNodes, ...failNodes]
     .filter((item) => item.durMs >= hideMs)
     .map((item) => ({
       label: item.label,
       fromSec: item.startMs / 1000,
       toSec: item.finishMs / 1000,
       durMs: item.durMs,
+      failed: item.failed,
     }));
 
   const runningRuns: SceneRunningRun[] = runNodes.map((item) => ({

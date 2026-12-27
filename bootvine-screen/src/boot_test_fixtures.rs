@@ -1,8 +1,8 @@
 use std::{iter::once, time::Duration};
 
 use crate::boot_model::{
-    ActiveState, Activity, BootState, JobKind, ManagerVocabulary, Phase, TransitionTime, TreeRow,
-    UnitDescription, UnitFacts, UnitKind, UnitTimeouts, flatten_forest,
+    ActiveState, Activity, BootJobs, BootTreeNode, JobKind, ManagerVocabulary, Phase,
+    TransitionTime, UnitDescription, UnitFacts, UnitKind, UnitTimeouts,
 };
 
 pub(crate) const MS: Duration = Duration::from_millis(1);
@@ -122,8 +122,8 @@ pub(crate) fn queued_boot(
     phase: Phase,
     queued_at: Duration,
     units: impl IntoIterator<Item = QueuedUnit>,
-) -> BootState {
-    let mut state = BootState::new(phase, &test_vocabulary());
+) -> BootJobs {
+    let mut state = BootJobs::new(phase, &test_vocabulary());
     units.into_iter().zip(1..).for_each(|(unit, id)| {
         if id == 1 {
             state.set_root(unit.facts.name.clone());
@@ -133,7 +133,7 @@ pub(crate) fn queued_boot(
     state
 }
 
-pub(crate) fn nested_boot_sample() -> BootState {
+pub(crate) fn nested_boot_sample() -> BootJobs {
     queued_boot(
         Phase::Host,
         500 * MS,
@@ -152,24 +152,24 @@ pub(crate) fn nested_boot_sample() -> BootState {
     )
 }
 
-pub(crate) fn queue_unit(state: &mut BootState, id: u32, unit: QueuedUnit, queued_at: Duration) {
+pub(crate) fn queue_unit(state: &mut BootJobs, id: u32, unit: QueuedUnit, queued_at: Duration) {
     let name = unit.facts.name.clone();
     state.track_unit(unit.facts, unit.activity);
     state.queue_job(id, &name, unit.kind, queued_at);
 }
 
-pub(crate) fn waiting_rows(state: &BootState) -> Vec<TreeRow> {
-    flatten_forest(state.waiting_forest(Duration::MAX))
-}
-
-pub(crate) fn tree_outline(rows: &[TreeRow]) -> Vec<String> {
-    rows.iter()
-        .map(|row| {
-            let chained_labels: Vec<_> = once(row.label.as_str())
-                .chain(row.chain.iter().map(String::as_str))
+pub(crate) fn tree_outline(forest: &[BootTreeNode]) -> Vec<String> {
+    fn append_nodes(rows: &mut Vec<String>, nodes: &[BootTreeNode], depth: usize) {
+        for node in nodes {
+            let labels: Vec<_> = once(node.summary().display_label.as_str())
+                .chain(node.folded_chain().iter().map(String::as_str))
                 .collect();
-            let chain = chained_labels.join(" > ");
-            format!("{}{chain}", "  ".repeat(row.depth))
-        })
-        .collect()
+            rows.push(format!("{}{}", "  ".repeat(depth), labels.join(" > ")));
+            append_nodes(rows, node.child_nodes(), depth + 1);
+        }
+    }
+
+    let mut rows = Vec::new();
+    append_nodes(&mut rows, forest, 0);
+    rows
 }

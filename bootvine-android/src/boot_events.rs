@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs, str::from_utf8, time::Duration};
 
-use bootvine_screen::boot_model::boot_origin::{BootOrigin, OriginDetail};
+use bootvine_screen::boot_model::boot_origin::{BootOrigin, BootedGeneration, SystemName};
 
 use crate::{android_config::OriginOverrides, boot_report::TimeSource};
 
@@ -1548,6 +1548,14 @@ fn format_friendly_system(p: &ParsedOriginProps) -> Option<String> {
     }
 }
 
+pub(crate) fn system_label(system: &SystemName) -> String {
+    match system {
+        SystemName::OsRelease { pretty_name } => pretty_name.clone(),
+        SystemName::NixOs { version } => format!("NixOS {version}"),
+        SystemName::Unknown => "Android".to_owned(),
+    }
+}
+
 #[must_use]
 pub fn extract_boot_origin(props_text: &str, uname_release: &str) -> BootOrigin {
     extract_boot_origin_with_options(props_text, uname_release, &OriginOverrides::default())
@@ -1591,8 +1599,10 @@ pub fn extract_boot_origin_with_options(
 
     BootOrigin {
         host,
-        system: system.map_or(OriginDetail::Unknown, OriginDetail::Known),
-        generation: OriginDetail::Unknown,
+        system: system.map_or(SystemName::Unknown, |pretty_name| SystemName::OsRelease {
+            pretty_name,
+        }),
+        generation: BootedGeneration::Unknown,
         kernel,
     }
 }
@@ -1948,7 +1958,9 @@ mod tests {
         assert_eq!(origin.host, "OnePlus 13 (CPH2653)");
         assert_eq!(
             origin.system,
-            OriginDetail::Known("ColorOS 16.0.7.201(EX01)".to_owned())
+            SystemName::OsRelease {
+                pretty_name: "ColorOS 16.0.7.201(EX01)".to_owned()
+            }
         );
         assert_eq!(origin.kernel, "Linux 6.6.144-android15");
 
@@ -1957,7 +1969,9 @@ mod tests {
         assert_eq!(mi_origin.host, "Xiaomi 15 Pro (2410DPN6CC)");
         assert_eq!(
             mi_origin.system,
-            OriginDetail::Known("Xiaomi HyperOS OS2.0.102.0.VOBCNXM".to_owned())
+            SystemName::OsRelease {
+                pretty_name: "Xiaomi HyperOS OS2.0.102.0.VOBCNXM".to_owned()
+            }
         );
 
         let trimmed_origin = extract_boot_origin(mi_props, "  6.6.50-android15\n");
@@ -1991,7 +2005,9 @@ mod tests {
         assert_eq!(origin.host, "Xiaomi 15 Pro (haotian)");
         assert_eq!(
             origin.system,
-            OriginDetail::Known("Xiaomi HyperOS OS4.0.4.0.WOBCNXM".to_owned())
+            SystemName::OsRelease {
+                pretty_name: "Xiaomi HyperOS OS4.0.4.0.WOBCNXM".to_owned()
+            }
         );
 
         let mixed_bytes = b"[ro.good.one]: [ok]\n[ro.bad]: [\xff\xfe]\n[ro.good.two]: [37]";
@@ -2015,7 +2031,9 @@ mod tests {
         assert_eq!(layered_origin.host, "Xiaomi haotian");
         assert_eq!(
             layered_origin.system,
-            OriginDetail::Known("ODM_DISPLAY_1.0".to_owned())
+            SystemName::OsRelease {
+                pretty_name: "ODM_DISPLAY_1.0".to_owned()
+            }
         );
     }
 

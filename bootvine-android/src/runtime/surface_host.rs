@@ -17,6 +17,7 @@ use bootvine_android::{
     frame_protocol::MAX_GRID_CELLS,
     monotonic_clock::monotonic_now,
 };
+use bootvine_screen::screen_glyphs::Glyphs;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::AsFd,
@@ -521,6 +522,18 @@ pub(super) fn discover_zygote_runtime_env() -> ZygoteRuntimeEnv {
     }
 }
 
+// Use ASCII hex across app_process so supplementary glyphs survive JNI argv decoding.
+fn nerd_glyph_codepoints() -> String {
+    let mut symbols: Vec<_> = Glyphs::fitting(|_| true).drawn_symbols().collect();
+    symbols.sort_unstable();
+    symbols.dedup();
+    symbols
+        .into_iter()
+        .map(|symbol| format!("{:x}", u32::from(symbol)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub(super) fn build_surface_host_command(
     module_dir: &Path,
     cfg: &FullAndroidConfig,
@@ -554,6 +567,8 @@ pub(super) fn build_surface_host_command(
         .arg("bootvine.SurfaceHost")
         .arg("--font")
         .arg(&font_path)
+        .arg("--nerd-glyphs")
+        .arg(nerd_glyph_codepoints())
         .arg("--orientation")
         .arg(cfg.display.orientation.as_str())
         .arg("--columns")

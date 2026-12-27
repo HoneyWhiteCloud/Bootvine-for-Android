@@ -63,7 +63,7 @@ extra-daemons = []                   # Additional native init daemon names to tr
 ignored-failures = []                # Non-zero exit service names to ignore in the Failure panel
 
 [display]
-theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt"
+theme = "tokyo-night"                # "monet" | "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "oled-mono" | "phosphor-green" | "amber-crt" | "custom"
 style = "kmscon"                     # "kmscon" (rich Powerline/rounded) | "console" (classic Linux VT style)
 orientation = "auto"                 # "auto" (follow device: portrait phones / landscape tablets) | "portrait" | "landscape"
 # monet-seed = "#4f63ac"             # Optional fallback hex seed when theme = "monet" and system wallpaper seed is unreadable
@@ -83,6 +83,18 @@ pin-timeline = true                  # Reserve vertical height for Timeline so a
 max-timeline-runs = 5                # Maximum historical slow tasks shown in Timeline (1..=10)
 show-failures = true                 # Show non-zero exit service Failure diagnostic panel
 ```
+
+### Custom colors and fonts
+
+Set `theme = "custom"` in the existing `[display]` section of `config.toml`, then add or edit the color entries below. Integers from `0` through `15` select terminal palette slots. Legacy color names and hex strings also work. If you mix both formats, unspecified fields use the upstream slot defaults.
+
+```toml
+[colors.tree]
+failed-unit = 9
+running-unit = "#7dcfff"
+```
+
+With the `kmscon` style, `nerd-icons = "auto"` switches to the full Unicode set if any Nerd Font symbol is missing. Use `"always"` to force Nerd Font on a device with complete coverage or `"never"` to keep Unicode.
 
 ### RAM-Only Runtime Diagnostic Files
 
