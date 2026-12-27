@@ -2346,3 +2346,135 @@ test("formatNeuroVersionBadge appends Neuro-Channel codes without altering SemVe
   assert.equal(formatNeuroVersionBadge("dev-local"), "dev-local");
   assert.equal(formatNeuroVersionBadge(""), "");
 });
+
+test("uiStyle loads safely before paint, persists in v2 prefs, and never dirties TOML", () => {
+  const html = fs.readFileSync(path.join(WEBUI_DIR, "index.html"), "utf8");
+  const bootstrap = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const key = "bootvine_webui_prefs_v2";
+  for (const [raw, expected] of [
+    ["{", "md3"], ["null", "md3"], ["{}", "md3"],
+    ['{"uiStyle":"future"}', "md3"], ['{"uiStyle":"miuix","colorMode":"dark"}', "miuix"],
+  ]) {
+    const ctx = createWebUiContext({ initialLocalStorage: { [key]: raw } });
+    const attrs = {};
+    ctx.document.documentElement = { setAttribute: (k, v) => { attrs[k] = v; } };
+    vm.runInContext(bootstrap, ctx);
+    const { appStore, configStore } = ctx.__testExports;
+    assert.equal(attrs["data-ui-style"], expected);
+    assert.equal(appStore.uiPrefsSignal.peek().uiStyle, expected);
+    const before = configStore.tomlPreviewComputed.peek();
+    appStore.updateUiPrefs({ uiStyle: "miuix" });
+    assert.equal(JSON.parse(ctx.localStorage.getItem(key)).uiStyle, "miuix");
+    assert.equal(configStore.tomlPreviewComputed.peek(), before);
+    assert.equal(configStore.isDirtyComputed.peek(), false);
+    assert.equal("uiStyle" in configStore.draftConfigSignal.peek(), false);
+  }
+});
+
+test("Miuix maps all semantic tokens and keeps neutrals independent of dynamic accents", () => {
+  const { theme } = createWebUiContext().__testExports;
+  for (const dark of [false, true]) {
+    const standard = theme.generateMiuixScheme("#4f63ac", dark, false);
+    const dynamic = theme.generateMiuixScheme("#2b7a5b", dark, true);
+    const lime = theme.generateMiuixScheme("#bcff00", dark, true);
+    const channels = lime["--md-sys-color-primary"].slice(1).match(/../g).map((hex) => {
+      const v = parseInt(hex, 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    const lum = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    assert.ok(1.05 / (lum + 0.05) >= 4.5);
+    for (const key of theme.MANAGED_MD3_TOKENS) {
+      assert.ok(standard[key] && dynamic[key], key);
+      if (/surface|outline|background/.test(key)) assert.equal(dynamic[key], standard[key]);
+    }
+    assert.equal(standard["--md-sys-color-background"], dark ? "#000000" : "#F7F7F7");
+    assert.equal(standard["--md-sys-color-surface-container-low"], dark ? "#242424" : "#FFFFFF");
+    assert.equal(standard["--md-sys-color-primary"], dark ? "#277AF7" : "#3482FF");
+    assert.equal(standard["--md-sys-color-tertiary-container"], dark ? "#2B3B54" : "#EAF2FF");
+    assert.notEqual(dynamic["--md-sys-color-primary"], standard["--md-sys-color-primary"]);
+    assert.notEqual(dynamic["--md-sys-color-primary-container"], standard["--md-sys-color-primary-container"]);
+  }
+});
+
+test("Miuix switches live between standard, host Monet and custom colors, then restores MD3", () => {
+  const props = {};
+  const ctx = createWebUiContext({
+    documentImpl: { documentElement: {
+      setAttribute(k, v) { props[k] = v; },
+      style: { setProperty(k, v) { props[k] = v; }, removeProperty(k) { delete props[k]; } },
+    } },
+    matchMediaImpl: () => ({ matches: false }),
+  });
+  const { appStore: store, overlayHistory: history, theme } = ctx.__testExports;
+  store.updateUiPrefs({ uiStyle: "miuix" });
+  history.applyDynamicTheme();
+  assert.equal(props["data-ui-style"], "miuix");
+  const primary = "--md-sys-color-primary";
+  const bg = "--md-sys-color-background";
+  assert.equal(props[primary], "#3482FF");
+  store.hostMonetTokensSignal.value = { [primary]: "rgb(0, 128, 96)", [bg]: "#abcdef" };
+  history.applyDynamicTheme();
+  assert.equal(props[primary], theme.generateMiuixScheme("#008060", false, true)[primary]);
+  assert.equal(props[bg], "#F7F7F7");
+  store.updateUiPrefs({ seedSource: "#8f4965" });
+  history.applyDynamicTheme();
+  assert.equal(props[primary], theme.generateMiuixScheme("#8f4965", false, true)[primary]);
+  store.updateUiPrefs({ uiStyle: "md3", seedSource: "monet" });
+  history.applyMd3DynamicTheme();
+  assert.equal(props["data-ui-style"], "md3");
+  assert.equal(props[bg], "#abcdef");
+});
+
+test("all three locales expose the style selector labels", () => {
+  const { BOOTVINE_I18N } = createWebUiContext().__testExports;
+  for (const lang of ["zh-CN", "zh-TW", "en"]) {
+    for (const key of ["label_ui_style", "style_md3", "style_miuix"]) {
+      assert.ok(BOOTVINE_I18N[lang][key]?.trim(), lang + " " + key);
+    }
+  }
+});
+
+test("Folme variables follow response and damping while older WebViews keep the fallback", () => {
+  const props = {};
+  const ctx = createWebUiContext({
+    documentImpl: { documentElement: { style: { setProperty(k, v) { props[k] = v; } } } },
+  });
+  const { overlayHistory } = ctx.__testExports;
+  assert.equal(overlayHistory.installSpringCssVariables().supportsLinearEasing, false);
+  assert.deepEqual(props, {});
+  ctx.CSS = { supports: () => true };
+  overlayHistory.installSpringCssVariables();
+  for (const [key, damping, response] of [
+    ["spatial", 0.9, 0.34], ["dialog", 0.82, 0.30], ["control", 0.60, 0.346],
+  ]) {
+    assert.equal(props["--ease-folme-" + key],
+      overlayHistory.buildSpringLinear((2 * Math.PI / response) ** 2, damping, response));
+  }
+  assert.match(props["--ease-folme-control"], /1\.0[1-9]/);
+});
+
+test("locateSnapshotNode targets short and long windows, clamps bounds and survives report sync", () => {
+  const { simulatorStore: sim, configStore } = createWebUiContext().__testExports;
+  const report = { boot_id: "current", nodes: [{}], total_ms: 3000 };
+  assert.equal(sim.locateSnapshotNode({ ...report, nodes: [] }, {}), false);
+  assert.equal(sim.simSceneModeSignal.peek(), "demo");
+  for (const [start, duration, target] of [[500, 800, 900], [100, 12, 106], [2990, 250, 3000], [0, 0, 0]]) {
+    assert.ok(sim.locateSnapshotNode(report, { started_ms: start, duration_ms: duration }));
+    sim.syncSnapshotBoundsForReport(report);
+    assert.equal(sim.simSceneModeSignal.peek(), "snapshot");
+    assert.equal(sim.simScrubMsSignal.peek(), target);
+  }
+  assert.equal(configStore.isDirtyComputed.peek(), false);
+});
+
+test("dismissToast ignores stale swipe events after consecutive notifications", () => {
+  const { appStore } = createWebUiContext().__testExports;
+  appStore.showToast("one");
+  const old = appStore.toastSignal.peek().seq;
+  appStore.showToast("two");
+  appStore.dismissToast(old);
+  assert.equal(appStore.toastSignal.peek().visible, true);
+  assert.equal(appStore.toastSignal.peek().message, "two");
+  appStore.dismissToast(appStore.toastSignal.peek().seq);
+  assert.equal(appStore.toastSignal.peek().visible, false);
+});
