@@ -1,4 +1,4 @@
-import { useEffect } from "preact/hooks";
+import { useLayoutEffect } from "preact/hooks";
 import { suppressNextChipBlur } from "../core/chip-utils";
 import { langSignal, t } from "../core/i18n";
 import { syncDirtyHistoryGuard } from "../core/overlay-history";
@@ -17,28 +17,36 @@ export function FloatingSaveBar() {
   const changedCount = changedFieldCountComputed.value;
   const isSaving = isSavingSignal.value;
 
-  useEffect(() => {
+  const visible = isDirty || isSaving;
+  useLayoutEffect(() => {
     if (typeof document !== "undefined" && document.body) {
-      document.body.classList.toggle("has-save-dock", isDirty);
+      document.body.classList.toggle("has-save-dock", visible);
     }
     syncDirtyHistoryGuard(isDirty);
-  }, [isDirty]);
+  }, [isDirty, visible]);
 
   const label = isDirty
     ? t("save_prompt_count", { n: Math.max(1, changedCount) })
     : t("save_prompt");
 
   return (
-    <div class={isDirty ? "md-save-dock visible" : "md-save-dock"} id="saveBar">
+    <div
+      class={visible ? "md-save-dock visible" : "md-save-dock"}
+      id="saveBar"
+      inert={!visible}
+      aria-hidden={!visible}
+      aria-busy={isSaving}
+    >
       <div class="md-save-dock-inner">
         <span class="save-label" id="saveBarLabel">
-          {label}
+          {isSaving ? t("save_busy") : label}
         </span>
         <div class="save-dock-actions">
           <button
             type="button"
             class="md-btn md-btn-tonal md-btn-compact"
             id="btnUndoConfig"
+            disabled={!isDirty || isSaving}
             onPointerDown={() => suppressNextChipBlur()}
             onClick={() => {
               if (undoConfig()) {
@@ -65,7 +73,7 @@ export function FloatingSaveBar() {
             type="button"
             class="md-btn md-btn-filled md-btn-compact"
             id="btnSaveConfig"
-            disabled={isSaving}
+            disabled={!isDirty || isSaving}
             onClick={() => {
               void saveConfigToDevice();
             }}

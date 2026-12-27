@@ -1,4 +1,4 @@
-import { useEffect } from "preact/hooks";
+import { useLayoutEffect } from "preact/hooks";
 import { langSignal, t } from "../core/i18n";
 import {
   browserPreviewBannerActiveSignal,
@@ -15,7 +15,7 @@ export function TopBannerStack() {
   const verdict = buildVerdictSignal.value;
   const dismissed = buildNoticeDismissedSignal.value;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     buildVerifyController.renderBanner();
   }, [verdict, dismissed, previewBannerActive, isNative, langSignal.value]);
 

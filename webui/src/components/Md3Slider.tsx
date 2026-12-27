@@ -68,6 +68,8 @@ export function Md3Slider({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const latestValue = useRef(value);
+  latestValue.current = value;
   const activeCleanupRef = useRef<(() => void) | null>(null);
   const badgeTapRef = useRef<{ at: number; x: number; y: number }>({ at: 0, x: 0, y: 0 });
 
@@ -83,14 +85,72 @@ export function Md3Slider({
     };
   }, []);
 
-  const stepSlider = (dir: -1 | 1) => {
-    if (disabled) return;
+  const repeatedButton = useRef<HTMLButtonElement | null>(null);
+  const stepValue = (start: number, dir: -1 | 1) => {
     const decimals = getStepPrecision(step);
     const effStep = Number.isFinite(step) && step > 0 ? step : 1;
-    const nextVal = Math.max(lo, Math.min(hi, Number((cur + dir * effStep).toFixed(decimals))));
-    if (Math.abs(nextVal - cur) > 1e-9) {
-      onCommitValue(nextVal);
-    }
+    return Math.max(lo, Math.min(hi, Number((start + dir * effStep).toFixed(decimals))));
+  };
+
+  const startRepeat = (e: JSX.TargetedPointerEvent<HTMLButtonElement>, dir: -1 | 1) => {
+    if (disabled || !e.isPrimary || e.button !== 0) return;
+    activeCleanupRef.current?.();
+    repeatedButton.current = null;
+    const button = e.currentTarget;
+    const pointerId = e.pointerId;
+    let current = cur;
+    let timer: ReturnType<typeof setTimeout>;
+    const stop = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("pointermove", checkBounds);
+      window.removeEventListener("blur", stop);
+      button.removeEventListener("pointerleave", release);
+      activeCleanupRef.current = null;
+      // Finalize the same continuous edit used by a drag, including on cancellation.
+      if (repeatedButton.current === button && latestValue.current === current) {
+        onCommitValue(current);
+      }
+    };
+    const release = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) stop();
+    };
+    const checkBounds = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      // Touch has implicit pointer capture and may not send pointerleave.
+      const rect = button.getBoundingClientRect();
+      if (
+        ev.clientX < rect.left || ev.clientX > rect.right ||
+        ev.clientY < rect.top || ev.clientY > rect.bottom
+      ) stop();
+    };
+    const repeat = () => {
+      const next = stepValue(current, dir);
+      if (button.disabled || latestValue.current !== current || next === current || button.closest("[inert]")) {
+        stop();
+        return;
+      }
+      repeatedButton.current = button;
+      current = next;
+      latestValue.current = next;
+      onInputValue(current);
+      if (current === lo || current === hi) stop();
+      else timer = setTimeout(repeat, 75);
+    };
+    activeCleanupRef.current = stop;
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("pointermove", checkBounds, { passive: true });
+    window.addEventListener("blur", stop);
+    button.addEventListener("pointerleave", release);
+    timer = setTimeout(repeat, 380);
+  };
+
+  const stepSlider = (e: JSX.TargetedMouseEvent<HTMLButtonElement>, dir: -1 | 1) => {
+    if (disabled || (e.detail !== 0 && repeatedButton.current === e.currentTarget)) return;
+    const next = stepValue(cur, dir);
+    if (next !== cur) onCommitValue(next);
   };
 
   const resetToDefault = () => {
@@ -357,6 +417,15 @@ export function Md3Slider({
           class="md-val-badge tabular"
           id={valBadgeId}
           title={t("slider_reset_hint")}
+          role="button"
+          tabIndex={disabled ? -1 : 0}
+          aria-disabled={disabled}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              resetToDefault();
+            }
+          }}
           onDblClick={(e) => {
             e.preventDefault();
             resetToDefault();
@@ -373,7 +442,9 @@ export function Md3Slider({
           data-dir="-1"
           aria-label={t("slider_step_dec")}
           disabled={disabled || cur <= lo + 1e-9}
-          onClick={() => stepSlider(-1)}
+          onPointerDown={(e) => startRepeat(e, -1)}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={(e) => stepSlider(e, -1)}
         >
           {"\u2212"}
         </button>
@@ -415,7 +486,9 @@ export function Md3Slider({
           data-dir="1"
           aria-label={t("slider_step_inc")}
           disabled={disabled || cur >= hi - 1e-9}
-          onClick={() => stepSlider(1)}
+          onPointerDown={(e) => startRepeat(e, 1)}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={(e) => stepSlider(e, 1)}
         >
           +
         </button>

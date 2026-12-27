@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { usePresence } from "./usePresence";
 import { dismissOverlay, pushOverlay } from "../core/overlay-history";
 
 export interface Md3ModalProps {
@@ -25,7 +26,11 @@ export function Md3Modal({
   onCloseRef.current = onClose;
   const closedByStackRef = useRef(false);
 
-  useEffect(() => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastContent = useRef<ComponentChildren>(null);
+  if (open) lastContent.current = children;
+
+  useLayoutEffect(() => {
     if (!open) return;
     closedByStackRef.current = false;
     const opener =
@@ -46,6 +51,9 @@ export function Md3Modal({
       opener
     );
 
+    const dialog = dialogRef.current;
+    dialog?.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+
     return () => {
       const wasStack = closedByStackRef.current;
       closedByStackRef.current = false;
@@ -55,7 +63,25 @@ export function Md3Modal({
     };
   }, [id, open, triggerEl]);
 
-  if (!open) return null;
+  const present = usePresence(open, dialogRef);
+  if (!present) {
+    lastContent.current = null;
+    return null;
+  }
+
+  const handleTab = (e: JSX.TargetedKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab" || !open) return;
+    const controls = e.currentTarget.querySelectorAll<HTMLElement>(
+      "button:not(:disabled), input:not(:disabled), [tabindex='0']"
+    );
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last) return;
+    if (e.target === (e.shiftKey ? first : last) || e.target === e.currentTarget) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  };
 
   const handleBackdropClick = (e: JSX.TargetedMouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) {
@@ -65,7 +91,11 @@ export function Md3Modal({
 
   return (
     <div
+      ref={dialogRef}
       class="md-modal-backdrop"
+      inert={!open}
+      aria-hidden={!open}
+      onKeyDown={handleTab}
       id={id}
       role="dialog"
       aria-modal="true"
@@ -73,7 +103,7 @@ export function Md3Modal({
       onClick={handleBackdropClick}
     >
       <div class={sheetClass ? `md-modal-sheet ${sheetClass}` : "md-modal-sheet"}>
-        {children}
+        {lastContent.current}
       </div>
     </div>
   );

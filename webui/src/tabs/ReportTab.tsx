@@ -1,5 +1,5 @@
 import { Fragment } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   bootBaselineSignal,
   clearBootBaseline,
@@ -21,6 +21,7 @@ import {
 import { langSignal, t } from "../core/i18n";
 import { bootReportSignal, showToast } from "../state/appStore";
 
+const COLLAPSED_NODE_COUNT = 30;
 const FILTER_DEFS: Array<{ id: NodeFilter; labelKey: string }> = [
   { id: "all", labelKey: "rep_filter_all" },
   { id: "stage1", labelKey: "rep_filter_s1" },
@@ -42,6 +43,12 @@ export function ReportTab() {
   const [isNarrowViewport, setIsNarrowViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 840 : true
   );
+  const nodesRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // The wide-screen explorer scrolls independently of the report.
+    if (nodesRef.current) nodesRef.current.scrollTop = 0;
+  }, [filter, searchQuery, sortMode, report]);
+
   const lastBootIdRef = useRef("");
 
   const curBootId = String(report?.boot_id ?? "");
@@ -97,9 +104,9 @@ export function ReportTab() {
     isNarrowViewport &&
     filter === "all" &&
     !searchQuery.trim() &&
-    sortedNodes.length > 30;
+    sortedNodes.length > COLLAPSED_NODE_COUNT;
   const shouldCollapse = canCollapseToggle && !expandedAll;
-  const visibleNodes = shouldCollapse ? sortedNodes.slice(0, 30) : sortedNodes;
+  const visibleNodes = shouldCollapse ? sortedNodes.slice(0, COLLAPSED_NODE_COUNT) : sortedNodes;
   const totalMsForBar = Math.max(1, rawTotalMs);
 
   const handleRefresh = async () => {
@@ -460,10 +467,11 @@ export function ReportTab() {
           class="md-input rep-search-input"
           id="repNodeSearch"
           value={searchQuery}
+          aria-label={t("rep_search_ph")}
           placeholder={t("rep_search_ph")}
           onInput={(e) => setSearchQuery(e.currentTarget.value)}
         />
-        <div class="rep-nodes-list" id="repNodesList">
+        <div ref={nodesRef} class="rep-nodes-list" id="repNodesList">
           {sortedNodes.length === 0 ? (
             <div class="rep-empty-state">{t("rep_nodes_empty")}</div>
           ) : (
@@ -521,7 +529,16 @@ export function ReportTab() {
                 <button
                   type="button"
                   class="md-btn md-btn-outlined rep-expand-nodes-btn"
-                  onClick={() => setExpandedAll((prev) => !prev)}
+                  aria-expanded={expandedAll}
+                  onClick={(e) => {
+                    const keyboard = e.detail === 0;
+                    setExpandedAll(!expandedAll);
+                    if (keyboard && !expandedAll) {
+                      requestAnimationFrame(() => {
+                        nodesRef.current?.querySelectorAll<HTMLButtonElement>(".rep-node-btn")[COLLAPSED_NODE_COUNT]?.focus();
+                      });
+                    }
+                  }}
                 >
                   {expandedAll
                     ? t("sim_mini_collapse")

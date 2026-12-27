@@ -1,6 +1,6 @@
-import { signal } from "@preact/signals";
+import { batch, signal } from "@preact/signals";
 import { t } from "../core/i18n";
-import type { BootReport } from "../core/types";
+import type { BootNode, BootReport } from "../core/types";
 import type { SimLayoutSummary } from "../engine/tui-canvas-renderer";
 
 export const DEFAULT_SIM_FONT_STACK =
@@ -52,6 +52,19 @@ export function syncSnapshotBoundsForReport(rep: BootReport | null): {
     simScrubMsSignal.value = Math.max(0, Math.min(totalMs, Number(simScrubMsSignal.peek()) || 0));
   }
   return { hasNodes: true, totalMs };
+}
+
+export function locateSnapshotNode(report: BootReport, node: BootNode): boolean {
+  if (!report.nodes?.length || !(report.total_ms > 0)) return false;
+  const start = Math.max(0, Number(node.started_ms) || 0);
+  const duration = Math.max(0, Number(node.duration_ms) || 0);
+  const midpoint = start + Math.round(duration / 2);
+  batch(() => {
+    syncSnapshotBoundsForReport(report);
+    simSceneModeSignal.value = "snapshot";
+    simScrubMsSignal.value = Math.min(report.total_ms, midpoint);
+  });
+  return true;
 }
 
 export function resolveThemeBadgeText(summary: SimLayoutSummary | null): string {

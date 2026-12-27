@@ -148,7 +148,7 @@
 .tui-sim-snapshot-bar {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   margin-bottom: 12px;
   padding: 10px 12px;
   border-radius: var(--shape-lg);
@@ -157,9 +157,7 @@
 }
 
 #simSnapshotBar[hidden],
-.tui-sim-snapshot-bar[hidden],
-#simScrubRow[hidden],
-.tui-scrub-row[hidden] {
+.tui-sim-snapshot-bar[hidden] {
   display: none !important;
 }
 
@@ -214,12 +212,21 @@
   font-weight: 600;
 }
 
-#simScrubRow,
+#simSnapshotBar {
+  scroll-margin-top: 12px;
+}
+
+@media (max-width: 839.98px) {
+  #simSnapshotBar {
+    scroll-margin-top: calc(12px + var(--banner-offset, 0px));
+  }
+}
+
 .tui-scrub-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 30px;
+  min-height: 0;
 }
 
 .tui-scrub-label {
@@ -230,14 +237,49 @@
   flex-shrink: 0;
 }
 
-#simTimelineScrubber,
-.tui-scrub-range {
+#simTimelineScrubber {
+  --scrub-track: var(--md-sys-color-surface-container-highest);
+  --scrub-height: 6px;
+  --scrub-thumb: var(--md-sys-color-primary);
   flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
+  min-width: 40px;
+  width: 100%;
+  height: 44px;
   margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
   accent-color: var(--md-sys-color-primary);
   cursor: pointer;
+}
+
+:root[data-ui-style="miuix"] #simTimelineScrubber {
+  --scrub-track: var(--miuix-slider);
+  --scrub-height: 28px;
+  --scrub-thumb: white;
+}
+
+#simTimelineScrubber::-webkit-slider-runnable-track {
+  height: var(--scrub-height);
+  border-radius: var(--shape-full);
+  background: linear-gradient(to right, var(--md-sys-color-primary) var(--scrub-pct),
+    var(--scrub-track) var(--scrub-pct));
+}
+
+#simTimelineScrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: calc((var(--scrub-height) - 18px) / 2);
+  background: var(--scrub-thumb);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+}
+
+#simTimelineScrubber:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+  border-radius: var(--shape-sm);
 }
 
 #simScrubTime,
@@ -420,7 +462,7 @@
   position: relative;
   overflow: hidden;
   flex: 0 0 auto;
-  min-height: 32px;
+  min-height: 40px;
   padding: 0 12px;
   border-radius: var(--shape-full);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -483,31 +525,6 @@
 
 #simMiniDock.is-collapsed #btnSimMiniToggle svg {
   transform: rotate(180deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  #simMiniDock {
-    transform: none;
-    transition:
-      opacity 120ms linear,
-      visibility 0ms linear 120ms;
-  }
-
-  #simMiniDock.is-visible {
-    transform: none;
-    transition:
-      visibility 0ms linear 0ms,
-      opacity 120ms linear;
-  }
-
-  #simMiniStage,
-  #simMiniDock .sim-mini-title,
-  #simMiniDock.is-collapsed #simMiniStage {
-    transform: none;
-    transition:
-      opacity 120ms linear,
-      max-height 120ms linear;
-  }
 }
 
 @media (max-width: 839.98px) and (max-height: 500px) {

@@ -12,7 +12,7 @@ import {
   openExternalUrl,
   parseLogLines,
 } from "../core/logs-service";
-import { bootLogTextSignal, showToast } from "../state/appStore";
+import { activeTabSignal, bootLogTextSignal, showToast } from "../state/appStore";
 import {
   hasPreservedColorsComputed,
   replaceDraftConfig,
@@ -43,6 +43,11 @@ export function LogsTab() {
     }
     setConfirmReset(false);
   };
+
+  const active = activeTabSignal.value === "panel-logs";
+  useEffect(() => {
+    if (!active) clearConfirm();
+  }, [active]);
 
   const handleResetDefaults = () => {
     if (!confirmReset) {

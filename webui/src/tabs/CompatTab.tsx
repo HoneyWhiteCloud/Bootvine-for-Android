@@ -114,32 +114,36 @@ function CheckCategoryCard({
         </div>
       </div>
 
-      <div class="check-stack" id={listId}>
-        {items.map((item) => {
-          const loc = localizeCheckItem(item, meta);
-          const pillCls = item.supported
-            ? "status-pill ok"
-            : item.required
-              ? "status-pill fail"
-              : "status-pill degraded";
-          const pillText = item.supported
-            ? t("pill_ok")
-            : item.required
-              ? t("pill_fail")
-              : t("pill_degraded");
-          return (
-            <div key={item.id} class={item.supported ? "check-row" : "check-row is-unmet"}>
-              <div class="check-main">
-                <div class="check-title">
-                  <span>{loc.name}</span>
-                  {item.required ? <span class="req-tag">{t("pill_req")}</span> : null}
+      <div class="reveal-grid" inert={isCollapsed} aria-hidden={isCollapsed}>
+        <div>
+          <div class="check-stack" id={listId}>
+            {items.map((item) => {
+              const loc = localizeCheckItem(item, meta);
+              const pillCls = item.supported
+                ? "status-pill ok"
+                : item.required
+                  ? "status-pill fail"
+                  : "status-pill degraded";
+              const pillText = item.supported
+                ? t("pill_ok")
+                : item.required
+                  ? t("pill_fail")
+                  : t("pill_degraded");
+              return (
+                <div key={item.id} class={item.supported ? "check-row" : "check-row is-unmet"}>
+                  <div class="check-main">
+                    <div class="check-title">
+                      <span>{loc.name}</span>
+                      {item.required ? <span class="req-tag">{t("pill_req")}</span> : null}
+                    </div>
+                    <div class="check-detail">{loc.detail}</div>
+                  </div>
+                  <span class={pillCls}>{pillText}</span>
                 </div>
-                <div class="check-detail">{loc.detail}</div>
-              </div>
-              <span class={pillCls}>{pillText}</span>
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        </div>
       </div>
     </article>
   );

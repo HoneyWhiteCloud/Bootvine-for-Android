@@ -6,12 +6,15 @@
   <title>Bootvine</title>
   <script>
     (() => {
+      let parsed = {};
       try {
-        const raw = localStorage.getItem("bootvine_webui_prefs_v2");
-        const mode = raw ? JSON.parse(raw).colorMode : "auto";
-        const dark = mode === "dark" || (mode !== "light" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
-        document.documentElement.setAttribute("data-scheme", dark ? "dark" : "light");
+        parsed = JSON.parse(localStorage.getItem("bootvine_webui_prefs_v2")) || {};
       } catch (_) {}
+      const uiStyle = parsed.uiStyle;
+      const mode = parsed.colorMode;
+      const dark = mode === "dark" || (mode !== "light" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+      document.documentElement.setAttribute("data-ui-style", uiStyle === "miuix" ? "miuix" : "md3");
+      document.documentElement.setAttribute("data-scheme", dark ? "dark" : "light");
     })();
   </script>
 </head>

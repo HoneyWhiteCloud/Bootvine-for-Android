@@ -2,6 +2,7 @@ import { effect } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { normalizeHexColor, normalizeOrientation } from "../core/bridge";
 import { buildDemoMockReport } from "../core/demo-data";
+import { prefersReducedMotion } from "../core/motion";
 import { langSignal, t } from "../core/i18n";
 import { generateMonetTuiPalette, resolveCanvasMonetSeedHex } from "../core/theme";
 import {
@@ -41,7 +42,6 @@ import {
   simSessionResSignal,
   simWallpaperEnabledSignal,
   simWallpaperUrlSignal,
-  syncSnapshotBoundsForReport,
 } from "../state/simulatorStore";
 import { Md3Select } from "./Md3Select";
 
@@ -102,6 +102,7 @@ export function SimulatorWorkbench() {
   const hasBootNodes = Boolean(
     bootReport && Array.isArray(bootReport.nodes) && bootReport.nodes.length > 0
   );
+  const showScrubber = hasBootNodes && sceneMode === "snapshot";
   const totalSnapshotMs = Math.max(1000, Number(bootReport?.total_ms) || 18000);
   const clampedScrubMs = Math.max(0, Math.min(totalSnapshotMs, Number(scrubMs) || 0));
 
@@ -204,8 +205,7 @@ export function SimulatorWorkbench() {
     const dispose = effect(() => {
       const tab = activeTabSignal.value;
       void draftConfigSignal.value;
-      const bootRep = bootReportSignal.value;
-      syncSnapshotBoundsForReport(bootRep);
+      void bootReportSignal.value;
       void compatReportSignal.value;
       void langSignal.value;
       void uiPrefsSignal.value;
@@ -327,6 +327,10 @@ export function SimulatorWorkbench() {
           class="tui-sim-btn"
           id="btnSimFade"
           onClick={() => {
+            if (prefersReducedMotion()) {
+              showToast(t("sim_reduced_motion"));
+              return;
+            }
             playFadePreview(draftConfigSignal.peek().fade_out_ms, () => {
               showToast(t("toast_fade_zero"));
             });
@@ -441,29 +445,35 @@ export function SimulatorWorkbench() {
           </button>
         </div>
 
-        <div
-          class={hasBootNodes && sceneMode === "snapshot" ? "tui-scrub-row" : "tui-scrub-row hidden"}
-          id="simScrubRow"
-          hidden={!hasBootNodes || sceneMode !== "snapshot"}
-        >
-          <span class="tui-scrub-label">{t("sim_scrub_label")}</span>
-          <input
-            type="range"
-            class="tui-scrub-range"
-            id="simTimelineScrubber"
-            min={0}
-            max={totalSnapshotMs}
-            step={50}
-            value={Math.round(clampedScrubMs)}
-            onInput={(e) => {
-              const rawVal = Number(e.currentTarget.value) || 0;
-              simScrubMsSignal.value =
-                totalSnapshotMs > 0 && rawVal + 50 > totalSnapshotMs ? totalSnapshotMs : rawVal;
-            }}
-          />
-          <span class="tui-scrub-time tabular" id="simScrubTime">
-            {(clampedScrubMs / 1000).toFixed(1)}s / {(totalSnapshotMs / 1000).toFixed(1)}s
-          </span>
+        <div class="reveal-grid" id="simScrubRow" inert={!showScrubber} aria-hidden={!showScrubber}>
+          <div class="tui-scrub-row">
+            <label class="tui-scrub-label" htmlFor="simTimelineScrubber">{t("sim_scrub_label")}</label>
+            <input
+              type="range"
+              class="tui-scrub-range"
+              id="simTimelineScrubber"
+              disabled={!showScrubber}
+              min={0}
+              max={totalSnapshotMs}
+              step={1}
+              value={Math.round(clampedScrubMs)}
+              style={{ "--scrub-pct": (clampedScrubMs / totalSnapshotMs) * 100 + "%" }}
+              onKeyDown={(e) => {
+                // Keep the original keyboard stride while allowing millisecond node locations.
+                const forward = e.key === "ArrowRight" || e.key === "ArrowUp";
+                if (!forward && e.key !== "ArrowLeft" && e.key !== "ArrowDown") return;
+                e.preventDefault();
+                const next = simScrubMsSignal.peek() + (forward ? 50 : -50);
+                simScrubMsSignal.value = Math.max(0, Math.min(totalSnapshotMs, next));
+              }}
+              onInput={(e) => {
+                simScrubMsSignal.value = Number(e.currentTarget.value);
+              }}
+            />
+            <span class="tui-scrub-time tabular" id="simScrubTime">
+              {(clampedScrubMs / 1000).toFixed(1)}s / {(totalSnapshotMs / 1000).toFixed(1)}s
+            </span>
+          </div>
         </div>
       </div>
 
