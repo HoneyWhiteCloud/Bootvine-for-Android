@@ -655,6 +655,8 @@ def is_non_module_change_path(raw_path: str) -> bool:
         ".gitignore",
         ".gitattributes",
         ".clippy.toml",
+        "scripts/neuro_channel.py",
+        "scripts/verify-module-zip.py",
         "scripts/test-webui-contracts.mjs",
         "scripts/test-surface-host-jvm.sh",
     }:
@@ -2277,6 +2279,8 @@ class NeuroChannelSelfTest(unittest.TestCase):
                     "CHANGELOG.md",
                     ".gitignore",
                     ".github/workflows/ci.yml",
+                    "scripts/neuro_channel.py",
+                    "scripts/verify-module-zip.py",
                     "scripts/test-webui-contracts.mjs",
                 ]
             )
