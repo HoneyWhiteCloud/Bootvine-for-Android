@@ -24,6 +24,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -606,6 +607,215 @@ def _run_git(repo_root: pathlib.Path, args: Sequence[str]) -> subprocess.Complet
         text=True,
         capture_output=True,
     )
+
+
+def _git_commit_exists(repo_root: pathlib.Path, rev: str) -> bool:
+    cleaned = (rev or "").strip()
+    if not cleaned or set(cleaned) == {"0"}:
+        return False
+    return _run_git(repo_root, ["cat-file", "-e", f"{cleaned}^{{commit}}"]).returncode == 0
+
+
+def _git_diff_names(repo_root: pathlib.Path, diff_spec: Sequence[str]) -> list[str] | None:
+    proc = _run_git(repo_root, ["-c", "core.quotePath=false", "diff", "--name-only", *diff_spec])
+    if proc.returncode != 0:
+        return None
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def normalize_repo_relpath(raw_path: str) -> str:
+    """Normalize a repository-relative path to POSIX slashes without leading './' or '/'."""
+    cleaned = (raw_path or "").replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
+def _is_root_readme(path: str) -> bool:
+    return path == "README.md" or (
+        path.startswith("README_") and path.endswith(".md") and "/" not in path
+    )
+
+
+def is_non_module_change_path(raw_path: str) -> bool:
+    """Return True if changing `raw_path` cannot alter the packaged Android module ZIP.
+
+    Note: `webui/**` is packaged into `webroot/` inside the module ZIP, so `webui/**`
+    returns False here (WebUI updates still qualify for scheduled [M] Nightly builds).
+    """
+    path = normalize_repo_relpath(raw_path)
+    if not path:
+        return False
+    if _is_root_readme(path):
+        return True
+    if path in {
+        "CHANGELOG.md",
+        "LICENSE",
+        "update.json",
+        ".gitignore",
+        ".gitattributes",
+        ".clippy.toml",
+        "scripts/test-webui-contracts.mjs",
+        "scripts/test-surface-host-jvm.sh",
+    }:
+        return True
+    if path.startswith(("docs/", ".github/", "scripts/fixtures/")):
+        return True
+    return False
+
+
+def has_rolling_module_changes(changed_paths: Sequence[str]) -> bool:
+    """Return True when at least one changed path affects the packaged module (including WebUI)."""
+    normalized = [normalize_repo_relpath(p) for p in changed_paths]
+    return any(p and not is_non_module_change_path(p) for p in normalized)
+
+
+def is_ci_android_build_skippable_path(raw_path: str) -> bool:
+    """Return True if `raw_path` does not require Job 2 Android NDK cross-compile & ZIP artifacts.
+
+    - `webui/**` and `scripts/test-webui-contracts.mjs` are already typechecked, built with
+      `STRIP_WEBUI_DEMO=1`, bundle-checked, and contract-tested in Job 1 (`lint-and-test`).
+    - `docs/STORE.md` and `module.yaml` intentionally return False so Job 2's KernelSU store
+      validator still runs whenever store metadata changes.
+    - `.github/workflows/**` intentionally returns False so CI workflow changes run end-to-end.
+    """
+    path = normalize_repo_relpath(raw_path)
+    if not path:
+        return False
+    if path.startswith("webui/") or path == "scripts/test-webui-contracts.mjs":
+        return True
+    if _is_root_readme(path):
+        return True
+    if path in {
+        "CHANGELOG.md",
+        "LICENSE",
+        "update.json",
+        ".gitignore",
+        ".gitattributes",
+    }:
+        return True
+    if path.startswith("docs/") and path != "docs/STORE.md":
+        return True
+    if path.startswith(".github/") and not path.startswith(".github/workflows/"):
+        return True
+    return False
+
+
+def evaluate_ci_android_build_scope(
+    event_name: str, changed_paths: Sequence[str] | None
+) -> tuple[bool, str]:
+    """Decide `(needs_android_build, reason)` for `.github/workflows/ci.yml`."""
+    ev = (event_name or "").strip()
+    if ev not in ("push", "pull_request"):
+        return (
+            True,
+            f"Event '{ev or 'unknown'}' always runs full Android NDK build & packaging.",
+        )
+    if changed_paths is None:
+        return (
+            True,
+            "Diff baseline unavailable; falling back to full Android NDK build & packaging.",
+        )
+    paths = [normalize_repo_relpath(p) for p in changed_paths if normalize_repo_relpath(p)]
+    if not paths:
+        return (
+            True,
+            "Diff reported zero changed files; falling back to full Android NDK build & packaging.",
+        )
+    non_skippable = [p for p in paths if not is_ci_android_build_skippable_path(p)]
+    if non_skippable:
+        sample = ", ".join(non_skippable[:3])
+        return (
+            True,
+            f"Native/packaging paths changed ({len(non_skippable)} file(s), e.g. {sample}); "
+            "running Android NDK build & packaging.",
+        )
+    return (
+        False,
+        f"All {len(paths)} changed file(s) are WebUI or non-packaging docs/metadata; "
+        "skipping Android NDK cross-compile & CI ZIP artifacts.",
+    )
+
+
+def resolve_ci_changed_paths(
+    repo_root: pathlib.Path,
+    event_name: str,
+    before_sha: str = "",
+    after_sha: str = "",
+    pr_base_sha: str = "",
+    pr_head_sha: str = "",
+) -> list[str] | None:
+    """Resolve changed file list for `push` or `pull_request`, or None when unavailable."""
+    ev = (event_name or "").strip()
+    if ev == "pull_request":
+        if _git_commit_exists(repo_root, pr_base_sha) and _git_commit_exists(
+            repo_root, pr_head_sha
+        ):
+            return _git_diff_names(repo_root, [f"{pr_base_sha.strip()}...{pr_head_sha.strip()}"])
+        if _git_commit_exists(repo_root, "HEAD^1") and _git_commit_exists(repo_root, "HEAD^2"):
+            return _git_diff_names(repo_root, ["HEAD^1...HEAD^2"])
+        if _git_commit_exists(repo_root, pr_base_sha) and _git_commit_exists(repo_root, "HEAD"):
+            return _git_diff_names(repo_root, [f"{pr_base_sha.strip()}...HEAD"])
+        return None
+    if ev == "push":
+        before_clean = (before_sha or "").strip()
+        if not _git_commit_exists(repo_root, before_clean):
+            return None
+        after_clean = (after_sha or "").strip()
+        target_rev = after_clean if _git_commit_exists(repo_root, after_clean) else "HEAD"
+        if not _git_commit_exists(repo_root, target_rev):
+            return None
+        return _git_diff_names(repo_root, [before_clean, target_rev])
+    return None
+
+
+def select_nearest_merged_release_tag(
+    repo_root: pathlib.Path, min_offset: int = 1
+) -> tuple[str, str]:
+    """Find `(tag_name, commit_sha)` of the closest merged SemVer release tag on `HEAD`."""
+    rev_proc = _run_git(repo_root, ["rev-list", "HEAD"])
+    if rev_proc.returncode != 0:
+        return "", ""
+    ancestry_index = {
+        sha.strip(): idx
+        for idx, sha in enumerate(rev_proc.stdout.splitlines())
+        if sha.strip()
+    }
+    if not ancestry_index:
+        return "", ""
+
+    refs_proc = _run_git(
+        repo_root,
+        [
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname) %(*objectname)",
+            "refs/tags/v*",
+        ],
+    )
+    if refs_proc.returncode != 0:
+        return "", ""
+
+    best_key: tuple[int, int, str] | None = None
+    best_pair = ("", "")
+    for raw_line in refs_proc.stdout.splitlines():
+        parts = raw_line.split()
+        if len(parts) < 2:
+            continue
+        tag_name = parts[0].strip()
+        commit_sha = (parts[2] if len(parts) > 2 and parts[2] else parts[1]).strip()
+        if commit_sha not in ancestry_index:
+            continue
+        try:
+            parsed = parse_semver_tag(tag_name)
+        except NeuroChannelError:
+            continue
+        if parsed.offset < min_offset:
+            continue
+        cand_key = (ancestry_index[commit_sha], -parsed.version_code, tag_name)
+        if best_key is None or cand_key < best_key:
+            best_key = cand_key
+            best_pair = (tag_name, commit_sha)
+    return best_pair
 
 
 def read_annotated_tag_message(repo_root: pathlib.Path, tag: str) -> tuple[str, str, str]:
@@ -1480,6 +1690,25 @@ def cmd_resolve_rolling(args: argparse.Namespace) -> int:
                 f"Immutable date tag {parsed.tag} already exists for today ({date_str}); "
                 "skipping scheduled rolling build."
             )
+        else:
+            min_baseline_offset = 4000 if norm_channel == "M" else 1
+            if event_name == "schedule":
+                base_tag, base_sha = select_nearest_merged_release_tag(
+                    repo_root, min_offset=min_baseline_offset
+                )
+                if not base_sha:
+                    base_tag, base_sha = last_rolling_tag, last_rolling_sha
+            else:
+                base_tag, base_sha = last_rolling_tag, last_rolling_sha
+
+            if base_sha:
+                diff_paths = _git_diff_names(repo_root, [base_sha, "HEAD"])
+                if diff_paths is not None and not has_rolling_module_changes(diff_paths):
+                    should_build = False
+                    skip_reason = (
+                        f"Only non-module docs/metadata changed on HEAD ({head_sha[:7]}) "
+                        f"since {base_tag}; skipping rolling build."
+                    )
 
     if should_build and not dry_run and tag_exists:
         raise NeuroChannelError(
@@ -1507,6 +1736,33 @@ def cmd_resolve_rolling(args: argparse.Namespace) -> int:
             "version_code": str(parsed.version_code),
             "expected_asset": asset_name,
             "dry_run": "true" if dry_run else "false",
+        }
+    )
+    return 0
+
+
+def cmd_resolve_ci_scope(args: argparse.Namespace) -> int:
+    repo_root = pathlib.Path(args.repo_root).resolve()
+    event_name = os.environ.get("EVENT_NAME", "workflow_dispatch").strip()
+    before_sha = os.environ.get("BEFORE_SHA", "").strip()
+    after_sha = os.environ.get("AFTER_SHA", "").strip()
+    pr_base_sha = os.environ.get("PR_BASE_SHA", "").strip()
+    pr_head_sha = os.environ.get("PR_HEAD_SHA", "").strip()
+
+    changed_paths = resolve_ci_changed_paths(
+        repo_root=repo_root,
+        event_name=event_name,
+        before_sha=before_sha,
+        after_sha=after_sha,
+        pr_base_sha=pr_base_sha,
+        pr_head_sha=pr_head_sha,
+    )
+    needs_build, reason = evaluate_ci_android_build_scope(event_name, changed_paths)
+    print(f"CI build scope: needs_android_build={str(needs_build).lower()} ({reason})")
+    write_github_outputs(
+        {
+            "needs_android_build": "true" if needs_build else "false",
+            "skip_reason": reason,
         }
     )
     return 0
@@ -1956,6 +2212,175 @@ class NeuroChannelSelfTest(unittest.TestCase):
                 payload[:-1] + b"X", len(payload), expected_sha
             )
 
+    def test_ci_scope_and_rolling_module_path_filters(self) -> None:
+        # 1. Pure WebUI or non-validator docs/metadata skip CI Job 2 Android NDK build
+        for ev in ("push", "pull_request"):
+            needs, reason = evaluate_ci_android_build_scope(
+                ev,
+                [
+                    "webui/index.html",
+                    "webui/src/components/AppShell.tsx",
+                    "webui/src/styles/styles.css",
+                    "scripts/test-webui-contracts.mjs",
+                ],
+            )
+            self.assertFalse(needs, reason)
+
+            needs_docs, reason_docs = evaluate_ci_android_build_scope(
+                ev,
+                [
+                    "README.md",
+                    "README_TW.md",
+                    "docs/en/USAGE.md",
+                    "docs/assets/boot-canvas.png",
+                    "CHANGELOG.md",
+                    ".gitignore",
+                    ".github/ISSUE_TEMPLATE/bug.yml",
+                ],
+            )
+            self.assertFalse(needs_docs, reason_docs)
+
+        # 2. Any native, packaging, store-manifest, or workflow path forces full CI build
+        must_build_paths = [
+            ["bootvine-android/src/lib.rs"],
+            ["bootvine-screen/src/lib.rs"],
+            ["android-surface-host/src/bootvine/SurfaceHost.java"],
+            ["packaging/ksu-module/customize.sh"],
+            ["packaging/ksu-module/module.prop", "webui/index.html"],
+            ["Cargo.lock"],
+            ["module.yaml"],
+            ["docs/STORE.md"],
+            [".github/workflows/ci.yml"],
+            ["scripts/build-android-module.sh"],
+            ["webui/src/main.ts", "bootvine-android/src/runtime.rs"],
+        ]
+        for paths in must_build_paths:
+            with self.subTest(paths=paths):
+                needs, _ = evaluate_ci_android_build_scope("push", paths)
+                self.assertTrue(needs)
+
+        # 3. Manual dispatch, missing baseline, or empty diff fail-safe to full CI build
+        self.assertTrue(
+            evaluate_ci_android_build_scope("workflow_dispatch", ["webui/index.html"])[0]
+        )
+        self.assertTrue(evaluate_ci_android_build_scope("push", None)[0])
+        self.assertTrue(evaluate_ci_android_build_scope("push", [])[0])
+
+        # 4. Option A rolling Nightly policy: docs/metadata skip, WebUI & native build
+        self.assertFalse(
+            has_rolling_module_changes(
+                [
+                    "README.md",
+                    "README_EN.md",
+                    "docs/STORE.md",
+                    "docs/zh-TW/USAGE.md",
+                    "CHANGELOG.md",
+                    ".gitignore",
+                    ".github/workflows/ci.yml",
+                    "scripts/test-webui-contracts.mjs",
+                ]
+            )
+        )
+        self.assertFalse(has_rolling_module_changes([]))
+        self.assertTrue(has_rolling_module_changes(["webui/src/styles/styles.css"]))
+        self.assertTrue(
+            has_rolling_module_changes(["README.md", "webui/src/components/TopAppBar.tsx"])
+        )
+        self.assertTrue(has_rolling_module_changes(["bootvine-android/src/lib.rs"]))
+        self.assertTrue(has_rolling_module_changes(["packaging/ksu-module/action.sh"]))
+
+    def test_git_repo_ci_scope_and_rolling_idle_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            repo = tmp_dir / "repo"
+            repo.mkdir()
+            self.assertEqual(_run_git(repo, ["init", "-b", "main"]).returncode, 0)
+            _run_git(repo, ["config", "user.name", "Test"])
+            _run_git(repo, ["config", "user.email", "test@example.com"])
+            _run_git(repo, ["config", "commit.gpgsign", "false"])
+            _run_git(repo, ["config", "tag.gpgsign", "false"])
+
+            def write_and_commit(files: Mapping[str, str], msg: str) -> str:
+                for rel, content in files.items():
+                    target = repo / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+                self.assertEqual(_run_git(repo, ["add", "-A"]).returncode, 0)
+                self.assertEqual(_run_git(repo, ["commit", "-m", msg]).returncode, 0)
+                return _run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+
+            c_base = write_and_commit(
+                {
+                    "packaging/ksu-module/module.prop": "id=bootvine\nversion=v0.3.3-rc.2\nversionCode=3038002\n",
+                    "bootvine-android/src/lib.rs": "pub fn ok() {}\n",
+                    "webui/index.html": "<html>v0.3.3-rc.2</html>\n",
+                },
+                "chore(release): v0.3.3-rc.2",
+            )
+            self.assertEqual(_run_git(repo, ["tag", "v0.3.3-rc.2", c_base]).returncode, 0)
+
+            # Canary tag on c_base must not outrank v0.3.3-rc.2 for Nightly [M] baseline
+            self.assertEqual(
+                select_nearest_merged_release_tag(repo, min_offset=4000),
+                ("v0.3.3-rc.2", c_base),
+            )
+
+            # Commit 1: pure docs + .gitignore change
+            c_docs = write_and_commit(
+                {"README.md": "# Bootvine\n", ".gitignore": "/.bootvine/\n"},
+                "docs: update readme and gitignore",
+            )
+            self.assertEqual(
+                resolve_ci_changed_paths(repo, "push", before_sha=c_base, after_sha=c_docs),
+                [".gitignore", "README.md"],
+            )
+            self.assertFalse(
+                evaluate_ci_android_build_scope(
+                    "push",
+                    resolve_ci_changed_paths(repo, "push", before_sha=c_base, after_sha=c_docs),
+                )[0]
+            )
+
+            # Scheduled Nightly after docs-only commit since v0.3.3-rc.2 must idle-skip
+            out_file = tmp_dir / "gh_out.txt"
+            old_env = os.environ.copy()
+            try:
+                os.environ.update(
+                    {
+                        "GITHUB_OUTPUT": str(out_file),
+                        "EVENT_NAME": "schedule",
+                        "INPUT_CHANNEL": "M",
+                        "INPUT_FORCE": "false",
+                        "INPUT_DRY_RUN": "false",
+                    }
+                )
+                args = build_parser().parse_args(
+                    ["resolve-rolling", "--repo-root", str(repo), "--date", "20261229"]
+                )
+                self.assertEqual(cmd_resolve_rolling(args), 0)
+                out_text = out_file.read_text(encoding="utf-8")
+                self.assertIn("should_build=false", out_text)
+                self.assertIn("Only non-module docs/metadata changed", out_text)
+
+                # Commit 2: WebUI update -> CI skips Android NDK build, but Nightly DOES build!
+                c_webui = write_and_commit(
+                    {"webui/src/app.ts": "export const style = 'miuix';\n"},
+                    "feat(webui): update style",
+                )
+                pr_paths = resolve_ci_changed_paths(
+                    repo, "pull_request", pr_base_sha=c_docs, pr_head_sha=c_webui
+                )
+                self.assertEqual(pr_paths, ["webui/src/app.ts"])
+                self.assertFalse(evaluate_ci_android_build_scope("pull_request", pr_paths)[0])
+
+                out_file.write_text("", encoding="utf-8")
+                self.assertEqual(cmd_resolve_rolling(args), 0)
+                out_text_webui = out_file.read_text(encoding="utf-8")
+                self.assertIn("should_build=true", out_text_webui)
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
 
 def run_self_test() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(NeuroChannelSelfTest)
@@ -1993,6 +2418,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_roll.add_argument("--repo-root", default=".")
     p_roll.add_argument("--date", default="", help="Override YYYYMMDD date (testing)")
 
+    p_ci = sub.add_parser(
+        "resolve-ci-scope",
+        help="Determine whether CI needs multi-ABI Android NDK build & ZIP artifacts",
+    )
+    p_ci.add_argument("--repo-root", default=".")
+
     p_pub = sub.add_parser("publish-github-release", help="Publish atomic immutable GitHub Release")
     p_pub.add_argument("--zip", required=True)
     p_pub.add_argument("--notes-file", required=True)
@@ -2013,6 +2444,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_compose_notes(args)
     if args.command == "resolve-rolling":
         return cmd_resolve_rolling(args)
+    if args.command == "resolve-ci-scope":
+        return cmd_resolve_ci_scope(args)
     if args.command == "publish-github-release":
         return cmd_publish_github_release(args)
     parser.print_help()

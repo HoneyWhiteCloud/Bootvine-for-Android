@@ -28,9 +28,24 @@ jobs:
   lint-and-test:
     name: Static Checks & Unit Tests
     runs-on: ubuntu-latest
+    outputs:
+      needs_android_build: ${{ steps.scope.outputs.needs_android_build }}
+      skip_reason: ${{ steps.scope.outputs.skip_reason }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve CI build scope (skip Android NDK packaging on WebUI/docs-only changes)
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+          AFTER_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: python3 ./scripts/neuro_channel.py resolve-ci-scope
 
       - name: Verify LF line endings on all tracked text files
         run: |
@@ -105,6 +120,16 @@ jobs:
           STRIP_WEBUI_DEMO: "1"
         run: |
           npm --prefix webui run build
+          for req in webui/dist/index.html webui/dist/app.js webui/dist/assets/style.css; do
+            if [ ! -s "$req" ]; then
+              echo "::error::Missing or empty required WebUI bundle file: $req"
+              exit 1
+            fi
+          done
+          if [ -n "$(find webui/dist \( -type l -o -name '*.map' \) -print -quit)" ]; then
+            echo "::error::webui/dist must not contain symlinks or sourcemap (.map) files!"
+            exit 1
+          fi
           if grep -rnEq 'buildDemoMockReport|buildDemoBootReport|demoBanner|demo_banner|toast_demo_preview|@DEMO_START|@DEMO_END' webui/dist; then
             echo "::error::webui/dist contains unstripped browser demo code when STRIP_WEBUI_DEMO=1!"
             exit 1
@@ -116,6 +141,7 @@ jobs:
         run: node --test scripts/test-webui-contracts.mjs
 
       - name: Upload prebuilt production WebUI artifact
+        if: steps.scope.outputs.needs_android_build == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bootvine-webui-dist-${{ github.run_id }}-${{ github.run_attempt }}
@@ -129,6 +155,7 @@ jobs:
   build-android:
     name: Android Cross-Compile & Package
     needs: lint-and-test
+    if: needs.lint-and-test.outputs.needs_android_build == 'true'
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_RELEASE_LTO: thin
