@@ -1,5 +1,20 @@
 # Changelog / 更新日志
 
+## v0.3.3-rc.2 [D] Dopamine (Preview)
+
+> [!IMPORTANT]
+> **多巴胺版 · Dopamine (Preview) 预览提示 / Preview Build Notice**
+> 当前版本为抢先体验预览版，基本可用但仍存在潜在兼容风险，不建议主力生产环境直接刷入；升级前请做好 `config.toml` 配置备份。
+> Preview release for early feature testing. Generally usable but may carry compatibility risks; avoid mission-critical daily drivers and back up `config.toml` before upgrading.
+
+### 上游 `bootvine-screen` v0.5.0 同步、Miuix 风格与动效打磨 / Upstream `bootvine-screen` v0.5.0 Sync, Miuix Styling & Motion Polish
+- **同步上游 `bootvine-screen` v0.5.0 并适配 Android 渲染**：迁入强类型阶段/单元节点、全新屏幕组件与字形层级（`wvhulle/bootvine@52114838d4bc`），完整保留 Android 主题预设、旧版自定义配色字串/槽位双向兼容、紧凑布局及底部固定时间轴；`SurfaceHost` 改用 ASCII hex 跨 JNI 校验完整 Nerd Font 码位集，对齐 WebUI 模拟器与原生渲染器并补齐迟到事件与窄屏回归测试。
+- **WebUI 新增 Miuix 风格、弹簧动效协调与时间轴节点定位**：新增独立于 `config.toml` 的 `uiStyle` 偏好与 Miuix 语义配色映射（动态色仅作用于强调色、保持中性背景与卡片独立）；接入 Folme 弹簧曲线、退场期 `inert` 保留、滑块步进按住连发与启动报告节点「在画布时间轴定位」；并修复宽屏 Miuix 外观弹窗上圆角被截平、停用态数值徽章误触下沉、`Md3Select` 定位与 `usePresence` 顺序、分页进场动画期间 `locate()` 坐标偏移及 Firefox `#simTimelineScrubber` 伪元素样式缺失。
+- **原生 macOS NDK 交叉编译与三语展示素材刷新**：`build-android-module.sh` 与 `prepare-ci-assets.sh` 新增 macOS NDK 工具链探测及可移植 `strip_cr_inplace` / `sha256` / `d8` 查找逻辑；刷新三语 README 截图并更新 `bootvine-poster.svg` 以展示 Miuix 与时间轴回看流程。
+- **Upstream `bootvine-screen` v0.5.0 Sync, Miuix Styling, Motion Polish & Review Fixes (EN)**: Synced upstream `bootvine-screen` v0.5.0 (`wvhulle/bootvine@52114838d4bc`) with typed stage/unit nodes, screen components, and glyph tiers while keeping Android themes, legacy color string/slot compatibility, compact layouts, and the pinned timeline; updated `SurfaceHost` to probe the full Nerd Font codepoint tier via ASCII hex across JNI, aligned WebUI previews with the native renderer, and expanded late-event/narrow-screen regression tests. Added Miuix UI styling (persisted separately from `config.toml` with neutral surfaces independent of Monet accents), shared Folme spring curves, inert overlay exit transitions, press-and-hold slider stepping, and report-node-to-snapshot timeline navigation, followed by review fixes for wide-screen Miuix sheet rounding, disabled badge press guards, `Md3Select` `positionPopover`/`usePresence` ordering, untransformed `locate()` scroll checks during tab transitions, and Firefox `#simTimelineScrubber` pseudo-elements with improved light-mode 0% thumb contrast. Added native macOS NDK cross-compile & portable shell support in `build-android-module.sh`/`prepare-ci-assets.sh` and refreshed trilingual README showcase screenshots and `bootvine-poster.svg`.
+
+---
+
 ## v0.3.3-rc.1 [D] Dopamine (Preview)
 
 > [!IMPORTANT]
