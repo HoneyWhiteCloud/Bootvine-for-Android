@@ -340,7 +340,7 @@ export function installSpringCssVariables(): {
   return { spatialSpringEasing, pillSpringEasing, supportsLinearEasing };
 }
 
-export function bindMd3Ripples(): () => void {
+export function bindPressFeedback(): () => void {
   if (typeof document === "undefined" || typeof window === "undefined") {
     return () => {};
   }
@@ -349,16 +349,34 @@ export function bindMd3Ripples(): () => void {
       ? window.matchMedia("(prefers-reduced-motion: reduce)")
       : null;
 
+  const selectionSelector = ".md-nav-item, .md-filter-chip, .seg-btn, .tui-scene-btn";
+  const controlSelector = `${selectionSelector}, .md-btn, .md-icon-btn, .rep-slow-btn, .rep-node-btn, .tui-sim-btn, .md-select-trigger, .md-menu-option`;
+  let pressed: { button: HTMLElement; pointerId: number } | null = null;
+
+  const clearPress = () => {
+    if (!pressed) return;
+    delete pressed.button.dataset.pressed;
+    pressed = null;
+  };
+  const releasePress = (e: PointerEvent) => {
+    if (pressed?.pointerId === e.pointerId) clearPress();
+  };
+
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) return;
-    if (reducedMotionMq && reducedMotionMq.matches) return;
-    if (document.documentElement?.getAttribute("data-ui-style") === "miuix") return;
     if (typeof Element === "undefined" || !(e.target instanceof Element)) return;
 
-    const control = e.target.closest<HTMLElement>(
-      ".md-nav-item, .md-btn, .md-icon-btn, .md-filter-chip, .seg-btn, .rep-slow-btn, .rep-node-btn, .tui-sim-btn, .md-select-trigger, .md-menu-option"
-    );
+    const control = e.target.closest<HTMLElement>(controlSelector);
     if (!control || (control as HTMLButtonElement).disabled) return;
+    // Touch :active can outlast pointerup. End the press before click changes selection.
+    if (control.matches(selectionSelector)) {
+      clearPress();
+      pressed = { button: control, pointerId: e.pointerId };
+      control.dataset.pressed = "";
+      return;
+    }
+    if (reducedMotionMq?.matches) return;
+    if (document.documentElement?.getAttribute("data-ui-style") === "miuix") return;
     if (typeof control.animate !== "function") return;
 
     const rect = control.getBoundingClientRect();
@@ -378,7 +396,7 @@ export function bindMd3Ripples(): () => void {
     ripple.style.top = `${localY - diameter / 2}px`;
     control.appendChild(ripple);
 
-    const peakAlpha = control.classList.contains("md-nav-item") ? 0.16 : 0.13;
+    const peakAlpha = 0.13;
     const startedAt = performance.now();
     const expandAnim = ripple.animate(
       [
@@ -419,8 +437,15 @@ export function bindMd3Ripples(): () => void {
   };
 
   document.addEventListener("pointerdown", onPointerDown, { passive: true });
+  window.addEventListener("pointerup", releasePress, { passive: true });
+  window.addEventListener("pointercancel", releasePress, { passive: true });
+  window.addEventListener("blur", clearPress);
   return () => {
     document.removeEventListener("pointerdown", onPointerDown);
+    window.removeEventListener("pointerup", releasePress);
+    window.removeEventListener("pointercancel", releasePress);
+    window.removeEventListener("blur", clearPress);
+    clearPress();
   };
 }
 

@@ -7,8 +7,8 @@ import { abortLivePreview } from "../core/live-preview";
 import {
   applyDynamicTheme,
   bindKeyboardAvoidance,
-  bindMd3Ripples,
   bindOverlayHistoryListeners,
+  bindPressFeedback,
   closeAllMd3Menus,
   installSpringCssVariables,
   setupEdgeToEdgeInsets,
@@ -186,7 +186,7 @@ export function AppShell() {
 
   useEffect(() => {
     installSpringCssVariables();
-    const unbindRipples = bindMd3Ripples();
+    const unbindPressFeedback = bindPressFeedback();
     const unbindKeyboard = bindKeyboardAvoidance();
     const unbindHistory = bindOverlayHistoryListeners(() => {
       void abortLivePreview();
@@ -554,7 +554,7 @@ export function AppShell() {
         currentTransition.anims.forEach((anim) => anim.cancel());
         currentTransition = null;
       }
-      unbindRipples();
+      unbindPressFeedback();
       unbindKeyboard();
       unbindHistory();
     };
