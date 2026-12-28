@@ -191,8 +191,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition-property: background-color, color;
-  transition-duration: 140ms;
 }
 
 #simSceneSwitch button:last-child,

@@ -1202,6 +1202,58 @@ test("tui-layout.ts classifyJournalLine and single-line failure panel parity", (
   assert.deepEqual({ ...shared }, { tree: 10, failures: 4, timeline: 6 });
 });
 
+test("selection controls track the initiating pointer without starting an action ripple", () => {
+  const ctx = createWebUiContext();
+  const listeners = new Map();
+  ctx.addEventListener = ctx.document.addEventListener = (type, fn) => listeners.set(type, fn);
+  ctx.removeEventListener = ctx.document.removeEventListener = (type) => listeners.delete(type);
+  let rippleMeasurements = 0;
+  ctx.Element = class {
+    dataset = {};
+    constructor(...classes) { this.classes = classes; }
+    matches(selector) { return selector.split(", ").some((s) => this.classes.includes(s)); }
+    closest(selector) { return this.matches(selector) ? this : null; }
+    animate() {}
+    getBoundingClientRect() {
+      rippleMeasurements += 1;
+      return { width: 0, height: 0 };
+    }
+  };
+  const controls = [
+    new ctx.Element(".md-nav-item"),
+    new ctx.Element(".md-filter-chip"),
+    new ctx.Element(".seg-btn"),
+    new ctx.Element(".tui-scene-btn", ".tui-sim-btn"),
+  ];
+  const press = (button) => listeners.get("pointerdown")({
+    target: button, button: 0, isPrimary: true, pointerId: 7,
+  });
+  const unbind = ctx.__testExports.overlayHistory.bindPressFeedback();
+  for (const style of ["md3", "miuix"]) {
+    ctx.document.documentElement = { getAttribute: () => style };
+    for (const button of controls) {
+      for (const end of ["pointerup", "pointercancel", "blur"]) {
+        press(button);
+        listeners.get("pointerup")({ pointerId: 8 });
+        assert.equal(button.dataset.pressed, "");
+        listeners.get(end)({ pointerId: 7 });
+        assert.equal(button.dataset.pressed, undefined);
+      }
+    }
+  }
+  assert.equal(rippleMeasurements, 0);
+  ctx.document.documentElement = { getAttribute: () => "md3" };
+  press(new ctx.Element(".tui-sim-btn"));
+  assert.equal(rippleMeasurements, 1);
+  press(controls[0]);
+  press(controls[1]);
+  assert.equal(controls[0].dataset.pressed, undefined);
+  assert.equal(controls[1].dataset.pressed, "");
+  unbind();
+  assert.equal(controls[1].dataset.pressed, undefined);
+  assert.equal(listeners.size, 0);
+});
+
 test("overlay-history.ts manages spring curves, LIFO overlay stack, dismiss vs pop, and back-button dirty guard", async () => {
   const ctx = createWebUiContext();
   const winListeners = new Map();

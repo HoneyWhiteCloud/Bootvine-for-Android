@@ -560,8 +560,19 @@ p {
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
-  transition-property: background-color, color;
-  transition-duration: 140ms;
+}
+
+/* Selection owns the background. A press only dims the control until release. */
+.seg-btn,
+.md-filter-chip,
+button.tui-scene-btn {
+  transition: opacity var(--press-duration, 65ms) linear, background-color 120ms,
+    color 120ms, border-color 120ms, box-shadow 120ms;
+}
+
+:is(.seg-btn, .md-filter-chip, .tui-scene-btn)[data-pressed] {
+  --press-duration: 45ms;
+  opacity: 0.82;
 }
 
 .seg-btn:last-child {
@@ -1250,12 +1261,6 @@ body.has-save-dock .tab-view {
   gap: 8px;
   cursor: pointer;
   touch-action: manipulation;
-  transition-property: transform, background-color, border-color, color;
-  transition-duration: 140ms;
-}
-
-.md-filter-chip:active {
-  transform: scale(0.96);
 }
 
 .md-filter-chip.active {
@@ -2735,7 +2740,7 @@ body.has-save-dock .tab-view {
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
-  transition-property: color, transform;
+  transition-property: color;
   transition-duration: 160ms;
   transition-timing-function: var(--ease-standard);
 }
@@ -2752,26 +2757,10 @@ body.has-save-dock .tab-view {
   transition: transform var(--spatial-duration) var(--motion-spatial);
 }
 
-.md-nav-item::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  background-color: currentColor;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 150ms linear;
-}
-
 @media (hover: hover) {
-  .md-nav-item:hover::after {
-    opacity: 0.08;
+  .md-nav-item:hover:not(.active) {
+    color: var(--md-sys-color-primary);
   }
-}
-
-.md-nav-item:active {
-  transform: scale(0.95);
 }
 
 .md-nav-item.active {
@@ -2786,6 +2775,13 @@ body.has-save-dock .tab-view {
   position: relative;
   z-index: 1;
   pointer-events: none;
+  transition: opacity 65ms linear;
+}
+
+/* Both navigation layouts reserve spatial motion for the indicator. */
+.md-nav-item[data-pressed] .md-nav-pill {
+  opacity: 0.68;
+  transition-duration: 45ms;
 }
 
 .md-nav-icon {
@@ -2795,32 +2791,16 @@ body.has-save-dock .tab-view {
   width: 20px;
   height: 20px;
   pointer-events: none;
+  transition: opacity 120ms linear;
 }
 
-.md-nav-item .icon-outline {
-  opacity: 1;
-  transform: scale(1);
-  transition:
-    opacity 110ms linear,
-    transform 180ms var(--ease-standard);
-}
-
-.md-nav-item .icon-filled {
-  opacity: 0;
-  transform: scale(0.68);
-  transition:
-    opacity 140ms linear,
-    transform var(--spatial-duration) var(--motion-spatial);
-}
-
+.md-nav-item .icon-filled,
 .md-nav-item.active .icon-outline {
   opacity: 0;
-  transform: scale(0.86);
 }
 
 .md-nav-item.active .icon-filled {
   opacity: 1;
-  transform: scale(1);
 }
 
 .md-nav-label {
@@ -3514,7 +3494,9 @@ body.is-keyboard-cramped.has-save-dock .tab-view {
   display: none;
 }
 
-:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]) {
+:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]):not(
+  :where(.md-nav-item, .md-filter-chip, .seg-btn, .tui-scene-btn)
+) {
   transition: transform var(--spatial-duration) var(--motion-spatial),
     box-shadow 160ms, background-color 160ms, color 160ms, border-color 160ms;
 }
@@ -3524,7 +3506,9 @@ body.is-keyboard-cramped.has-save-dock .tab-view {
   --sink-scale: 0.985;
 }
 
-:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]):active:not(:disabled) {
+:root[data-ui-style="miuix"] :is(button, .seed-picker-wrap, .md-val-badge, [role="button"]):active:not(
+  :disabled, :where(.md-nav-item, .md-filter-chip, .seg-btn, .tui-scene-btn)
+) {
   box-shadow: inset 0 0 0 100vmax var(--miuix-press);
   transform: scale(var(--sink-scale, 0.96));
   transition-duration: 90ms;
