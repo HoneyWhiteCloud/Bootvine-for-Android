@@ -106,7 +106,6 @@ export function Md3Select({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const present = usePresence(open, menuRef);
   const closedByStackRef = useRef(false);
   const restoreFocusOnCloseRef = useRef(false);
 
@@ -147,6 +146,8 @@ export function Md3Select({
       activeOpt.scrollIntoView({ block: "nearest" });
     }
   }, [open, options.length, variant]);
+
+  const present = usePresence(open, menuRef);
 
   useLayoutEffect(() => {
     if (!open) return;

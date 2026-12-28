@@ -39,23 +39,35 @@ export function NodeDetailModal() {
       const stage = document.getElementById("tuiSimStage");
       if (!timeline || !stage) return;
       document.getElementById("simTimelineScrubber")?.focus({ preventScroll: true });
-      const pane = stage.closest(".md-sticky-pane");
       const panel = document.getElementById("panel-display");
-      const paneRect = pane?.getBoundingClientRect();
-      const top = Math.max(
-        paneRect?.top || 0,
-        document.getElementById("topBannerStack")?.getBoundingClientRect().bottom || 0,
-        panel?.getBoundingClientRect().top || 0
-      );
+      if (!panel) return;
+      const offsetWithin = (el: HTMLElement, root: HTMLElement): number => {
+        let top = 0;
+        let cur: Element | null = el;
+        while (cur && cur !== root && cur instanceof HTMLElement) {
+          top += cur.offsetTop;
+          cur = cur.offsetParent;
+        }
+        return top;
+      };
+      const pane = stage.closest<HTMLElement>(".md-sticky-pane");
+      const paneOverflowY = pane ? getComputedStyle(pane).overflowY : "";
+      const scroller =
+        pane && (paneOverflowY === "auto" || paneOverflowY === "scroll") ? pane : panel;
+      const mainTop = panel.parentElement?.getBoundingClientRect().top || 0;
+      const scrollerViewportTop =
+        scroller === panel ? mainTop : mainTop + offsetWithin(scroller, panel);
+      const bannerBottom = document.getElementById("topBannerStack")?.getBoundingClientRect().bottom || 0;
       const dock = document.querySelector(".md-save-dock.visible") ||
         (window.innerWidth < 768 ? document.querySelector(".md-nav-bar") : null);
-      const bottom = Math.min(
-        paneRect?.bottom || window.innerHeight,
-        dock?.getBoundingClientRect().top || window.innerHeight
-      );
+      const dockTop = dock?.getBoundingClientRect().top || window.innerHeight;
+      const visibleTop = Math.max(0, bannerBottom - scrollerViewportTop);
+      const visibleBottom = Math.min(scroller.clientHeight, dockTop - scrollerViewportTop);
       const row = document.getElementById("simScrubRow");
       const reveal = row ? row.scrollHeight - row.clientHeight : 0;
-      if (timeline.getBoundingClientRect().top < top || stage.getBoundingClientRect().bottom + reveal > bottom) {
+      const timelineTop = offsetWithin(timeline, scroller) - scroller.scrollTop;
+      const stageBottom = offsetWithin(stage, scroller) + stage.offsetHeight + reveal - scroller.scrollTop;
+      if (timelineTop < visibleTop || stageBottom > visibleBottom) {
         timeline.scrollIntoView({
           block: "start",
           behavior: prefersReducedMotion() ? "auto" : "smooth",

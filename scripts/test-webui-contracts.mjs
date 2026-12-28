@@ -2478,3 +2478,31 @@ test("dismissToast ignores stale swipe events after consecutive notifications", 
   appStore.dismissToast(appStore.toastSignal.peek().seq);
   assert.equal(appStore.toastSignal.peek().visible, false);
 });
+
+test("Miuix sheet rounding, disabled press guard, scrubber pseudos and popover order hold", () => {
+  const stylesCss = fs.readFileSync(path.join(WEBUI_DIR, "src", "styles", "styles.css"), "utf8");
+  assert.match(
+    stylesCss,
+    /@media\s*\(min-width:\s*768px\)\s*\{\s*:root\[data-ui-style="miuix"\]\s+\.appearance-sheet\s*\{\s*border-radius:\s*22px;\s*\}\s*\}/
+  );
+  assert.match(
+    stylesCss,
+    /:root\[data-ui-style="miuix"\]\s+:is\([^)]*\.md-val-badge[^)]*\):active:not\(:disabled\):not\(\[aria-disabled="true"\]\)/
+  );
+
+  const simCss = fs.readFileSync(path.join(WEBUI_DIR, "src", "styles", "tui-simulator.css"), "utf8");
+  for (const selector of [
+    "#simTimelineScrubber::-webkit-slider-runnable-track",
+    "#simTimelineScrubber::-webkit-slider-thumb",
+    "#simTimelineScrubber::-moz-range-track",
+    "#simTimelineScrubber::-moz-range-thumb",
+  ]) {
+    assert.ok(simCss.includes(selector), `missing ${selector}`);
+  }
+  assert.match(simCss, /--scrub-thumb-shadow:/);
+
+  const selectSrc = fs.readFileSync(path.join(WEBUI_DIR, "src", "components", "Md3Select.tsx"), "utf8");
+  const positionIdx = selectSrc.indexOf("positionPopover(trigger, menu, variant);");
+  const presenceIdx = selectSrc.indexOf("usePresence(open, menuRef)");
+  assert.ok(positionIdx > 0 && presenceIdx > positionIdx, "positionPopover must run before usePresence");
+});
