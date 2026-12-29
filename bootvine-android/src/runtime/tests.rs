@@ -452,7 +452,63 @@ fn bounded_line_reader_and_event_queue_cap_memory_and_preserve_milestones() {
     while let Some(ev) = flood_rx.try_recv() {
         drained.push(ev);
     }
-    assert!(drained.contains(&milestone));
+    assert_eq!(drained.len(), 5);
+    assert_eq!(drained.last(), Some(&milestone));
+
+    let ordinary = AndroidEvent::SystemTimingBegin {
+        at: Duration::from_secs(16),
+        tag: "AfterDrain".to_owned(),
+        tid: 1,
+    };
+    for _ in 0..4 {
+        assert!(flood_tx.send_event(ordinary.clone()));
+    }
+    assert_eq!(flood_rx.take_dropped_count(), 0);
+    drop(flood_rx);
+    assert!(!flood_tx.send_event(ordinary));
+    assert!(!flood_tx.send_event(milestone));
+}
+
+#[test]
+fn reserved_boot_completion_cannot_hide_an_earlier_queued_failure() {
+    use std::time::Duration;
+
+    use bootvine_android::{
+        boot_events::AndroidEvent,
+        boot_report::{CaptureMode, TimeSource},
+        synthesizer::AndroidBootSynthesizer,
+    };
+    use bootvine_screen::boot_model::boot_origin::BootOrigin;
+
+    use super::bounded_live_event_channel;
+
+    let (tx, rx) = bounded_live_event_channel(1);
+    assert!(tx.send_event(AndroidEvent::SystemFailure {
+        at: Duration::from_secs(11),
+        unit: "com.android.server.EarlyService".to_owned(),
+        reason: "startup failure".to_owned(),
+        log_line: "failed to start".to_owned(),
+    }));
+    assert!(tx.send_event(AndroidEvent::BootCompleted {
+        at: Duration::from_secs(20),
+        source: TimeSource::EventLog,
+    }));
+    assert_eq!(rx.take_dropped_count(), 0);
+
+    let mut synth = AndroidBootSynthesizer::new();
+    let _ = synth.opening_changes();
+    while let Some(event) = rx.try_recv() {
+        let _ = synth.ingest(event);
+    }
+    let report = synth.build_report(
+        &BootOrigin::default(),
+        CaptureMode::LiveTmpfs,
+        "queue-backpressure".to_owned(),
+        Duration::ZERO,
+    );
+    assert_eq!(report.total_ms, 20_000);
+    assert_eq!(report.failure_count, 1);
+    assert_eq!(report.first_failure.expect("queued failure").at_ms, 11_000);
 }
 
 #[test]
@@ -592,6 +648,44 @@ fn surface_send_frame_times_out_and_kills_hung_child_when_pipe_fills() {
         .checked_sub(close_start)
         .unwrap_or(Duration::ZERO);
     assert!(close_elapsed < Duration::from_millis(100));
+}
+
+#[test]
+fn preview_distinguishes_broken_frame_pipe_from_normal_shutdown() {
+    use std::{
+        io::ErrorKind,
+        path::Path,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    use bootvine_android::android_config::FullAndroidConfig;
+    use bootvine_screen::boot_model::boot_origin::BootOrigin;
+
+    use super::{replay::drive_preview, surface_host::SurfaceSession};
+
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+
+    let cfg = FullAndroidConfig::parse_toml_str("[timing]\nkeep-final-frame-for = \"0ms\"\n");
+    let run = |script: &str| {
+        let child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mock SurfaceHost");
+        let surface = SurfaceSession::from_child(child, &cfg, Duration::from_secs(2), false)
+            .expect("mock SurfaceHost handshake");
+        drive_preview(&cfg, &BootOrigin::default(), &[], Duration::ZERO, surface)
+    };
+
+    // Closing the read end before GRID makes the first write fail without a race.
+    let err = run("exec 0<&-; printf 'GRID 68 24 1\n'; exec sleep 5")
+        .expect_err("preview must propagate frame write failures");
+    assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    run("printf 'GRID 68 24 1\n'; exec cat >/dev/null").expect("normal preview shutdown");
 }
 
 #[test]
@@ -896,6 +990,14 @@ fn deadline_frame_pacing_and_cached_render_buffers_work() {
     let dirty_decoded = decode_frame_packet(cache.packet()).expect("valid generation diff");
     assert!(!dirty_decoded.full_clear);
     assert!(!dirty_decoded.cells.is_empty());
+    cache.commit_sent();
+
+    // A -> B -> A resize notifications coalesce to the original grid dimensions.
+    cache.reset_for_grid(&origin, cfg.display.style, 68, 24, true);
+    assert!(cache.render_diff_for(&state, &cfg, colors, Duration::from_millis(1150), 2));
+    let restored = decode_frame_packet(cache.packet()).expect("valid restored grid");
+    assert!(restored.full_clear);
+    assert!(!restored.cells.is_empty());
     cache.commit_sent();
 
     cache.reset_diff();

@@ -275,6 +275,19 @@ pub(crate) fn run_preview(
         return Ok(());
     };
     let (origin, events, end_boot_ts) = collect_recorded_boot_events(root_prefix, cfg);
+    let zygote_env = discover_zygote_runtime_env();
+    let surface =
+        SurfaceSession::spawn(module_dir, cfg, &zygote_env, Duration::from_secs(5), false)?;
+    drive_preview(cfg, &origin, &events, end_boot_ts, surface)
+}
+
+pub(super) fn drive_preview(
+    cfg: &FullAndroidConfig,
+    origin: &BootOrigin,
+    events: &[AndroidEvent],
+    end_boot_ts: Duration,
+    mut surface: SurfaceSession,
+) -> io::Result<()> {
     let vocabulary = android_vocabulary();
     let mut state = BootJobs::new(Phase::Initrd, &vocabulary);
     let mut synth = AndroidBootSynthesizer::with_options(build_synth_options(cfg));
@@ -282,12 +295,9 @@ pub(crate) fn run_preview(
         state.update(change);
     }
 
-    let zygote_env = discover_zygote_runtime_env();
-    let mut surface =
-        SurfaceSession::spawn(module_dir, cfg, &zygote_env, Duration::from_secs(5), false)?;
     let colors = resolve_runtime_colors(cfg, true);
     let mut render_state = CachedRenderState::new(
-        &origin,
+        origin,
         cfg.display.style,
         surface.cols,
         surface.rows,
@@ -326,7 +336,7 @@ pub(crate) fn run_preview(
             .map_or(end_boot_ts, |scaled| scaled / speed_den);
 
         pump_preview_events(
-            &events,
+            events,
             &mut cursor,
             simulated_now,
             end_boot_ts,
@@ -339,7 +349,7 @@ pub(crate) fn run_preview(
         if apply_polled_grid_resize(
             &mut surface,
             &mut render_state,
-            &origin,
+            origin,
             &cfg.display,
             &mut last_frame_sent,
             false,
@@ -354,9 +364,7 @@ pub(crate) fn run_preview(
             real_elapsed,
             last_frame_sent,
         ) {
-            if surface.send_frame(packet).is_err() {
-                break;
-            }
+            surface.send_frame(packet)?;
             last_frame_sent = Some(real_elapsed);
             render_state.commit_sent();
         }

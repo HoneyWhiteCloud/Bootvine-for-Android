@@ -171,7 +171,7 @@ impl CachedRenderState {
         }
     }
 
-    pub(super) fn ensure_matching(
+    pub(super) fn reset_for_grid(
         &mut self,
         origin: &BootOrigin,
         style: DisplayStyle,
@@ -183,9 +183,6 @@ impl CachedRenderState {
             self.glyphs = glyphs_for(style, nerd_icons);
             self.fitted_origin = fit_origin_for_columns(origin, cols);
             self.nerd_icons = nerd_icons;
-            self.last_rendered_gen = None;
-            self.last_rendered_bucket = None;
-            self.last_frame_rendered = false;
         }
         if self.cols != cols || self.rows != rows {
             let area = Rect::new(0, 0, cols, rows);
@@ -193,11 +190,10 @@ impl CachedRenderState {
             self.previous_buffer = Buffer::empty(area);
             self.cols = cols;
             self.rows = rows;
-            self.has_previous = false;
-            self.last_rendered_gen = None;
-            self.last_rendered_bucket = None;
-            self.last_frame_rendered = false;
         }
+        // SurfaceHost clears its cells on every resize. Draining A -> B -> A in
+        // one poll leaves the dimensions unchanged but still requires a full frame.
+        self.reset_diff();
     }
 
     pub(super) fn render_diff_for(
@@ -323,14 +319,13 @@ pub(super) fn sync_render_cache(
 ) {
     match render_state.as_mut() {
         Some(cache) => {
-            cache.ensure_matching(
+            cache.reset_for_grid(
                 ctx.origin,
                 ctx.cfg.display.style,
                 session.cols,
                 session.rows,
                 session.nerd_icons,
             );
-            cache.reset_diff();
         }
         None => {
             *render_state = Some(CachedRenderState::new(
@@ -359,7 +354,7 @@ pub(super) fn apply_polled_grid_resize(
                 session.cols, session.rows, session.nerd_icons
             ));
         }
-        cache.ensure_matching(
+        cache.reset_for_grid(
             origin,
             display.style,
             session.cols,

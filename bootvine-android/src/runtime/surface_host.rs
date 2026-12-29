@@ -705,7 +705,16 @@ impl SurfaceSession {
         check_boot_completed: bool,
     ) -> io::Result<Self> {
         let mut command = build_surface_host_command(module_dir, cfg, zygote_env);
-        let mut child = command.spawn()?;
+        let child = command.spawn()?;
+        Self::from_child(child, cfg, handshake_timeout, check_boot_completed)
+    }
+
+    pub(super) fn from_child(
+        mut child: Child,
+        cfg: &FullAndroidConfig,
+        handshake_timeout: Duration,
+        check_boot_completed: bool,
+    ) -> io::Result<Self> {
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();

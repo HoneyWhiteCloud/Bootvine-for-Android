@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio, id as current_pid},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -97,71 +97,77 @@ const fn is_high_priority_event(event: &AndroidEvent) -> bool {
     }
 }
 
+#[derive(Default)]
+struct QueueState {
+    pending: AtomicUsize,
+    dropped: AtomicU64,
+    closed: AtomicBool,
+}
+
 #[derive(Clone)]
 pub(super) struct LiveEventSender {
-    main_tx: SyncSender<AndroidEvent>,
-    hi_tx: SyncSender<AndroidEvent>,
-    dropped: Arc<AtomicU64>,
+    tx: SyncSender<AndroidEvent>,
+    capacity: usize,
+    state: Arc<QueueState>,
 }
 
 impl LiveEventSender {
     pub(super) fn send_event(&self, event: AndroidEvent) -> bool {
-        match self.main_tx.try_send(event) {
-            Ok(()) => true,
-            Err(TrySendError::Disconnected(_)) => false,
-            Err(TrySendError::Full(ev)) => {
-                if is_high_priority_event(&ev) {
-                    match self.hi_tx.try_send(ev) {
-                        Ok(()) => true,
-                        Err(TrySendError::Disconnected(_)) => false,
-                        Err(TrySendError::Full(_)) => {
-                            self.dropped.fetch_add(1, AtomicOrdering::Relaxed);
-                            true
-                        }
-                    }
-                } else {
-                    self.dropped.fetch_add(1, AtomicOrdering::Relaxed);
-                    true
-                }
+        // Reserve space before sending so concurrent producers cannot fill the
+        // milestone reserve with ordinary events. All accepted events share one
+        // FIFO: BootCompleted must never overtake an earlier failure.
+        let pending = self.state.pending.fetch_add(1, AtomicOrdering::Relaxed);
+        let connected = if pending < self.capacity || is_high_priority_event(&event) {
+            match self.tx.try_send(event) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => false,
+                Err(TrySendError::Full(_)) => true,
             }
+        } else {
+            !self.state.closed.load(AtomicOrdering::Acquire)
+        };
+        self.state.pending.fetch_sub(1, AtomicOrdering::Relaxed);
+        if connected {
+            self.state.dropped.fetch_add(1, AtomicOrdering::Relaxed);
         }
+        connected
     }
 }
 
 pub(super) struct LiveEventReceiver {
-    main_rx: Receiver<AndroidEvent>,
-    hi_rx: Receiver<AndroidEvent>,
-    dropped: Arc<AtomicU64>,
+    rx: Receiver<AndroidEvent>,
+    state: Arc<QueueState>,
 }
 
 impl LiveEventReceiver {
     pub(super) fn try_recv(&self) -> Option<AndroidEvent> {
-        self.hi_rx
-            .try_recv()
-            .ok()
-            .or_else(|| self.main_rx.try_recv().ok())
+        let event = self.rx.try_recv().ok()?;
+        self.state.pending.fetch_sub(1, AtomicOrdering::Relaxed);
+        Some(event)
     }
 
     pub(super) fn take_dropped_count(&self) -> u64 {
-        self.dropped.swap(0, AtomicOrdering::Relaxed)
+        self.state.dropped.swap(0, AtomicOrdering::Relaxed)
+    }
+}
+
+impl Drop for LiveEventReceiver {
+    fn drop(&mut self) {
+        // Above the ordinary quota, senders skip try_send and need this signal.
+        self.state.closed.store(true, AtomicOrdering::Release);
     }
 }
 
 pub(super) fn bounded_live_event_channel(capacity: usize) -> (LiveEventSender, LiveEventReceiver) {
-    let (main_tx, main_rx) = mpsc::sync_channel(capacity);
-    let (hi_tx, hi_rx) = mpsc::sync_channel(HIGH_PRIORITY_RESERVE_CAPACITY);
-    let dropped = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = mpsc::sync_channel(capacity + HIGH_PRIORITY_RESERVE_CAPACITY);
+    let state = Arc::new(QueueState::default());
     (
         LiveEventSender {
-            main_tx,
-            hi_tx,
-            dropped: Arc::clone(&dropped),
+            tx,
+            capacity,
+            state: Arc::clone(&state),
         },
-        LiveEventReceiver {
-            main_rx,
-            hi_rx,
-            dropped,
-        },
+        LiveEventReceiver { rx, state },
     )
 }
 
