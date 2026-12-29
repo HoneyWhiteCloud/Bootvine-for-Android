@@ -28,6 +28,7 @@ import {
 import {
   draftConfigSignal,
   hasPreservedColorsComputed,
+  savedConfigSignal,
   updateConfigField,
 } from "../state/configStore";
 import {
@@ -169,6 +170,7 @@ export function SimulatorWorkbench() {
         cfg: curCfg,
         meta: curMeta,
         hardwareTier: curReport?.hardware_tier,
+        checks: curReport?.checks,
         bootReport: curBootReport,
         sceneMode: simSceneModeSignal.peek(),
         scrubMs: simScrubMsSignal.peek(),
@@ -251,7 +253,7 @@ export function SimulatorWorkbench() {
           </p>
         </div>
         <span class="md-chip" id="previewThemeName">
-          {resolveThemeBadgeText(layoutSummary) || "Tokyo Night"}
+          {draft.theme === "custom" ? t("theme_custom") : resolveThemeBadgeText(layoutSummary) || "Tokyo Night"}
         </span>
       </div>
 
@@ -394,7 +396,7 @@ export function SimulatorWorkbench() {
               } else {
                 updateUiPrefs({ simDemoRes: chosen });
                 if (__ENABLE_BROWSER_DEMO__) {
-                  setCompatReport(buildDemoMockReport(draftConfigSignal.peek(), chosen));
+                  setCompatReport(buildDemoMockReport(savedConfigSignal.peek(), chosen));
                 }
               }
             }}
@@ -505,6 +507,7 @@ export function SimulatorWorkbench() {
           type="button"
           class={draft.theme === "monet" ? "md-filter-chip active" : "md-filter-chip"}
           data-theme="monet"
+          aria-pressed={draft.theme === "monet"}
           id="chipThemeMonet"
           onClick={() => updateConfigField("theme", "monet", "theme", false)}
         >
@@ -516,12 +519,25 @@ export function SimulatorWorkbench() {
           <span>{t("theme_monet_auto")}</span>
         </button>
 
+        {(hasPreservedColors || draft.theme === "custom" || savedConfigSignal.value.theme === "custom") && (
+          <button
+            type="button"
+            class={draft.theme === "custom" ? "md-filter-chip active" : "md-filter-chip"}
+            data-theme="custom"
+            aria-pressed={draft.theme === "custom"}
+            onClick={() => updateConfigField("theme", "custom", "theme", false)}
+          >
+            {t("theme_custom")}
+          </button>
+        )}
+
         {THEME_PRESET_CHIPS.map((chip) => (
           <button
             key={chip.key}
             type="button"
             class={draft.theme === chip.key ? "md-filter-chip active" : "md-filter-chip"}
             data-theme={chip.key}
+            aria-pressed={draft.theme === chip.key}
             onClick={() => updateConfigField("theme", chip.key, "theme", false)}
           >
             <span class="swatch" style={`--c1:${chip.c1};--c2:${chip.c2};--c3:${chip.c3}`} />
@@ -531,10 +547,10 @@ export function SimulatorWorkbench() {
       </div>
 
       <div
-        class={hasPreservedColors ? "preserved-colors-note" : "preserved-colors-note hidden"}
+        class={hasPreservedColors || draft.theme === "custom" ? "preserved-colors-note" : "preserved-colors-note hidden"}
         id="displayColorsPreservedBadge"
       >
-        {t("badge_colors_preserved")}
+        {t(draft.theme === "custom" ? "theme_custom_hint" : "badge_colors_preserved")}
       </div>
 
       <div
@@ -552,6 +568,7 @@ export function SimulatorWorkbench() {
             type="button"
             class={!cfgSeedHex ? "md-filter-chip active" : "md-filter-chip"}
             id="btnCanvasMonetAuto"
+            aria-pressed={!cfgSeedHex}
             data-canvas-seed=""
             onClick={() => updateConfigField("monet_seed", "", "canvas-monet", false)}
           >
@@ -565,14 +582,16 @@ export function SimulatorWorkbench() {
               data-canvas-seed={preset.hex}
               style={`--dot:${preset.hex}`}
               title={preset.title}
-              aria-label={preset.hex}
+              aria-label={`${preset.title} ${preset.hex}`}
+              aria-pressed={cfgSeedHex === preset.hex}
               onClick={() => updateConfigField("monet_seed", preset.hex, "canvas-monet", false)}
             />
           ))}
-          <label class="canvas-seed-picker-wrap" title="Custom Canvas Seed">
+          <label class="canvas-seed-picker-wrap" title={t("theme_custom")}>
             <input
               type="color"
               id="cfgCanvasMonetPicker"
+              aria-label={`${t("theme_custom")} · ${t("label_canvas_monet_seed")}`}
               value={cfgSeedHex || resolvedCanvasSeedHex}
               onInput={(e) => {
                 const hex = normalizeHexColor(e.currentTarget.value);

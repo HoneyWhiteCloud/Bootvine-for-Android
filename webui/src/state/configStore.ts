@@ -1,4 +1,4 @@
-import { computed, signal } from "@preact/signals";
+import { batch, computed, signal } from "@preact/signals";
 import {
   cloneConfig,
   configsEqual,
@@ -12,11 +12,13 @@ import {
   writeBase64FileChunked,
 } from "../core/bridge";
 import { clearPendingChipDrafts, flushPendingChips } from "../core/chip-utils";
+import { computeEffectiveTierForConfig } from "../core/compat-tier";
 import { BIN_PATH, CONFIG_PATH, DEFAULT_CONFIG, MODULE_DIR } from "../core/constants";
 import { buildDemoMockReport } from "../core/demo-data";
 import { t } from "../core/i18n";
 import type { BootvineConfig, CompatReport, UndoSnapshot } from "../core/types";
 import {
+  compatReportSignal,
   isNativeBridgeSignal,
   recordDiagEvent,
   savedSeedSourceSignal,
@@ -184,20 +186,19 @@ export function undoConfig(): boolean {
 }
 
 export function resetSection(
-  fields: readonly (keyof BootvineConfig)[],
+  fields?: readonly (keyof BootvineConfig)[],
   sessionKey = "reset:section"
-): void {
+) {
   clearPendingChipDrafts();
-  const prevSnapshot: UndoSnapshot = { config: cloneConfig(draftConfigSignal.peek()) };
-  const nextCfg = cloneConfig(prevSnapshot.config) as unknown as Record<string, unknown>;
-  const defaults = DEFAULT_CONFIG as unknown as Record<string, unknown>;
-  for (const key of fields) {
-    const defVal = defaults[key];
-    nextCfg[key] = Array.isArray(defVal) ? [...defVal] : defVal;
-  }
-  draftConfigSignal.value = normalizeConfigValues(nextCfg as Partial<BootvineConfig>);
-  syncDirtyAndUndo(prevSnapshot, sessionKey, false);
-  bumpExternalSyncNonce();
+  const previous = draftConfigSignal.peek();
+  const defaults = fields
+    ? { ...previous, ...Object.fromEntries(fields.map((key) => [key, DEFAULT_CONFIG[key]])) }
+    : DEFAULT_CONFIG;
+  replaceDraftConfig(defaults, { recordUndo: true, sessionKey, external: true });
+  // No-op resets leave Undo pointing at an unrelated change on another page.
+  if (configsEqual(previous, draftConfigSignal.peek())) return "toast_already_default";
+  if (!isDirtyComputed.peek()) return "toast_reset_clean";
+  return fields ? "toast_reset_section_undo" : "toast_reset";
 }
 
 export async function loadPreservedColorsToml(timeoutMs = 2000): Promise<boolean> {
@@ -238,7 +239,7 @@ export async function loadConfigAndProbe(
       if (__ENABLE_BROWSER_DEMO__) {
         if (seq !== probeSeq) return null;
         const mock = buildDemoMockReport(
-          draftConfigSignal.peek(),
+          savedConfigSignal.peek(),
           uiPrefsSignal.peek().simDemoRes
         );
         if (
@@ -318,44 +319,45 @@ export async function saveConfigToDevice(): Promise<boolean> {
 
     const savedSnapshot = cloneConfig(draftConfigSignal.peek());
     const savedSeedSource = uiPrefsSignal.peek().seedSource;
-    const tomlText = serializeConfigToToml(
-      savedSnapshot,
-      "",
-      preservedColorsTomlSignal.peek()
-    );
+    if (isNative) {
+      const tomlText = serializeConfigToToml(savedSnapshot, "", preservedColorsTomlSignal.peek());
+      const b64 = utf8ToBase64(tomlText);
+      const writeRes = await writeBase64FileChunked(CONFIG_PATH, b64, { mode: "0644" });
+      if (!writeRes.ok) {
+        showToast(t("toast_save_err", { err: writeRes.error }));
+        return false;
+      }
+    } else if (!__ENABLE_BROWSER_DEMO__) {
+      return false;
+    }
 
-    if (!isNative) {
-      if (__ENABLE_BROWSER_DEMO__) {
-        configRevisionSignal.value = configRevisionSignal.peek() + 1;
-        savedConfigSignal.value = savedSnapshot;
-        savedSeedSourceSignal.value = savedSeedSource;
-        if (!isDirtyComputed.peek()) {
-          undoStackSignal.value = [];
-          clearActiveEditSession();
-        }
+    // Publish the written snapshot and its tier together, even if the next probe times out.
+    batch(() => {
+      configRevisionSignal.value = configRevisionSignal.peek() + 1;
+      savedConfigSignal.value = savedSnapshot;
+      savedSeedSourceSignal.value = savedSeedSource;
+      if (!isDirtyComputed.peek()) {
+        undoStackSignal.value = [];
+        clearActiveEditSession();
+      }
+      const report = compatReportSignal.peek();
+      if (__ENABLE_BROWSER_DEMO__ && !isNative) {
         setCompatReport(buildDemoMockReport(savedSnapshot, uiPrefsSignal.peek().simDemoRes));
         bumpExternalSyncNonce();
-        showToast(t("toast_saved"));
-        return true;
+      } else if (report) {
+        setCompatReport({
+          ...report,
+          config: savedSnapshot,
+          effective_tier: computeEffectiveTierForConfig(
+            report.hardware_tier,
+            savedSnapshot,
+            report.checks
+          ),
+        });
       }
-      return false;
-    }
-
-    const b64 = utf8ToBase64(tomlText);
-    const writeRes = await writeBase64FileChunked(CONFIG_PATH, b64, { mode: "0644" });
-    if (!writeRes.ok) {
-      showToast(t("toast_save_err", { err: writeRes.error }));
-      return false;
-    }
-
-    configRevisionSignal.value = configRevisionSignal.peek() + 1;
-    savedConfigSignal.value = savedSnapshot;
-    savedSeedSourceSignal.value = savedSeedSource;
-    if (!isDirtyComputed.peek()) {
-      undoStackSignal.value = [];
-      clearActiveEditSession();
-    }
+    });
     showToast(t("toast_saved"));
+    if (!isNative) return true;
 
     const refreshSeq = (probeSeq += 1);
     const reportTmp = `${MODULE_DIR}/compat-report.json.tmp`;

@@ -417,6 +417,7 @@ export function Md3Slider({
           class="md-val-badge tabular"
           id={valBadgeId}
           title={t("slider_reset_hint")}
+          aria-label={`${label} ${displayValue} · ${t("slider_reset_hint")}`}
           role="button"
           tabIndex={disabled ? -1 : 0}
           aria-disabled={disabled}
@@ -430,6 +431,9 @@ export function Md3Slider({
             e.preventDefault();
             resetToDefault();
           }}
+          onClick={(e) => {
+            if (e.detail === 0) resetToDefault();
+          }}
           onPointerUp={handleBadgePointerUp}
         >
           {displayValue}
@@ -440,7 +444,7 @@ export function Md3Slider({
           type="button"
           class="md-slider-step"
           data-dir="-1"
-          aria-label={t("slider_step_dec")}
+          aria-label={`${t("slider_step_dec")} ${label}`}
           disabled={disabled || cur <= lo + 1e-9}
           onPointerDown={(e) => startRepeat(e, -1)}
           onContextMenu={(e) => e.preventDefault()}
@@ -463,6 +467,7 @@ export function Md3Slider({
             max={hi}
             step={step}
             value={cur}
+            aria-valuetext={displayValue}
             disabled={disabled}
             onInput={(e) => {
               const v = clampStepped(Number(e.currentTarget.value), lo, hi, step);
@@ -484,7 +489,7 @@ export function Md3Slider({
           type="button"
           class="md-slider-step"
           data-dir="1"
-          aria-label={t("slider_step_inc")}
+          aria-label={`${t("slider_step_inc")} ${label}`}
           disabled={disabled || cur >= hi - 1e-9}
           onPointerDown={(e) => startRepeat(e, 1)}
           onContextMenu={(e) => e.preventDefault()}

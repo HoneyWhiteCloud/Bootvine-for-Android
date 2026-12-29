@@ -1,5 +1,6 @@
 import { normalizeIgnoredFailureToken } from "../core/chip-utils";
-import type { BootReport, BootvineConfig, CompatMeta } from "../core/types";
+import { computeEffectiveTierForConfig } from "../core/compat-tier";
+import type { BootReport, BootvineConfig, CompatCheck, CompatMeta } from "../core/types";
 import { inferUnitKind, type FailureInputItem } from "./tui-layout";
 
 export interface SceneGlyphs {
@@ -101,33 +102,13 @@ export interface TuiScene extends SceneGlyphs {
   tier: string;
 }
 
-const TIER_RANK: Record<string, number> = { basic: 1, advanced: 2, full: 3 };
-
 export function computeEffectiveTier(
   cfg: Partial<BootvineConfig>,
-  hardwareTier?: string
+  hardwareTier?: string,
+  checks?: readonly CompatCheck[]
 ): string {
-  const mode = cfg.edition_mode || "auto";
-  let requested = "basic";
-  if (mode !== "basic") {
-    const kmsg = Boolean(cfg.enable_kmsg);
-    const logcat = Boolean(cfg.enable_logcat);
-    const probe = Boolean(cfg.enable_vendor_probe);
-    if (mode === "advanced") {
-      requested = kmsg || logcat ? "advanced" : "basic";
-    } else if (kmsg && logcat && probe) {
-      requested = "full";
-    } else if (kmsg || logcat) {
-      requested = "advanced";
-    }
-  }
-
-  if (hardwareTier === "unsupported") return "basic";
-  const hwRank = hardwareTier ? TIER_RANK[hardwareTier] : undefined;
-  if (hwRank && TIER_RANK[requested] > hwRank) {
-    return hardwareTier as string;
-  }
-  return requested;
+  const tier = computeEffectiveTierForConfig(hardwareTier || "full", cfg, checks);
+  return tier === "unsupported" ? "basic" : tier;
 }
 
 export function formatKernelLabel(rawKernel?: string, hideSuffix = true): string {
@@ -206,9 +187,10 @@ export function buildSimulatedScene(
   cfg: Partial<BootvineConfig>,
   meta: CompatMeta = {},
   hardwareTier?: string,
-  nerdFontLoaded = true
+  nerdFontLoaded = true,
+  checks?: readonly CompatCheck[]
 ): TuiScene {
-  const tier = computeEffectiveTier(cfg, hardwareTier);
+  const tier = computeEffectiveTier(cfg, hardwareTier, checks);
   const nowSec = 17.8;
   const g = resolveSceneGlyphs(cfg, nowSec * 1000, nerdFontLoaded);
 

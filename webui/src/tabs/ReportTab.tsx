@@ -142,13 +142,15 @@ export function ReportTab() {
                 {t("rep_badge_is_baseline")}
               </span>
             </div>
-            <span class="hero-subchip" id="repCaptureBadge">
-              {report
-                ? report.capture_mode === "live-tmpfs"
-                  ? t("rep_cap_live")
-                  : t("rep_cap_reconstructed")
-                : "--"}
-            </span>
+            {report && (
+              <span
+                class="hero-subchip"
+                id="repCaptureBadge"
+                title={report.capture_mode === "live-tmpfs" ? "/dev/bootvine-report.json" : undefined}
+              >
+                {t(report.capture_mode === "live-tmpfs" ? "rep_cap_live" : "rep_cap_reconstructed")}
+              </span>
+            )}
           </div>
           <div class="hero-badge-icon" aria-hidden="true">
             <svg
@@ -166,19 +168,17 @@ export function ReportTab() {
           </div>
         </div>
 
-        <p class="hero-summary" id="repSummaryText">
+        <p class="hero-summary" id="repSummaryText" role="status">
           {report
             ? t("rep_summary_tpl", {
-                s1: formatMsDuration(s1Ms),
                 u1: report.stage1_units ?? 0,
-                s2: formatMsDuration(s2Ms),
                 u2: report.stage2_units ?? 0,
                 fails: report.failure_count ?? 0,
               })
-            : "--"}
+            : t(isLoading ? "rep_loading" : "rep_unavailable")}
         </p>
 
-        <div class="rep-stage-wrap">
+        <div class="rep-stage-wrap" hidden={!report}>
           <div class="rep-stage-bar" aria-hidden="true">
             <span
               class={s1Pct <= 0 && report ? "rep-stage-seg seg-s1 is-empty" : "rep-stage-seg seg-s1"}
@@ -262,12 +262,13 @@ export function ReportTab() {
               <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
               <path d="M16 16h5v5" />
             </svg>
-            <span>{t("rep_btn_refresh")}</span>
+            <span>{t(isLoading ? "rep_loading" : "rep_btn_refresh")}</span>
           </button>
           <button
             type="button"
             class="md-btn md-btn-outlined"
             id="btnCopyBootSummary"
+            disabled={!report}
             onClick={() => {
               void copyBootReportSummary();
             }}
@@ -290,11 +291,9 @@ export function ReportTab() {
             type="button"
             class="md-btn md-btn-outlined"
             id="btnPinBaseline"
+            disabled={!report || sameBaseline}
             onClick={() => {
-              if (!report) return;
-              if (saveBootBaseline(report)) {
-                showToast(t("toast_baseline_pinned"));
-              }
+              showToast(t(saveBootBaseline(report) ? "toast_baseline_pinned" : "toast_baseline_error"));
             }}
           >
             <svg
@@ -319,8 +318,7 @@ export function ReportTab() {
             class={baseline ? "md-btn md-btn-outlined" : "md-btn md-btn-outlined hidden"}
             id="btnClearBaseline"
             onClick={() => {
-              clearBootBaseline();
-              showToast(t("toast_baseline_cleared"));
+              showToast(t(clearBootBaseline() ? "toast_baseline_cleared" : "toast_baseline_error"));
             }}
           >
             {t("rep_btn_clear_baseline")}

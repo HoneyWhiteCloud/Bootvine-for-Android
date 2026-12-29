@@ -1,4 +1,6 @@
 import type { JSX } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { bindNavDrag } from "../core/nav-drag";
 import { langSignal, t } from "../core/i18n";
 import type { TabId } from "../core/types";
 import { activeTabSignal, setActiveTab, triggerTabReselect } from "../state/appStore";
@@ -147,6 +149,23 @@ export function BottomNavBar() {
   void langSignal.value;
   const activeTab = activeTabSignal.value;
   const index = NAV_ITEMS.findIndex((item) => item.target === activeTab);
+  const navRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    return bindNavDrag(nav, (destination) => {
+      // A drag back to the current page must not scroll it to the top.
+      setActiveTab(NAV_ITEMS[destination].target);
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (nav && nav.scrollHeight > nav.clientHeight) {
+      nav.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    }
+  }, [index]);
 
   // Native button activation produces one click for pointer, keyboard and assistive input.
   const activateOrReselect = (target: TabId) => {
@@ -158,7 +177,7 @@ export function BottomNavBar() {
   };
 
   return (
-    <nav class="md-nav-bar" aria-label="Primary">
+    <nav class="md-nav-bar" ref={navRef} aria-label={t("nav_primary")}>
       <span class="md-nav-indicator" aria-hidden="true" style={{ "--nav-index": index }} />
       {NAV_ITEMS.map((item) => {
         const isActive = activeTab === item.target;
@@ -169,10 +188,11 @@ export function BottomNavBar() {
             class={isActive ? "md-nav-item active" : "md-nav-item"}
             id={item.id}
             data-target={item.target}
+            aria-controls={item.target}
             aria-current={isActive ? "page" : undefined}
             onClick={() => activateOrReselect(item.target)}
           >
-            <span class="md-nav-pill">
+            <span class="md-nav-pill" aria-hidden="true">
               {item.renderOutline()}
               {item.renderFilled()}
             </span>

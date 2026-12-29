@@ -2,8 +2,8 @@ import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import {
   buildLocalizedSummaries,
-  computeEffectiveTierForConfig,
   copyFeedbackReport,
+  effectiveTierComputed,
   localizeCheckItem,
   sortCategoryChecks,
   tierLabel,
@@ -158,12 +158,7 @@ export function CompatTab() {
   const isProbing = isProbingSignal.value;
 
   const meta = report?.meta || {};
-  const hwTier = report?.hardware_tier || "full";
-  const effectiveTier = report
-    ? isDirty
-      ? computeEffectiveTierForConfig(hwTier, draft)
-      : report.effective_tier || "full"
-    : "full";
+  const effectiveTier = effectiveTierComputed.value || "full";
   const viewReport =
     report && isDirty
       ? {
@@ -190,7 +185,7 @@ export function CompatTab() {
       <article class="md-card md-hero-card" id="verdictCard" data-tier={effectiveTier}>
         <div class="hero-top">
           <div class="hero-copy">
-            <span class="hero-eyebrow">{t("eyebrow_effective")}</span>
+            <span class="hero-eyebrow">{t(isDirty ? "eyebrow_draft" : "eyebrow_effective")}</span>
             <h2 class="hero-headline" id="effectiveTierLabel">
               {summaries ? summaries.effName : "..."}
             </h2>

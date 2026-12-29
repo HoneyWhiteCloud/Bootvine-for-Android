@@ -153,7 +153,13 @@ export function MiniPreviewDock() {
                 curReport?.hardware_tier,
                 nerdFontLoaded
               )
-            : buildSimulatedScene(curCfg, curMeta, curReport?.hardware_tier, nerdFontLoaded);
+            : buildSimulatedScene(
+                curCfg,
+                curMeta,
+                curReport?.hardware_tier,
+                nerdFontLoaded,
+                curReport?.checks
+              );
 
         renderMiniSimulatorFrame(canvas, bezel, dock, {
           cfg: curCfg,

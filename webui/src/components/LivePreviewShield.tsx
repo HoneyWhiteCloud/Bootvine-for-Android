@@ -1,19 +1,26 @@
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { langSignal, t } from "../core/i18n";
-import { abortLivePreview } from "../core/live-preview";
+import { abortLivePreview, previewCanStopSignal } from "../core/live-preview";
+import { restoreOverlayFocus } from "../core/overlay-history";
 import { previewRunningSignal } from "../state/appStore";
 
 export function LivePreviewShield() {
   void langSignal.value;
   const running = previewRunningSignal.value;
+  const canStop = previewCanStopSignal.value;
   const shieldRef = useRef<HTMLDivElement | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number }>({ at: 0, x: 0, y: 0 });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!running) return;
     lastTapRef.current = { at: 0, x: 0, y: 0 };
-    if (running && shieldRef.current) {
-      shieldRef.current.focus({ preventScroll: true });
-    }
+    shieldRef.current?.focus({ preventScroll: true });
+    return () => {
+      // The launch button is disabled until TopAppBar has rendered the end of the preview.
+      Promise.resolve().then(() => {
+        if (!previewRunningSignal.peek()) restoreOverlayFocus(document.getElementById("btnTopPreview"));
+      });
+    };
   }, [running]);
 
   return (
@@ -24,6 +31,11 @@ export function LivePreviewShield() {
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
+      aria-labelledby="livePreviewHint"
+      aria-keyshortcuts={canStop ? "Escape" : undefined}
+      onKeyDown={(e) => {
+        if (e.key === "Tab") e.preventDefault();
+      }}
       onPointerUp={(e) => {
         if (!previewRunningSignal.peek()) return;
         if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -40,7 +52,9 @@ export function LivePreviewShield() {
     >
       <div class="live-preview-shield-pill">
         <span class="shield-live-dot" aria-hidden="true" />
-        <span>{t("preview_shield_hint")}</span>
+        <span id="livePreviewHint" aria-live="polite">
+          {t(canStop ? "preview_shield_hint" : "preview_stop_unavailable")}
+        </span>
       </div>
     </div>
   );

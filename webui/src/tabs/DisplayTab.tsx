@@ -103,8 +103,7 @@ export function DisplayTab() {
               id="btnResetDisplayDefaults"
               onPointerDown={() => suppressNextChipBlur()}
               onClick={() => {
-                resetSection(DISPLAY_SECTION_FIELDS, "reset:display");
-                showToast(t("toast_reset_section_undo"));
+                showToast(t(resetSection(DISPLAY_SECTION_FIELDS, "reset:display")));
               }}
             >
               {t("btn_reset_section")}

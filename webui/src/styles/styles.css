@@ -643,6 +643,12 @@ button.tui-scene-btn {
   cursor: pointer;
 }
 
+.seed-picker-wrap:focus-within,
+.canvas-seed-picker-wrap:focus-within {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
 .top-banner-stack {
   position: absolute;
   top: 0;
@@ -777,6 +783,7 @@ button.tui-scene-btn {
 
 .tab-view {
   --tab-pad-top: 12px;
+  scroll-padding-bottom: calc(92px + var(--inset-bottom));
   position: absolute;
   inset: 0;
   overflow-y: auto;
@@ -823,6 +830,7 @@ button.tui-scene-btn {
    at ~144-160px from the bottom on phones, which exceeds the default 100px tab padding). */
 body.has-save-dock .tab-view {
   padding-bottom: calc(168px + var(--inset-bottom));
+  scroll-padding-bottom: calc(160px + var(--inset-bottom));
 }
 
 .tab-view.leaving {
@@ -2125,7 +2133,12 @@ body.has-save-dock .tab-view {
   transition-duration: 140ms;
 }
 
-.md-btn:active {
+.md-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.md-btn:active:not(:disabled) {
   transform: scale(0.96);
 }
 
@@ -2171,12 +2184,12 @@ body.has-save-dock .tab-view {
   border: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface);
   font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   max-height: 300px;
   overflow: auto;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 #bootLogBox .log-line {
@@ -2214,7 +2227,8 @@ body.has-save-dock .tab-view {
 }
 
 .log-card-actions .md-btn {
-  flex: 1 1 136px;
+  flex: 1 1 auto;
+  padding-inline: 14px;
 }
 
 /* MD3 Save Dock */
@@ -2291,7 +2305,7 @@ body.has-save-dock .tab-view {
 }
 
 .save-dock-actions .md-btn {
-  min-height: 38px;
+  min-height: 44px;
   padding: 0 13px;
   gap: 5px;
   white-space: nowrap;
@@ -2697,7 +2711,7 @@ body.has-save-dock .tab-view {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-template-rows: auto;
   gap: 2px;
-  touch-action: manipulation;
+  touch-action: pan-y pinch-zoom;
   user-select: none;
   transition-property: transform, opacity;
   transition-duration: 180ms;
@@ -2753,17 +2767,31 @@ body.has-save-dock .tab-view {
   pointer-events: none;
   border-radius: inherit;
   background-color: var(--md-sys-color-secondary-container);
-  transform: translateX(calc(var(--nav-index) * (100% + 2px)));
+  transform: translateX(calc(var(--nav-position, var(--nav-index)) * (100% + 2px)));
   transition: transform var(--spatial-duration) var(--motion-spatial);
 }
 
 @media (hover: hover) {
-  .md-nav-item:hover:not(.active) {
+  .md-nav-bar:not([data-dragging]) .md-nav-item:hover:not(.active) {
     color: var(--md-sys-color-primary);
   }
 }
 
-.md-nav-item.active {
+.md-nav-bar[data-dragging] .md-nav-indicator {
+  transition: none;
+}
+
+.md-nav-bar[data-dragging] .md-nav-item {
+  cursor: grabbing;
+}
+
+.md-nav-item:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.md-nav-bar:not([data-dragging]) .md-nav-item.active,
+.md-nav-item[data-preview] {
   color: var(--md-sys-color-on-secondary-container);
 }
 
@@ -2779,7 +2807,7 @@ body.has-save-dock .tab-view {
 }
 
 /* Both navigation layouts reserve spatial motion for the indicator. */
-.md-nav-item[data-pressed] .md-nav-pill {
+.md-nav-bar:not([data-dragging]) .md-nav-item[data-pressed] .md-nav-pill {
   opacity: 0.68;
   transition-duration: 45ms;
 }
@@ -2795,11 +2823,13 @@ body.has-save-dock .tab-view {
 }
 
 .md-nav-item .icon-filled,
-.md-nav-item.active .icon-outline {
+.md-nav-bar:not([data-dragging]) .md-nav-item.active .icon-outline,
+.md-nav-item[data-preview] .icon-outline {
   opacity: 0;
 }
 
-.md-nav-item.active .icon-filled {
+.md-nav-bar:not([data-dragging]) .md-nav-item.active .icon-filled,
+.md-nav-item[data-preview] .icon-filled {
   opacity: 1;
 }
 
@@ -2814,7 +2844,8 @@ body.has-save-dock .tab-view {
   transition: color 180ms var(--ease-standard);
 }
 
-.md-nav-item.active .md-nav-label {
+.md-nav-bar:not([data-dragging]) .md-nav-item.active .md-nav-label,
+.md-nav-item[data-preview] .md-nav-label {
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -2856,6 +2887,9 @@ body.has-save-dock .tab-view {
   }
 
   .md-nav-bar {
+    /* Subtract the app bar, outside margins, rail padding/borders and four gaps. */
+    --rail-item-size: clamp(46px, (100vh - 126px - var(--inset-top) - var(--inset-bottom)) / 5, 60px);
+    touch-action: pan-x pinch-zoom;
     left: 16px;
     right: auto;
     top: calc((64px + var(--inset-top) + 100vh - var(--inset-bottom)) / 2);
@@ -2876,6 +2910,16 @@ body.has-save-dock .tab-view {
     scrollbar-width: none;
   }
 
+  @supports (height: 100dvh) {
+    .md-nav-bar {
+      --rail-item-size: clamp(46px, (100dvh - 126px - var(--inset-top) - var(--inset-bottom)) / 5, 60px);
+    }
+  }
+
+  .md-nav-bar[data-scrollable] {
+    touch-action: manipulation;
+  }
+
   .md-nav-bar::-webkit-scrollbar {
     display: none;
   }
@@ -2883,14 +2927,14 @@ body.has-save-dock .tab-view {
   .md-nav-indicator {
     inset: 6px auto auto 6px;
     width: calc(100% - 12px);
-    height: 60px;
-    transform: translateY(calc(var(--nav-index) * (100% + 6px)));
+    height: var(--rail-item-size);
+    transform: translateY(calc(var(--nav-position, var(--nav-index)) * (100% + 6px)));
   }
 
   .md-nav-item {
     width: 100%;
-    height: 60px;
-    min-height: 60px;
+    height: var(--rail-item-size);
+    min-height: var(--rail-item-size);
     gap: 3px;
     padding: 6px 4px;
     flex-shrink: 0;
@@ -2941,6 +2985,7 @@ body.has-save-dock .tab-view {
 
   .tab-view {
     --tab-pad-top: 16px;
+    scroll-padding-bottom: 16px;
     padding: calc(var(--tab-pad-top) + var(--banner-offset, 0px))
       max(24px, calc(50% - var(--rail-clearance) / 2 - var(--workspace-max) / 2))
       calc(88px + var(--inset-bottom))
@@ -2959,6 +3004,7 @@ body.has-save-dock .tab-view {
 
   body.has-save-dock .tab-view {
     padding-bottom: calc(96px + var(--inset-bottom));
+    scroll-padding-bottom: calc(92px + var(--inset-bottom));
   }
 
   .md-save-dock-inner {
@@ -3189,11 +3235,17 @@ body.has-save-dock .tab-view {
 
   body.is-keyboard-open .tab-view {
     padding-bottom: calc(28px + var(--inset-bottom));
+    scroll-padding-bottom: 16px;
   }
 
   body.is-keyboard-open.has-save-dock .tab-view {
     padding-bottom: calc(84px + var(--inset-bottom));
   }
+}
+
+body.has-save-dock #panel-display :is(.md-sticky-pane, .md-col-stack),
+body.is-keyboard-open.has-save-dock .tab-view {
+  scroll-padding-bottom: calc(80px + var(--inset-bottom));
 }
 
 body.is-keyboard-cramped .md-save-dock,
@@ -3206,6 +3258,7 @@ body.is-keyboard-cramped .md-save-dock.visible {
 
 body.is-keyboard-cramped.has-save-dock .tab-view {
   padding-bottom: calc(28px + var(--inset-bottom));
+  scroll-padding-bottom: 16px;
 }
 
 @media (max-width: 480px) {

@@ -1,4 +1,37 @@
 /* Boot Report & Node Provenance Inspector */
+#repTotalTime {
+  font-size: 32px;
+  letter-spacing: -0.025em;
+}
+
+#repSummaryText {
+  text-wrap: balance;
+}
+
+#bootReportHeroCard .hero-subchip {
+  padding: 0;
+  background: none;
+  font-weight: 500;
+}
+
+#bootReportHeroCard .hero-actions .md-btn {
+  padding-inline: 14px;
+}
+
+@media (max-width: 600px) {
+  #bootReportHeroCard .hero-actions {
+    gap: 8px;
+  }
+
+  #bootReportHeroCard .hero-actions .md-btn {
+    flex: 1 1 120px;
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: 13px;
+    text-wrap: balance;
+  }
+}
+
 .rep-headline-row {
   display: flex;
   flex-wrap: wrap;
@@ -64,6 +97,11 @@
   gap: 8px;
 }
 
+.rep-stage-wrap[hidden],
+.rep-milestone-strip:empty {
+  display: none;
+}
+
 .rep-stage-bar {
   height: 10px;
   border-radius: var(--shape-full);
@@ -122,13 +160,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--shape-full);
-  background-color: rgba(0, 0, 0, 0.14);
-}
-
-:root[data-scheme="light"] .rep-stage-stat {
-  background-color: rgba(255, 255, 255, 0.5);
 }
 
 .rep-stage-stat::before {
@@ -144,26 +175,43 @@
   background-color: var(--md-sys-color-tertiary);
 }
 
+/* Miuix maps both accents to the same blue. Match the second marker to the bar. */
+:root[data-ui-style="miuix"] .rep-stage-seg.seg-s2,
+:root[data-ui-style="miuix"] #repStage2Stat::before {
+  background-color: var(--md-sys-color-on-primary-container);
+}
+
 .rep-milestone-strip {
   margin-top: 12px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  padding-block: 12px;
+  border-block: 1px solid var(--md-sys-color-outline-variant);
+}
+
+@media (min-width: 560px) {
+  .rep-milestone-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 28px;
+  }
 }
 
 .rep-ms-pill {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--shape-md);
-  background-color: rgba(0, 0, 0, 0.16);
-  font-size: 11.5px;
+  gap: 2px 4px;
+  font-size: 12px;
   font-weight: 500;
 }
 
-:root[data-scheme="light"] .rep-ms-pill {
-  background-color: rgba(255, 255, 255, 0.56);
+@media (max-width: 355px) {
+  .rep-ms-pill {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .rep-ms-pill strong {
@@ -214,6 +262,7 @@
 }
 
 .rep-fail-unit {
+  overflow-wrap: anywhere;
   font-size: 13.5px;
   color: var(--md-sys-color-error);
 }
@@ -234,7 +283,7 @@
   font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
   font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .rep-slow-list,
@@ -501,7 +550,7 @@
   font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
   font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .nd-meta-grid {

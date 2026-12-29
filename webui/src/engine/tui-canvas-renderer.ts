@@ -1,5 +1,5 @@
 import { resolveTuiPalette, type CanvasSeedContext } from "../core/theme";
-import type { BootReport, BootvineConfig, CompatMeta, SimScaleMode, TuiPalette } from "../core/types";
+import type { BootReport, BootvineConfig, CompatCheck, CompatMeta, SimScaleMode, TuiPalette } from "../core/types";
 import {
   ANNOTATION_COLUMN_WIDTH,
   buildFailureLines,
@@ -57,6 +57,7 @@ export interface MainFrameInput {
   cfg: BootvineConfig;
   meta: CompatMeta;
   hardwareTier?: string;
+  checks?: readonly CompatCheck[];
   bootReport: BootReport | null;
   sceneMode: "demo" | "snapshot";
   scrubMs: number;
@@ -1272,7 +1273,7 @@ export function renderMainSimulatorFrame(
   const scene =
     canSnapshot && bootReport
       ? buildSnapshotScene(cfg, bootReport, scrubMs, meta, hardwareTier, nerdFontLoaded)
-      : buildSimulatedScene(cfg, meta, hardwareTier, nerdFontLoaded);
+      : buildSimulatedScene(cfg, meta, hardwareTier, nerdFontLoaded, input.checks);
 
   ctx.save();
   ctx.strokeStyle = marginHighlightActive ? pal.primary : hexToRgba(pal.rule, 0.35);

@@ -293,10 +293,11 @@ export function TopAppBar() {
                   {preset.seed === "monet" ? <span class="monet-ring" /> : null}
                 </button>
               ))}
-              <label class="seed-picker-wrap" title="Custom Seed">
+              <label class="seed-picker-wrap" title={t("theme_custom")}>
                 <input
                   type="color"
                   id="customSeedPicker"
+                  aria-label={`${t("theme_custom")} · ${t("label_monet_source")}`}
                   value={preferredPickerHex}
                   onInput={(e) => updateUiPrefs({ seedSource: e.currentTarget.value })}
                 />

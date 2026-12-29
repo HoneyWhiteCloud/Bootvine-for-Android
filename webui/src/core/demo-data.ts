@@ -1,3 +1,4 @@
+import { computeEffectiveTierForConfig } from "./compat-tier";
 import { MODULE_VERSION } from "./constants";
 import type { BootNode, BootReport, BootvineConfig, CompatReport } from "./types";
 
@@ -20,22 +21,11 @@ export function buildDemoMockReport(
   cfg: BootvineConfig,
   chosenRes = "1080x2376"
 ): CompatReport {
-  const kmsgActive = cfg.edition_mode !== "basic" && cfg.enable_kmsg;
-  const logcatActive = cfg.edition_mode !== "basic" && cfg.enable_logcat;
-  const probeActive =
-    cfg.edition_mode !== "basic" &&
-    cfg.edition_mode !== "advanced" &&
-    cfg.enable_vendor_probe;
-
-  let effectiveTier = "basic";
-  if (kmsgActive && logcatActive && probeActive) effectiveTier = "full";
-  else if (kmsgActive || logcatActive) effectiveTier = "advanced";
-
   const displayRes = DEMO_DISPLAY_PRESETS[chosenRes] || DEMO_DISPLAY_PRESETS["1080x2376"];
 
   return {
     hardware_tier: "full",
-    effective_tier: effectiveTier,
+    effective_tier: computeEffectiveTierForConfig("full", cfg),
     meta: {
       module_version: MODULE_VERSION,
       detected_lang: "",

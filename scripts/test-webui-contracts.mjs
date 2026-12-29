@@ -35,6 +35,8 @@ function buildTestBundle() {
     'import * as theme from "./core/theme";',
     'import { BOOTVINE_I18N, langSignal, t } from "./core/i18n";',
     'import * as overlayHistory from "./core/overlay-history";',
+    'import * as livePreview from "./core/live-preview";',
+    'import { bindNavDrag } from "./core/nav-drag";',
     'import * as chipUtils from "./core/chip-utils";',
     'import * as bootReportSvc from "./core/boot-report-service";',
     'import * as compatHelpers from "./core/compat-helpers";',
@@ -45,7 +47,7 @@ function buildTestBundle() {
     'import { splitOptionLabel } from "./components/Md3Select";',
     'import * as tuiSim from "./engine/tui-simulator";',
     'import * as simulatorStore from "./state/simulatorStore";',
-    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, createBuildVerifyController, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk, loadBundledNerdFont, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
+    "globalThis.__testExports = { bridge, constants, appStore, configStore, buildVerifyController, OFFICIAL_PUBLIC_MODULUS_HEX, buildCanonicalBuildInfoJs, buildCanonicalBytes, createBuildVerifyController, expectedBuildInfoJsSha256, extractBuildInfoJson, validateManifestShape, verifyLiveFilesOnDisk, loadBundledNerdFont, theme, BOOTVINE_I18N, langSignal, t, overlayHistory, livePreview, bindNavDrag, chipUtils, bootReportSvc, compatHelpers, signalsEffect, logsSvc, startup, selectNextDeferredTab, splitOptionLabel, tuiSim, simulatorStore };",
   ].join("\n");
 
   const res = esbuild.buildSync({
@@ -1202,6 +1204,104 @@ test("tui-layout.ts classifyJournalLine and single-line failure panel parity", (
   assert.deepEqual({ ...shared }, { tree: 10, failures: 4, timeline: 6 });
 });
 
+test("navigation previews only on its axis, commits once on release and preserves native clicks", () => {
+  for (const rail of [false, true]) {
+    const ctx = createWebUiContext();
+    const listeners = new Map();
+    ctx.addEventListener = (name, fn) => listeners.set(name, fn);
+    ctx.removeEventListener = (name) => listeners.delete(name);
+    ctx.Element = class {
+      dataset = {};
+      constructor(i) { this.i = i; }
+      closest() { return this; }
+      setPointerCapture(id) { assert.equal(id, 7); }
+      getBoundingClientRect() {
+        return rail ? { top: this.i * 60, left: 0 } : { top: 0, left: this.i * 60 };
+      }
+      focus() {}
+    };
+    const buttons = Array.from({ length: 5 }, (_, i) => new ctx.Element(i));
+    const style = new Map();
+    const nav = {
+      dataset: {},
+      style: { setProperty: (k, v) => style.set(k, v), removeProperty: (k) => style.delete(k) },
+      addEventListener: ctx.addEventListener,
+      removeEventListener: ctx.removeEventListener,
+      querySelectorAll: () => buttons,
+      toggleAttribute(name, force) { this[name] = force; },
+      hasAttribute(name) { return this[name]; },
+    };
+    const selected = [];
+    const dispose = ctx.__testExports.bindNavDrag(nav, i => selected.push(i));
+    const send = (type, along = 0, cross = 0, pointerId = 7) => listeners.get(type)({
+      button: 0, isPrimary: true, pointerId, target: buttons[1],
+      clientX: rail ? cross : along, clientY: rail ? along : cross,
+    });
+    const clickBlocked = (detail) => {
+      let blocked = false;
+      listeners.get("click")({ detail, preventDefault() {}, stopPropagation() { blocked = true; } });
+      return blocked;
+    };
+    send("pointerdown");
+    send("pointerup", 4);
+    assert.equal(clickBlocked(1), false);
+    send("pointerdown");
+    let suppressedFling = false;
+    const touchMove = () => listeners.get("touchmove")({
+      touches: [{}], cancelable: true, preventDefault() { suppressedFling = true; },
+    });
+    touchMove();
+    assert.equal(suppressedFling, false);
+    send("pointermove", 105);
+    touchMove();
+    assert.equal(suppressedFling, true);
+    assert.equal(style.get("--nav-position"), "2.75");
+    assert.equal(buttons[3].dataset.preview, "");
+    send("pointerup", 105, 0, 8);
+    assert.deepEqual(selected, []);
+    send("pointerup", 105);
+    assert.deepEqual(selected, [3]);
+    assert.equal(clickBlocked(1), true);
+    assert.equal(clickBlocked(0), false);
+    for (const cancel of ["pointercancel", "lostpointercapture", "blur", "resize"]) {
+      send("pointerdown");
+      send("pointermove", -400);
+      assert.equal(style.get("--nav-position"), "0");
+      send(cancel);
+      send("pointerup", -400);
+      assert.equal(style.size, 0);
+      assert.equal(buttons[0].dataset.preview, undefined);
+    }
+    send("pointerdown");
+    send("pointermove", 5, 40);
+    send("pointerup", 90);
+    assert.equal(clickBlocked(1), true);
+    nav.scrollHeight = 400;
+    nav.clientHeight = 280;
+    send("resize");
+    send("pointerdown");
+    send("pointerup", 180);
+    assert.deepEqual(selected, [3]);
+    assert.equal(clickBlocked(1), false);
+    dispose();
+    assert.equal(listeners.size, 0);
+  }
+});
+
+test("reset messages only offer Undo for a new actionable reset", () => {
+  const { configStore, constants } = createWebUiContext().__testExports;
+  const { updateConfigField, resetSection, undoConfig, isDirtyComputed } = configStore;
+  updateConfigField("fps", 30);
+  assert.equal(resetSection(constants.DISPLAY_SECTION_FIELDS), "toast_already_default");
+  updateConfigField("columns", 100);
+  assert.equal(resetSection(constants.DISPLAY_SECTION_FIELDS), "toast_reset_section_undo");
+  assert.equal(undoConfig(), true);
+  assert.equal(configStore.draftConfigSignal.value.columns, 100);
+  assert.equal(resetSection(), "toast_reset_clean");
+  assert.equal(isDirtyComputed.value, false);
+  assert.equal(undoConfig(), false);
+});
+
 test("selection controls track the initiating pointer without starting an action ripple", () => {
   const ctx = createWebUiContext();
   const listeners = new Map();
@@ -1322,6 +1422,122 @@ test("overlay-history.ts manages spring curves, LIFO overlay stack, dismiss vs p
   assert.equal(toastSignal.value.visible, true);
 
   unbind();
+});
+
+test("keyboard avoidance keeps the portrait baseline when adjustResize changes the aspect ratio", () => {
+  const ctx = createWebUiContext();
+  const listeners = new Map();
+  const flags = new Map();
+  ctx.addEventListener = ctx.document.addEventListener = (name, fn) => listeners.set(name, fn);
+  ctx.removeEventListener = ctx.document.removeEventListener = (name) => listeners.delete(name);
+  ctx.document.body = { classList: { toggle: (name, state) => flags.set(name, state) } };
+  ctx.document.contains = () => true;
+  ctx.innerWidth = 390;
+  ctx.innerHeight = 740;
+  ctx.screen = { width: 390, height: 780, orientation: { type: "portrait-primary" } };
+  let scrolls = 0;
+  ctx.HTMLInputElement = class {
+    type = "text";
+    scrollIntoView() { scrolls++; }
+  };
+  const unbind = ctx.__testExports.overlayHistory.bindKeyboardAvoidance();
+  listeners.get("focusin")({ target: new ctx.HTMLInputElement() });
+  ctx.innerHeight = 330;
+  listeners.get("resize")();
+  assert.equal(flags.get("is-keyboard-open"), true);
+  assert.equal(flags.get("is-keyboard-cramped"), true);
+  ctx.innerHeight = 380;
+  listeners.get("resize")();
+  assert.equal(flags.get("is-keyboard-open"), true);
+  assert.equal(flags.get("is-keyboard-cramped"), false);
+  assert.equal(scrolls, 1);
+  ctx.screen.orientation.type = "landscape-primary";
+  ctx.innerWidth = 740;
+  ctx.innerHeight = 390;
+  listeners.get("resize")();
+  assert.equal(flags.get("is-keyboard-open"), false);
+  unbind();
+  assert.equal(listeners.size, 0);
+});
+
+test("Back and Escape stop the native preview without consuming the draft guard", async () => {
+  const ctx = createWebUiContext();
+  const { overlayHistory, appStore } = ctx.__testExports;
+  const listeners = new Map();
+  ctx.addEventListener = ctx.document.addEventListener = (name, fn) => listeners.set(name, fn);
+  ctx.removeEventListener = ctx.document.removeEventListener = (name) => listeners.delete(name);
+  let depth = 0;
+  ctx.history = {
+    pushState: () => { depth++; },
+    go: (steps) => { depth += steps; listeners.get("popstate")(); },
+  };
+  let stops = 0;
+  const unbind = overlayHistory.bindOverlayHistoryListeners(() => { stops++; });
+  overlayHistory.syncDirtyHistoryGuard(true);
+  appStore.previewRunningSignal.value = true;
+  await Promise.resolve();
+  assert.equal(depth, 2);
+  ctx.history.go(-1);
+  await Promise.resolve();
+  assert.equal(stops, 1);
+  assert.equal(depth, 2, "retain the preview slot while stopping");
+  listeners.get("keydown")({ key: "Escape", preventDefault() {} });
+  assert.equal(stops, 2);
+  appStore.previewRunningSignal.value = false;
+  await Promise.resolve();
+  assert.equal(depth, 1);
+  assert.equal(overlayHistory.dirtyGuardActiveSignal.value, true);
+  ctx.history.go(-1);
+  assert.equal(overlayHistory.dirtyGuardActiveSignal.value, false);
+  unbind();
+});
+
+test("cancelling while the preview draft is being written cleans up without starting or stopping a process", async () => {
+  const ctx = createWebUiContext();
+  const { appStore, configStore, livePreview } = ctx.__testExports;
+  appStore.isNativeBridgeSignal.value = true;
+  configStore.updateConfigField("columns", 72);
+  const commands = [];
+  ctx.ksu = { exec(cmd) { commands.push(cmd); return ""; } };
+  const running = livePreview.triggerLivePreview();
+  livePreview.abortLivePreview();
+  await running;
+  assert.equal(commands.length, 2);
+  assert.match(commands[0], /base64 -d/);
+  assert.match(commands[1], /^rm -f "\/dev\/bootvine-preview-\d+\.toml"/);
+  assert.equal(appStore.previewRunningSignal.value, false);
+  assert.equal(configStore.isDirtyComputed.value, true);
+});
+
+test("preview stop waits for a live PID and requires a verifiable launcher", async () => {
+  for (const launcher of ["4123", "", "1", "4123; exit 1"]) {
+    const ctx = createWebUiContext();
+    const { appStore, livePreview } = ctx.__testExports;
+    appStore.isNativeBridgeSignal.value = true;
+    ctx.setTimeout = (fn, ms) => setTimeout(fn, ms === 400 ? 0 : ms);
+    const polls = [];
+    const canStop = [];
+    ctx.ksu = { exec(cmd) {
+      if (cmd.includes("nohup ")) return launcher;
+      if (!cmd.startsWith("alive=0;")) return "";
+      polls.push(cmd);
+      canStop.push(livePreview.previewCanStopSignal.peek());
+      return ["LOCK", "ALIVE", "GONE"][polls.length - 1];
+    } };
+    const running = livePreview.triggerLivePreview();
+    livePreview.abortLivePreview();
+    await running;
+    assert.equal(polls.length, 3);
+    assert.equal(livePreview.previewCanStopSignal.peek(), true);
+    assert.equal(canStop[0], launcher === "4123");
+    if (launcher === "4123") {
+      assert.match(polls[1], /\[ "\$pid" = "4123" \] \|\| grep -Eq '\^PPid:/);
+      assert.match(polls[1], /kill -TERM "\$pid"/);
+    } else {
+      assert.doesNotMatch(polls[1], /kill -TERM|4123; exit 1/);
+    }
+    assert.doesNotMatch(polls[2], /kill -TERM/);
+  }
 });
 
 test("Md3Select splitOptionLabel and chip-utils normalize/deduplicate service tokens", () => {
@@ -2259,6 +2475,86 @@ test("AppShell selectNextDeferredTab yields remaining tabs in order without repe
   }
   assert.deepEqual(sequence, ["panel-report", "panel-compat", "panel-runtime", "panel-logs"]);
   assert.equal(selectNextDeferredTab(mounted), null);
+});
+
+test("draft tiers require both log streams for Full and only count usable sources", () => {
+  const { appStore, configStore, compatHelpers, constants, tuiSim } = createWebUiContext().__testExports;
+  const tier = compatHelpers.computeEffectiveTierForConfig;
+  const cfg = constants.DEFAULT_CONFIG;
+  for (const mode of ["auto", "full"]) {
+    for (const key of ["enable_kmsg", "enable_logcat"]) {
+      assert.equal(tier("full", { ...cfg, edition_mode: mode, [key]: false }), "advanced");
+    }
+  }
+  assert.equal(tier("full", { ...cfg, edition_mode: "advanced" }), "advanced");
+  assert.equal(tier("basic", cfg), "basic");
+  assert.equal(tuiSim.buildSimulatedScene(cfg, {}, "unsupported").tier, "basic");
+
+  for (const [unsupported, onlySource] of [
+    ["dev_kmsg_read", "enable_logcat"],
+    ["printk_monotonic_ts", "enable_logcat"],
+    ["framework_logcat_timing", "enable_kmsg"],
+  ]) {
+    const checks = ["dev_kmsg_read", "printk_monotonic_ts", "framework_logcat_timing"].map(
+      (id) => ({ id, supported: id !== unsupported })
+    );
+    appStore.setCompatReport({ hardware_tier: "advanced", effective_tier: "advanced", checks });
+    configStore.updateConfigField(onlySource, false);
+    assert.equal(compatHelpers.effectiveTierComputed.value, "basic", unsupported);
+    const scene = tuiSim.buildSimulatedScene(
+      configStore.draftConfigSignal.peek(), {}, "advanced", true, checks
+    );
+    assert.equal(scene.tier, "basic", unsupported);
+    configStore.updateConfigField(onlySource, true);
+    assert.equal(compatHelpers.effectiveTierComputed.value, "advanced");
+  }
+});
+
+test("rescanning a demo draft preserves the saved tier when the user undoes the change", async () => {
+  const { appStore, configStore, compatHelpers } = createWebUiContext().__testExports;
+  await configStore.loadConfigAndProbe();
+  configStore.updateConfigField("enable_logcat", false);
+  await configStore.loadConfigAndProbe({ preserveUnsaved: true });
+  assert.equal(compatHelpers.effectiveTierComputed.value, "advanced");
+  assert.equal(configStore.undoConfig(), true);
+  assert.equal(compatHelpers.effectiveTierComputed.value, "full");
+  assert.equal(appStore.compatReportSignal.value.config.enable_logcat, true);
+});
+
+test("a successful native write keeps its tier if the refresh fails, without losing newer edits", async () => {
+  const ctx = createWebUiContext();
+  const { appStore, configStore, compatHelpers } = ctx.__testExports;
+  await configStore.loadConfigAndProbe();
+  appStore.isNativeBridgeSignal.value = true;
+  configStore.preservedColorsLoadedSignal.value = true;
+  let completeWrite;
+  let failRefresh;
+  ctx.ksu = {
+    exec(command, _opts, cbName) {
+      if (command.includes("probe-json")) {
+        failRefresh = () => ctx[cbName](124, "", "timeout");
+      } else {
+        completeWrite = () => ctx[cbName](0, "", "");
+      }
+    },
+  };
+  configStore.updateConfigField("enable_kmsg", false);
+  const saving = configStore.saveConfigToDevice();
+  configStore.updateConfigField("edition_mode", "basic");
+  completeWrite();
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(configStore.isDirtyComputed.value, true);
+    assert.equal(compatHelpers.effectiveTierComputed.value, "basic");
+    assert.equal(appStore.compatReportSignal.value.config.edition_mode, "auto");
+    assert.equal(appStore.compatReportSignal.value.effective_tier, "advanced");
+  } finally {
+    failRefresh();
+  }
+  assert.equal(await saving, true);
+  assert.equal(configStore.undoConfig(), true);
+  assert.equal(configStore.isDirtyComputed.value, false);
+  assert.equal(compatHelpers.effectiveTierComputed.value, "advanced");
 });
 
 test("effectiveTierComputed ignores unrelated DisplayTab slider drags and recomputes on tier toggles", () => {

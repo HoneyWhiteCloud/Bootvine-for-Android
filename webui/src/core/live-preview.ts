@@ -1,3 +1,4 @@
+import { signal } from "@preact/signals";
 import {
   isNativeBridgeSignal,
   previewRunningSignal,
@@ -21,20 +22,30 @@ import { BIN_PATH, LOG_PATH, MODULE_DIR } from "./constants";
 import { t } from "./i18n";
 import { loadBootLog } from "./logs-service";
 
-let previewAbortInFlight = false;
-let previewAbortResetTimer: ReturnType<typeof setTimeout> | null = null;
+export const previewCanStopSignal = signal(true);
+let stopRequested = false;
 
-export async function abortLivePreview(): Promise<void> {
-  if (!previewRunningSignal.peek() || previewAbortInFlight || !isNativeBridgeSignal.peek()) {
+export function abortLivePreview(): void {
+  if (
+    !previewRunningSignal.peek() ||
+    !previewCanStopSignal.peek() ||
+    stopRequested ||
+    !isNativeBridgeSignal.peek()
+  ) {
     return;
   }
-  previewAbortInFlight = true;
+  // Back can arrive while writing the draft or before action.sh owns the PID file.
+  stopRequested = true;
   showToast(t("toast_preview_stopping"));
-  const abortCmd =
-    `if [ -f /dev/bootvine.pid ]; then ` +
-    `pid="$(tr -d ' \\t\\r\\n' < /dev/bootvine.pid 2>/dev/null)"; ` +
-    `case "$pid" in ''|*[!0-9]*) exit 0 ;; esac; ` +
-    `if [ -r "/proc/$pid/cmdline" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\\.sh'; then ` +
+}
+
+function previewPollCommand(launcherPid: string, stop: boolean): string {
+  // Dirty previews can run action.sh as a child of the scratch-file wrapper.
+  // A bridge timeout can lose $!; then we can only observe, never signal a shared PID.
+  const owner = launcherPid
+    ? `{ [ "$pid" = "${launcherPid}" ] || grep -Eq '^PPid:[[:space:]]+${launcherPid}$' "/proc/$pid/status" 2>/dev/null; } && `
+    : "";
+  const abortCmd = !stop || !owner ? "" : (
     `for sf in /proc/[0-9]*/stat; do ` +
     `[ -r "$sf" ] || continue; ` +
     `cpid="\${sf#/proc/}"; cpid="\${cpid%/stat}"; ` +
@@ -45,28 +56,28 @@ export async function abortLivePreview(): Promise<void> {
     `case "$ccmd" in *app_process*|*SurfaceHost*) ;; *bootvine-android*) kill -TERM "$cpid" 2>/dev/null ;; esac; ` +
     `fi; ` +
     `done; ` +
-    `kill -TERM "$pid" 2>/dev/null; ` +
+    `kill -TERM "$pid" 2>/dev/null; `
+  );
+  return (
+    `alive=0; ` +
+    `if [ -f /dev/bootvine.pid ]; then ` +
+    `pid="$(tr -d ' \\t\\r\\n' < /dev/bootvine.pid 2>/dev/null)"; ` +
+    `case "$pid" in ''|0*|*[!0-9]*) ;; *) ` +
+    `if ${owner}kill -0 "$pid" 2>/dev/null && [ -r "/proc/$pid/cmdline" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\\.sh'; then alive=1; fi ;; esac; ` +
     `fi; ` +
-    `fi`;
-  try {
-    await execRootWithTimeout(abortCmd, 2500);
-  } finally {
-    if (previewAbortResetTimer !== null) {
-      clearTimeout(previewAbortResetTimer);
-    }
-    previewAbortResetTimer = setTimeout(() => {
-      previewAbortInFlight = false;
-      previewAbortResetTimer = null;
-    }, 1000);
-  }
+    `if [ "$alive" -eq 1 ]; then ${abortCmd}echo "ALIVE"; ` +
+    `elif [ -d /dev/.bootvine.lock ]; then echo "LOCK"; ` +
+    `else echo "GONE"; fi`
+  );
 }
 
 export async function triggerLivePreview(): Promise<void> {
   if (previewRunningSignal.peek()) return;
   flushPendingChips();
+  stopRequested = false;
   previewRunningSignal.value = true;
-  previewAbortInFlight = false;
   let launchedNative = false;
+  let launcherPid = "";
 
   try {
     if (!isNativeBridgeSignal.peek()) {
@@ -87,9 +98,9 @@ export async function triggerLivePreview(): Promise<void> {
       );
       const b64 = utf8ToBase64(tomlText);
       const writeRes = await writeBase64FileChunked(previewConfigPath, b64, { mode: "0644" });
-      if (!writeRes.ok) {
+      if (!writeRes.ok || stopRequested) {
         await execRootWithTimeout(`rm -f "${previewConfigPath}" 2>/dev/null`, 1200);
-        showToast(t("toast_save_err", { err: writeRes.error }));
+        if (!writeRes.ok) showToast(t("toast_save_err", { err: writeRes.error }));
         return;
       }
 
@@ -107,7 +118,7 @@ export async function triggerLivePreview(): Promise<void> {
         `fi`;
       const launchRes = await execRootWithTimeout(
         `nohup /system/bin/sh -c ${shQuote(previewScript)} _ ` +
-          `"${previewConfigPath}" "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 &`,
+          `"${previewConfigPath}" "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 & echo "$!"`,
         2500
       );
       if (launchRes.errno !== 0 && launchRes.errno !== 124) {
@@ -115,6 +126,7 @@ export async function triggerLivePreview(): Promise<void> {
         showToast(t("toast_save_err", { err: launchRes.stderr || String(launchRes.errno) }));
         return;
       }
+      launcherPid = launchRes.stdout.trim();
       launchedNative = true;
     } else {
       showToast(t("toast_preview"));
@@ -130,35 +142,33 @@ export async function triggerLivePreview(): Promise<void> {
           `nohup /system/bin/sh "${MODULE_DIR}/action.sh" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
           `else ` +
           `nohup /system/bin/sh -c ${shQuote(fallbackPreviewScript)} _ "${MODULE_DIR}" "${BIN_PATH}" </dev/null >>"${LOG_PATH}" 2>&1 & ` +
-          `fi`,
+          `fi; echo "$!"`,
         2500
       );
       if (launchRes.errno !== 0 && launchRes.errno !== 124) {
         showToast(t("toast_save_err", { err: launchRes.stderr || String(launchRes.errno) }));
         return;
       }
+      launcherPid = launchRes.stdout.trim();
       launchedNative = true;
     }
 
-    const pollCmd =
-      `alive=0; ` +
-      `if [ -f /dev/bootvine.pid ]; then ` +
-      `pid="$(tr -d ' \\t\\r\\n' < /dev/bootvine.pid 2>/dev/null)"; ` +
-      `case "$pid" in ''|*[!0-9]*) ;; *) ` +
-      `if kill -0 "$pid" 2>/dev/null && [ -r "/proc/$pid/cmdline" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'bootvine-android|action\\.sh'; then alive=1; fi ;; esac; ` +
-      `fi; ` +
-      `if [ "$alive" -eq 1 ]; then echo "ALIVE"; ` +
-      `elif [ -d /dev/.bootvine.lock ]; then echo "LOCK"; ` +
-      `else echo "GONE"; fi`;
-
+    if (!/^[1-9][0-9]*$/.test(launcherPid) || launcherPid === "1") {
+      launcherPid = "";
+      previewCanStopSignal.value = false;
+    }
+    const pollCmd = previewPollCommand(launcherPid, false);
     const MAX_POLLS = 480;
     const GRACE_POLLS = 4;
     let seenAlive = false;
     for (let i = 0; i < MAX_POLLS; i += 1) {
       await sleepMs(400);
-      const pollRes = await execRootWithTimeout(pollCmd, 2000);
+      const stopping = stopRequested;
+      const cmd = stopping ? previewPollCommand(launcherPid, true) : pollCmd;
+      const pollRes = await execRootWithTimeout(cmd, stopping ? 2500 : 2000);
       const status = (pollRes.stdout || "").trim();
       if (status === "ALIVE") {
+        if (stopping) stopRequested = false;
         seenAlive = true;
         continue;
       }
@@ -170,12 +180,9 @@ export async function triggerLivePreview(): Promise<void> {
       }
     }
   } finally {
-    if (previewAbortResetTimer !== null) {
-      clearTimeout(previewAbortResetTimer);
-      previewAbortResetTimer = null;
-    }
+    stopRequested = false;
     previewRunningSignal.value = false;
-    previewAbortInFlight = false;
+    previewCanStopSignal.value = true;
     if (launchedNative) {
       void loadBootLog();
       if (isNativeBridgeSignal.peek() && draftConfigSignal.peek().fade_out_ms > 0) {

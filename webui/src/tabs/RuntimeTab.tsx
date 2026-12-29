@@ -36,8 +36,7 @@ export function RuntimeTab() {
               id="btnResetRuntimeDefaults"
               onPointerDown={() => suppressNextChipBlur()}
               onClick={() => {
-                resetSection(RUNTIME_SECTION_FIELDS, "reset:runtime");
-                showToast(t("toast_reset_section_undo"));
+                showToast(t(resetSection(RUNTIME_SECTION_FIELDS, "reset:runtime")));
               }}
             >
               {t("btn_reset_section")}

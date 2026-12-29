@@ -175,8 +175,8 @@
 #simSceneSwitch button,
 .tui-scene-switch button {
   position: relative;
-  min-height: 34px;
-  padding: 4px 10px;
+  min-height: 44px;
+  padding: 4px 8px;
   border: none;
   border-right: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 0;
@@ -188,9 +188,8 @@
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  text-wrap: balance;
 }
 
 #simSceneSwitch button:last-child,

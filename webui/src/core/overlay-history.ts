@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import {
   hostMonetTokensSignal,
   isNativeBridgeSignal,
@@ -100,7 +100,8 @@ function popHistorySilently(steps = 1): void {
 }
 
 function getDesiredHistoryDepth(): number {
-  return (dirtyGuardActiveSignal.peek() ? 1 : 0) + overlayStackSignal.peek().length;
+  return Number(dirtyGuardActiveSignal.peek()) + overlayStackSignal.peek().length +
+    Number(previewRunningSignal.peek());
 }
 
 function flushHistoryReconcile(): void {
@@ -206,6 +207,13 @@ export function resetOverlayHistoryForTests(): void {
 export function bindOverlayHistoryListeners(onAbortLivePreview?: () => void): () => void {
   if (typeof window === "undefined") return () => {};
 
+  // The native surface can take time to fade. Keep Back above the draft guard
+  // until the preview really ends, including while a stop is in flight.
+  const disposePreview = effect(() => {
+    void previewRunningSignal.value;
+    scheduleHistoryReconcile();
+  });
+
   const onPopState = () => {
     if (suppressPopCount > 0) {
       suppressPopCount -= 1;
@@ -214,6 +222,11 @@ export function bindOverlayHistoryListeners(onAbortLivePreview?: () => void): ()
       return;
     }
     historyDepth = Math.max(0, historyDepth - 1);
+    if (previewRunningSignal.peek()) {
+      onAbortLivePreview?.();
+      scheduleHistoryReconcile();
+      return;
+    }
     const current = overlayStackSignal.peek();
     if (current.length > 0) {
       const top = current[current.length - 1];
@@ -270,6 +283,7 @@ export function bindOverlayHistoryListeners(onAbortLivePreview?: () => void): ()
   }
 
   return () => {
+    disposePreview();
     if (typeof window.removeEventListener === "function") {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("beforeunload", onBeforeUnload);
@@ -479,8 +493,15 @@ export function bindKeyboardAvoidance(): () => void {
       ? window.visualViewport.height
       : window.innerHeight) || 0;
 
-  const getOrientationKey = (): "portrait" | "landscape" =>
-    window.innerHeight >= window.innerWidth ? "portrait" : "landscape";
+  const getOrientationKey = (): "portrait" | "landscape" => {
+    // adjustResize can make a portrait WebView wider than it is tall.
+    const screen = window.screen;
+    const type = screen?.orientation?.type;
+    if (type) return type.startsWith("portrait") ? "portrait" : "landscape";
+    const width = screen?.width || window.innerWidth;
+    const height = screen?.height || window.innerHeight;
+    return height >= width ? "portrait" : "landscape";
+  };
 
   const updateBaselineIfIdle = () => {
     if (focusedEntry) return;

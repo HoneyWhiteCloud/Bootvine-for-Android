@@ -11,9 +11,12 @@ import {
 import { buildVerifyController } from "../state/buildVerify";
 import { draftConfigSignal, isDirtyComputed, savedConfigSignal } from "../state/configStore";
 import { copyTextToClipboard, normalizeHexColor } from "./bridge";
+import { computeEffectiveTierForConfig } from "./compat-tier";
 import { t } from "./i18n";
 import { applyMd3DynamicTheme } from "./overlay-history";
-import type { BootvineConfig, CompatCheck, CompatMeta, CompatReport, TierId } from "./types";
+import type { CompatCheck, CompatMeta, CompatReport, TierId } from "./types";
+
+export { computeEffectiveTierForConfig };
 
 export function formatNeuroVersionBadge(version: string): string {
   const trimmed = String(version || "").trim();
@@ -162,35 +165,6 @@ export function buildLocalizedSummaries(
   return { hwName, effName, effSum };
 }
 
-const TIER_RANK: Record<string, number> = {
-  unsupported: 0,
-  basic: 1,
-  advanced: 2,
-  full: 3,
-};
-const RANK_TO_TIER: TierId[] = ["unsupported", "basic", "advanced", "full"];
-
-export function computeEffectiveTierForConfig(
-  hwTier: string,
-  cfg: Partial<BootvineConfig> | null | undefined
-): TierId {
-  const hwRank = TIER_RANK[hwTier] ?? TIER_RANK.full;
-  if (hwRank === 0) return "unsupported";
-  const mode = cfg?.edition_mode || "auto";
-  let capRank = hwRank;
-  if (mode === "basic") capRank = Math.min(capRank, TIER_RANK.basic);
-  else if (mode === "advanced") capRank = Math.min(capRank, TIER_RANK.advanced);
-  else if (mode === "full") capRank = Math.min(capRank, TIER_RANK.full);
-
-  if (capRank >= TIER_RANK.full && !cfg?.enable_vendor_probe) {
-    capRank = TIER_RANK.advanced;
-  }
-  if (capRank >= TIER_RANK.advanced && !cfg?.enable_kmsg && !cfg?.enable_logcat) {
-    capRank = TIER_RANK.basic;
-  }
-  return RANK_TO_TIER[capRank] || "basic";
-}
-
 function normalizeTierId(raw: unknown): TierId {
   if (raw === "unsupported" || raw === "basic" || raw === "advanced" || raw === "full") {
     return raw;
@@ -210,13 +184,7 @@ export const effectiveTierComputed = computed<TierId | null>(() => {
     return normalizeTierId(report.effective_tier);
   }
   void tierConfigKeyComputed.value;
-  const cfg = draftConfigSignal.peek();
-  return computeEffectiveTierForConfig(report.hardware_tier || "full", {
-    edition_mode: cfg.edition_mode,
-    enable_vendor_probe: cfg.enable_vendor_probe,
-    enable_kmsg: cfg.enable_kmsg,
-    enable_logcat: cfg.enable_logcat,
-  });
+  return computeEffectiveTierForConfig(report.hardware_tier, draftConfigSignal.peek(), report.checks);
 });
 
 function checkSortRank(item: CompatCheck): number {

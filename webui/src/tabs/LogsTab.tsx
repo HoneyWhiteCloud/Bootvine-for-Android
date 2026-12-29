@@ -1,7 +1,7 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { clearPendingChipDrafts, suppressNextChipBlur } from "../core/chip-utils";
-import { DEFAULT_CONFIG, GITHUB_REPO_URL } from "../core/constants";
+import { suppressNextChipBlur } from "../core/chip-utils";
+import { GITHUB_REPO_URL } from "../core/constants";
 import { langSignal, t } from "../core/i18n";
 import {
   clearBootLog,
@@ -15,7 +15,7 @@ import {
 import { activeTabSignal, bootLogTextSignal, showToast } from "../state/appStore";
 import {
   hasPreservedColorsComputed,
-  replaceDraftConfig,
+  resetSection,
   tomlPreviewComputed,
 } from "../state/configStore";
 
@@ -63,13 +63,7 @@ export function LogsTab() {
       return;
     }
     clearConfirm();
-    clearPendingChipDrafts();
-    replaceDraftConfig(DEFAULT_CONFIG, {
-      recordUndo: true,
-      sessionKey: "reset",
-      external: true,
-    });
-    showToast(t("toast_reset"));
+    showToast(t(resetSection()));
   };
 
   const parsedLines = parseLogLines(rawLogText);
