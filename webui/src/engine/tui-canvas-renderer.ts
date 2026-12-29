@@ -564,6 +564,12 @@ export function renderUnitTree(
   }
 }
 
+export interface SectionRuleLegendItem {
+  symbol: string;
+  symbolColor: string;
+  label: string;
+}
+
 export function drawSectionRule(
   ctx: CanvasRenderingContext2D,
   layout: SurfaceGridLayout,
@@ -572,7 +578,8 @@ export function drawSectionRule(
   title: string,
   titleColor: string,
   cornerGlyph: string,
-  fontStack: string
+  fontStack: string,
+  legendItems?: readonly SectionRuleLegendItem[]
 ): void {
   const { originX, cols, cellW, cellH, textSize } = layout;
   const cy = rowCenterY(layout, rowIdx);
@@ -589,7 +596,25 @@ export function drawSectionRule(
   const tw = ctx.measureText(paddedTitle).width;
 
   const lineStart = originX + pw + tw;
-  const lineEnd = originX + cols * cellW;
+  const rightEdge = originX + cols * cellW;
+  let lineEnd = rightEdge;
+  let drawLegendX: number | null = null;
+  let legendFont = "";
+
+  if (legendItems && legendItems.length > 0) {
+    legendFont = `500 ${Math.round(textSize * 0.84)}px ${fontStack}`;
+    ctx.font = legendFont;
+    let legendWidth = 0;
+    for (const item of legendItems) {
+      legendWidth += ctx.measureText(` ${item.symbol} `).width + ctx.measureText(item.label).width;
+    }
+    const minMarginPx = 4 * cellW;
+    if (rightEdge - lineStart >= legendWidth + minMarginPx) {
+      drawLegendX = rightEdge - legendWidth;
+      lineEnd = drawLegendX;
+    }
+  }
+
   if (lineEnd > lineStart + 6) {
     ctx.strokeStyle = pal.rule;
     ctx.lineWidth = Math.max(1, cellH * 0.06);
@@ -597,6 +622,21 @@ export function drawSectionRule(
     ctx.moveTo(lineStart, cy);
     ctx.lineTo(lineEnd, cy);
     ctx.stroke();
+  }
+
+  if (drawLegendX !== null && legendItems) {
+    ctx.font = legendFont;
+    ctx.textBaseline = "middle";
+    let cursorX = drawLegendX;
+    for (const item of legendItems) {
+      const symText = ` ${item.symbol} `;
+      ctx.fillStyle = item.symbolColor;
+      ctx.fillText(symText, cursorX, cy);
+      cursorX += ctx.measureText(symText).width;
+      ctx.fillStyle = pal.muted;
+      ctx.fillText(item.label, cursorX, cy);
+      cursorX += ctx.measureText(item.label).width;
+    }
   }
 }
 
@@ -688,7 +728,26 @@ export function renderTimeline(
   if (panelHeight < PINNED_TIMELINE_MIN_HEIGHT) return;
   const { originX, cols, cellW, cellH, textSize } = layout;
 
-  drawSectionRule(ctx, layout, pal, startRow, "Timeline", pal.primary, scene.ruleCorner, fontStack);
+  const beadSym = scene.beadBars ? "■■" : "━━";
+  const waitSym = scene.beadBars ? "··" : "──";
+  const runSym = scene.beadBars ? "██" : "━━";
+  drawSectionRule(
+    ctx,
+    layout,
+    pal,
+    startRow,
+    "Timeline",
+    pal.primary,
+    scene.ruleCorner,
+    fontStack,
+    [
+      { symbol: beadSym, symbolColor: pal.teal, label: "milestone" },
+      { symbol: beadSym, symbolColor: pal.ok, label: "finished" },
+      { symbol: beadSym, symbolColor: pal.err, label: "failed" },
+      { symbol: waitSym, symbolColor: pal.muted, label: "queued" },
+      { symbol: runSym, symbolColor: pal.warn, label: "running " },
+    ]
+  );
 
   const barColOffset = TIMELINE_LABEL_WIDTH + COLUMN_GAP_WIDTH;
   const barCols = cols - barColOffset;
@@ -962,7 +1021,26 @@ export function renderCompactTimeline(
   fontStack: string
 ): void {
   const { originX, cols, cellW, cellH, textSize } = layout;
-  drawSectionRule(ctx, layout, pal, startRow, "Timeline", pal.primary, scene.ruleCorner, fontStack);
+  const beadSym = scene.beadBars ? "■■" : "━━";
+  const waitSym = scene.beadBars ? "··" : "──";
+  const runSym = scene.beadBars ? "██" : "━━";
+  drawSectionRule(
+    ctx,
+    layout,
+    pal,
+    startRow,
+    "Timeline",
+    pal.primary,
+    scene.ruleCorner,
+    fontStack,
+    [
+      { symbol: beadSym, symbolColor: pal.teal, label: "milestone" },
+      { symbol: beadSym, symbolColor: pal.ok, label: "finished" },
+      { symbol: beadSym, symbolColor: pal.err, label: "failed" },
+      { symbol: waitSym, symbolColor: pal.muted, label: "queued" },
+      { symbol: runSym, symbolColor: pal.warn, label: "running " },
+    ]
+  );
 
   const barColOffset = TIMELINE_LABEL_WIDTH + COLUMN_GAP_WIDTH;
   const barCols = cols - barColOffset;

@@ -20,7 +20,7 @@ use super::{
     WHOLE_UNITS, fit_width, rule,
     screen_spacing::{
         ANNOTATION_COLUMN_WIDTH, COLUMN_GAP_WIDTH, RULED_ROW_HEIGHT, TEXT_ROW_HEIGHT,
-        TIMELINE_LABEL_WIDTH,
+        TIMELINE_LABEL_WIDTH, text_width,
     },
     unit_count,
 };
@@ -193,16 +193,53 @@ impl Timeline<'_> {
     }
 }
 
+const TIMELINE_TITLE: &str = " Timeline ";
+const LEGEND_MARGIN: u16 = 4;
+
+impl Timeline<'_> {
+    fn legend(&self) -> Line<'static> {
+        let running_bar = match self.glyphs.growing_tip {
+            GrowingTip::Eighths(tips) => tips[7],
+            GrowingTip::Arrow(_) => self.glyphs.bead,
+        };
+        let keyed = |symbol: char, color: Color, meaning: &'static str| {
+            [
+                format!(" {symbol}{symbol} ").fg(color),
+                meaning.fg(self.colors.axis),
+            ]
+        };
+        [
+            keyed(self.glyphs.bead, self.colors.milestone, "milestone"),
+            keyed(self.glyphs.bead, self.colors.finished, "finished"),
+            keyed(self.glyphs.bead, self.colors.failed, "failed"),
+            keyed(self.glyphs.waiting_bead, self.colors.queued_bar, "queued"),
+            keyed(running_bar, self.colors.running, "running "),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
 impl Widget for Timeline<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let block = rule(
             self.colors.rule,
             self.glyphs.frame,
             self.glyphs.rule_corner,
-            Line::from(" Timeline ".fg(self.colors.title).bold()),
+            Line::from(TIMELINE_TITLE.fg(self.colors.title).bold()),
         );
         let inner = block.inner(area);
-        block.render(area, buf);
+        let legend = self.legend();
+        let [_, beside_title] = area.layout(&Layout::horizontal([
+            Length(text_width(TIMELINE_TITLE) + LEGEND_MARGIN),
+            Fill(1),
+        ]));
+        if usize::from(beside_title.width) >= legend.width() {
+            block.title_top(legend.right_aligned()).render(area, buf);
+        } else {
+            block.render(area, buf);
+        }
         let [label_area, bar_area] = label_and_bar_areas(inner);
         let [_, entry_labels_area] =
             label_area.layout(&Layout::vertical([Length(TEXT_ROW_HEIGHT), Fill(1)]));
@@ -523,5 +560,46 @@ mod tests {
         let cjk_rendered = cjk_entry.label.to_string();
         assert!(cjk_rendered.width() <= usize::from(TIMELINE_LABEL_WIDTH));
         assert!(cjk_rendered.ends_with('…'), "{cjk_rendered}");
+    }
+
+    #[test]
+    fn legend_shows_on_wide_timeline_and_hides_on_narrow_timeline() {
+        let render_header = |width: u16| {
+            let timeline = Timeline {
+                origin: Duration::ZERO,
+                now: Duration::from_secs(10),
+                root_switches: Vec::new(),
+                milestones: &[],
+                finished: Vec::new(),
+                running: vec![RunningRun {
+                    label: "zygote",
+                    queued_at: Duration::ZERO,
+                    since: Duration::from_secs(1),
+                }],
+                max_finished_runs: DEFAULT_SLOWEST_RUNS_SHOWN,
+                colors: &TimelineColors::default(),
+                glyphs: &Glyphs::default(),
+            };
+            let area = Rect::new(0, 0, width, 6);
+            let mut buf = Buffer::empty(area);
+            timeline.render(area, &mut buf);
+            (0..width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+
+        let wide_header = render_header(80);
+        assert!(wide_header.contains(" Timeline "), "{wide_header}");
+        for label in ["milestone", "finished", "failed", "queued", "running"] {
+            assert!(
+                wide_header.contains(label),
+                "wide header missing {label}: {wide_header}"
+            );
+        }
+
+        let narrow_header = render_header(60);
+        assert!(narrow_header.contains(" Timeline "), "{narrow_header}");
+        assert!(
+            !narrow_header.contains("milestone"),
+            "narrow header should omit legend: {narrow_header}"
+        );
     }
 }
