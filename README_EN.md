@@ -5,12 +5,14 @@
 # Bootvine for Android
 
 [![CI](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/HoneyWhiteCloud/Bootvine-for-Android?include_prereleases&label=Release)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases)
+[![v0.3.3 Endorphin (Stable)](https://img.shields.io/badge/Stable-v0.3.3-2e7d5b)](https://github.com/HoneyWhiteCloud/Bootvine-for-Android/releases/tag/v0.3.3)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](./LICENSE)
 
 **Language / 语言**: [简体中文](./README.md) | [繁體中文 (臺灣)](./README_TW.md) | **English**
 
-> Adapted and rewritten for **Android 10–18 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)** from **[bootvine](https://codeberg.org/wvhulle/bootvine#bootvine)** (`https://codeberg.org/wvhulle/bootvine#bootvine`, with `bootvine-screen` synced to **[`v0.5.0`](https://codeberg.org/wvhulle/bootvine/src/tag/v0.5.0/bootvine-screen)**), featuring multi-vendor event synthesis, 3-tier graceful degradation, a native `SurfaceFlinger` canvas host, and a **five-tab WebUI with Material 3 and Miuix styles**.
+> Bootvine brings the Linux [bootvine](https://codeberg.org/wvhulle/bootvine) boot dependency tree to **Android 10–18 (GKI 2.0 / KernelSU / BakaSU / SukiSU / APatch / Magisk)**. The five-tab WebUI offers **Material 3 and Miuix** styles independently of the boot canvas theme.
+>
+> The renderer tracks upstream **[bootvine-screen v0.5.0](https://codeberg.org/wvhulle/bootvine/src/tag/v0.5.0/bootvine-screen)** and selectively backports the wide-screen timeline color legend from **v0.6.0**. The Android layer handles vendor-specific events, three levels of dependency tree detail and the native `SurfaceFlinger` canvas.
 
 Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw scrolling `logcat` / `dmesg` lines onto the screen, **Bootvine for Android** pairs upstream `bootvine-screen`'s pure state machine—supporting both **`kmscon` (Powerline ribbon · rounded tree · line bars)** and **`console` (plain VT header · `[√]` brackets · `■` bead bars)** styles—with multi-vendor Android boot probes, a top-most pure-black (`#000000` OLED black or customizable translucent) `SurfaceFlinger` canvas host, and a built-in **WebUI with Monet dynamic color**, rendering **two-stage boot milestones, a live dynamically folding directed waiting tree (`Waiting Tree`), a startup failure diagnostic panel (`Failure Panel`), and a slowest-service bar chart (`Timeline`)**, alongside a live **Boot Report & Node Provenance Inspector**, **Proportional Hardware Canvas TUI Simulator**, and **Log Exporter**.
 

@@ -1,5 +1,31 @@
 # Changelog / 更新日志
 
+## v0.3.3 [E] Endorphin (Stable)
+
+### 内啡肽正式版 · 更新亮点
+
+- **WebUI 新增 Miuix 界面风格**。从右上角的调色盘切换 Material 3 和 Miuix，体验新的卡片、强调色和弹簧动效。界面偏好单独保存，不会改变开机画布主题。
+- **同步上游 bootvine 至 v0.5.0，选择性吸收 v0.6.0 的部分提交**。`bootvine-screen` 更新了启动阶段、单元节点和屏幕组件，并移植宽屏时间轴颜色图例。开机画布和 WebUI 预览都会在空间不足时自动隐藏图例。
+- **拖动导航滑块即可切页**。沿底栏横拖或沿侧栏竖拖，松手切换到目标页面。再次点按当前入口可回到页首。
+- **启动报告和预览更易用**。报告分项展示耗时，可从节点直接定位到画布时间轴。通过返回键退出全屏预览时保留未保存的设置，也可以重新选回自定义配色。
+- **改善高负载和旋转时的显示**。限制事件队列长度，避免启动完成信号抢在先前事件之前处理。显示端卡顿时不再阻塞写帧，屏幕方向或网格变化后会重新绘制完整画面。
+- **加强更新校验**。收紧模块与 WebUI 的构建签名校验。同步稳定版更新源前会核对 ZIP 的 SHA-256，防止版本号回退。
+
+**升级提示**　本版包含原生程序更新，支持保留 `config.toml` 覆盖安装。安装后请重启设备。模块版本码为 `3039000`。
+
+### Endorphin · Release highlights
+
+- **New Miuix style for the WebUI.** Use the palette in the top right to switch between Material 3 and Miuix. The new cards, accents and spring animations are independent of the boot canvas theme.
+- **Updated to upstream bootvine v0.5.0 with selected changes from v0.6.0.** The renderer adopts the updated stages, units and screen widgets. Both the boot canvas and the WebUI preview show the backported timeline color legend when space permits.
+- **Drag the navigation indicator** along the bottom bar or side rail and release to switch pages. Tap the active tab again to scroll to the top.
+- **Explore boot reports and previews.** See a breakdown of boot time and jump from a report node to its place on the timeline. Back closes a full-screen preview without losing draft settings. Custom colors can be reselected.
+- **More reliable rendering under load and after rotation.** Bounded queues preserve the order of pending events at boot completion. Frame writes no longer block on a slow display host, and grid changes trigger a full redraw.
+- **Stronger update checks.** The module and WebUI validate build signatures more strictly. Stable update metadata is checked for ZIP digest mismatches and version code regressions before publication.
+
+**Upgrade**　Install over your current version to keep `config.toml`. Reboot to load the updated native binaries. The module version code is `3039000`.
+
+---
+
 ## v0.3.3-rc.3 [D] Dopamine (Preview)
 
 > [!IMPORTANT]
