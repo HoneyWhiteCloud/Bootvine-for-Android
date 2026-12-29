@@ -1,5 +1,20 @@
 # Changelog / 更新日志
 
+## v0.3.3-rc.3 [D] Dopamine (Preview)
+
+> [!IMPORTANT]
+> **多巴胺版 · Dopamine (Preview) 预览提示 / Preview Build Notice**
+> 当前版本为抢先体验预览版，基本可用但仍存在潜在兼容风险，不建议主力生产环境直接刷入；升级前请做好 `config.toml` 配置备份。
+> Preview release for early feature testing. Generally usable but may carry compatibility risks; avoid mission-critical daily drivers and back up `config.toml` before upgrading.
+
+### 时间轴宽屏颜色图例、WebUI 交互动效修复与 CI 提速 / Timeline Color Legend, WebUI Press-Feedback Fix & CI Optimization
+- **移植上游时间轴宽屏颜色图例并同步 WebUI 预览**：从上游 `v0.6.0`（`wvhulle/bootvine@c80030d`）移植自适应右对齐颜色图例至 `bootvine-screen`，保留本项目 `milestone` 里程碑配色槽位（`milestone / finished / failed / queued / running`），宽屏自动展示、竖屏窄屏自动隐藏；同步更新 WebUI 画布预览（`tui-canvas-renderer.ts`）并补齐宽/窄屏单元测试。
+- **修复 WebUI 按压反馈与选中动效重叠**：将位移保留在导航指示器上并在双布局中平滑交叉淡入图标；在 MD3 与 Miuix 风格下统一使用指针绑定的透明按压反馈，避免与切换动画重叠，同时保留操作按钮水波纹，并补全指针释放、取消、失焦及卸载的 WebUI 契约测试。
+- **CI 与 Nightly 构建路径优化**：对纯 WebUI/文档提交跳过 Android NDK 交叉编译，并将仅限 CI 的发版与校验脚本归类为非模块改动，避免文档或纯脚本变更触发无意义的 Nightly 构建。
+- **Timeline Color Legend, WebUI Press-Feedback Fix & CI Optimization (EN)**: Ported the adaptive right-aligned Timeline color legend from upstream `v0.6.0` (`wvhulle/bootvine@c80030d`) into `bootvine-screen` while preserving the `milestone` color slot (`milestone / finished / failed / queued / running`), automatically hiding on narrow portrait viewports and mirrored in the WebUI canvas preview (`tui-canvas-renderer.ts`) with wide/narrow unit tests. Prevented WebUI press feedback from overlapping selection animations across MD3 and Miuix by keeping motion on the navigation indicator, crossfading icons, and scoping opacity feedback to the initiating pointer while retaining action button ripples. Optimized CI and Nightly workflows to skip Android NDK builds on WebUI/docs-only commits and classify CI-only release/verifier scripts as non-module changes.
+
+---
+
 ## v0.3.3-rc.2 [D] Dopamine (Preview)
 
 > [!IMPORTANT]
