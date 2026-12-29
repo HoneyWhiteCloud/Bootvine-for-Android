@@ -22,7 +22,9 @@ Unlike traditional Android boot log overlays (such as `LiveBoot`) that dump raw 
 
 ## Showcase
 
-These screenshots use the built-in demo data. Select an image to see it at full size. Switching between Material 3 and Miuix leaves the boot canvas theme unchanged.
+These screenshots use the built-in **v0.3.3** demo data. Select an image to enlarge it. Switching between Material 3 and Miuix leaves the boot canvas theme unchanged.
+
+Drag the indicator along the bottom bar and release to switch tabs. On wide screens, drag up or down along the side rail. Tap the active tab again to scroll to the top.
 
 <table>
   <tr>
@@ -39,11 +41,11 @@ These screenshots use the built-in demo data. Select an image to see it at full 
 
 ### Trace a slow task back to the boot canvas
 
-In the boot report, select **APK & APEX Package Scan** from the slow task list. The scan ran from 10.14 to 11.59 seconds. Select **Locate on canvas timeline** to see the dependency tree at 10.9 seconds.
+In the boot report, select **APK & APEX Package Scan** under **Reliable Slowest Tasks**. The scan ran from 10.14 to 11.59 seconds. Select **Locate on canvas timeline** to see the dependency tree at 10.9 seconds.
 
 <table>
   <tr>
-    <th width="33%">Slow tasks</th>
+    <th width="33%">Reliable Slowest Tasks</th>
     <th width="33%">Node details</th>
     <th width="33%">Snapshot</th>
   </tr>
@@ -63,9 +65,9 @@ In the boot report, select **APK & APEX Package Scan** from the slow task list. 
 </p>
 
 <p align="center">
-  <a href="./docs/assets/en/webui-workbench.png"><img src="./docs/assets/en/webui-workbench.png" width="844" alt="Miuix workbench with a landscape preview and themes on the left and layout controls on the right" /></a>
+  <a href="./docs/assets/en/webui-workbench.png"><img src="./docs/assets/en/webui-workbench.png" width="844" alt="Miuix workbench with a landscape preview and timeline color legend on the left and layout and font size controls on the right" /></a>
   <br />
-  <sub>Canvas workbench · Adjust the layout on the right and preview it on the left. Use the bottom bar to undo or save changes.</sub>
+  <sub>Canvas workbench · Adjust the layout on the right and preview it on the left. When space permits, a color legend appears at the top right of the timeline. Use the bottom bar to undo or save changes.</sub>
 </p>
 
 ---

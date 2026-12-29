@@ -22,7 +22,9 @@
 
 ## 参考展示
 
-截图使用内置示例数据，点击可查看原图。切换 Material 3 与 Miuix 只影响 WebUI，开机画布可单独选用主题。
+截图使用 **v0.3.3** 内置示例数据，点击可放大。切换 Material 3 与 Miuix 不会改变开机画布主题。
+
+沿底部导航栏横向拖动滑块，松手即可切页。宽屏布局下可沿侧栏上下拖动。再次点按当前页的图标可回到页首。
 
 <table>
   <tr>
@@ -39,11 +41,11 @@
 
 ### 回看慢任务执行时的开机画面
 
-在启动报告的慢任务排行中点开 **APK & APEX Package Scan**。扫描从 10.14 秒持续到 11.59 秒。点击「在画布时间轴定位」，即可回看 10.9 秒时的依赖树。
+在启动报告的「可信慢任务排行」中点开 **APK & APEX Package Scan**。扫描从 10.14 秒持续到 11.59 秒。点击「在画布时间轴定位」，即可回看 10.9 秒时的依赖树。
 
 <table>
   <tr>
-    <th width="33%">慢任务排行</th>
+    <th width="33%">可信慢任务排行</th>
     <th width="33%">节点详情</th>
     <th width="33%">画布快照</th>
   </tr>
@@ -63,9 +65,9 @@
 </p>
 
 <p align="center">
-  <a href="./docs/assets/webui-workbench.png"><img src="./docs/assets/webui-workbench.png" width="844" alt="Miuix 双栏工作台左侧显示横屏预览与主题，右侧显示排版和字号设置" /></a>
+  <a href="./docs/assets/webui-workbench.png"><img src="./docs/assets/webui-workbench.png" width="844" alt="Miuix 双栏工作台左侧显示带时间轴颜色图例的横屏预览，右侧显示排版和字号设置" /></a>
   <br />
-  <sub>画布工作台 · 在右侧调整排版，在左侧预览效果。底部操作栏可撤销或保存更改。</sub>
+  <sub>画布工作台 · 在右侧调整排版，在左侧预览效果。宽度足够时，时间轴右上方会显示颜色图例。底部操作栏可撤销或保存更改。</sub>
 </p>
 
 ---
